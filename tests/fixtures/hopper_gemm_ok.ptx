@@ -1,0 +1,47 @@
+.version 8.4
+.target sm_90a
+.address_size 64
+
+// @rooflean tile=64x64x32 stages=3
+.visible .entry hopper_gemm_ok(
+    .param .u64 param_A,
+    .param .u64 param_B,
+    .param .u64 param_C
+)
+{
+    .shared .align 128 .b8 smem_A[24576];
+    .shared .align 128 .b8 smem_B[24576];
+    .shared .align 8 .u64 full_bar[3];
+    .shared .align 8 .u64 empty_bar[3];
+
+    .reg .pred %p<4>;
+    .reg .b32 %r_k, %r_stage, %r_par, %r_swiz, %r_col, %r_row;
+    .reg .b64 %rd_bar, %rd_tma_desc;
+
+    mbarrier.init.shared.b64 [full_bar], 1;
+    mbarrier.init.shared.b64 [empty_bar], 1;
+    mov.u32 %r_k, 0;
+    mov.u32 %r_par, 0;
+
+L_k_loop:
+    // Producer: wait on empty_bar[stage] with alternating phase parity %r_par
+    mbarrier.try_wait.parity.shared.b64 %p1, [%rd_bar], %r_par;
+    mbarrier.arrive.expect_tx.shared.b64 _, [%rd_bar], 8192;
+    cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [smem_A], [%rd_tma_desc, {%r_k, %r_col}], [%rd_bar]; // tma_bytes=8192
+
+    // Consumer: wait on full_bar[stage], XOR-swizzled SMEM index, execute WGMMA
+    mbarrier.try_wait.parity.shared.b64 %p2, [%rd_bar], %r_par;
+    xor.b32 %r_swiz, %r_col, %r_row; // swizzle
+    wgmma.mma_async.sync.aligned.m64n64k16.f32.f16.f16 {%r_row}, %rd_tma_desc, %rd_tma_desc, 1, 1, 1, 0, 0;
+    wgmma.commit_group.sync.aligned;
+    wgmma.wait_group.sync.aligned 0;
+    mbarrier.arrive.shared.b64 _, [empty_bar];
+
+    // Toggle parity on wrap-around
+    xor.b32 %r_par, %r_par, 1;
+    add.s32 %r_k, %r_k, 1;
+    setp.lt.s32 %p3, %r_k, 16;
+    @%p3 bra L_k_loop;
+
+    ret;
+}

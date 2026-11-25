@@ -1,0 +1,36 @@
+.version 8.4
+.target sm_90a
+.address_size 64
+
+// @rooflean tile=64x64x32 stages=3
+.visible .entry hopper_mbarrier_bug(
+    .param .u64 param_A,
+    .param .u64 param_B
+)
+{
+    .shared .align 128 .b8 smem_A[24576];
+    .shared .align 8 .u64 full_bar[3];
+    .shared .align 8 .u64 empty_bar[3];
+
+    .reg .pred %p<4>;
+    .reg .b32 %r_k;
+    .reg .b64 %rd_bar, %rd_tma_desc;
+
+    mbarrier.init.shared.b64 [full_bar], 1;
+    mbarrier.init.shared.b64 [empty_bar], 1;
+    mov.u32 %r_k, 0;
+
+L_k_loop:
+    // BUG 1: hardcoded constant parity 0 inside loop -> hangs on stage wrap-around!
+    mbarrier.try_wait.parity.shared.b64 %p1, [%rd_bar], 0;
+    // BUG 2: expect_tx (8192 bytes) mismatches actual TMA copy size (16384 bytes)!
+    mbarrier.arrive.expect_tx.shared.b64 _, [%rd_bar], 8192;
+    cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [smem_A], [%rd_tma_desc, {%r_k, %r_k}], [%rd_bar]; // tma_bytes=16384
+    wgmma.mma_async.sync.aligned.m64n64k16.f32.f16.f16 {%r_k}, %rd_tma_desc, %rd_tma_desc, 1, 1, 1, 0, 0;
+    mbarrier.arrive.shared.b64 _, [empty_bar];
+    add.s32 %r_k, %r_k, 1;
+    setp.lt.s32 %p2, %r_k, 16;
+    @%p2 bra L_k_loop;
+
+    ret;
+}

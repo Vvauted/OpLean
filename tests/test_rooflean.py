@@ -1,0 +1,127 @@
+"""End-to-end unit and live Lean 4 verification tests for RoofLean."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import py_compile
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from frontend.ptx_parser import parse_ptx_file  # noqa: E402
+from frontend.rooflean_cli import certify_kernel, main as cli_main, verify_ptx  # noqa: E402
+from scripts.ncu_reconcile import parse_ncu_csv, reconcile  # noqa: E402
+
+
+FIXTURES = REPO_ROOT / "tests" / "fixtures"
+
+
+class TestPtxParser(unittest.TestCase):
+    def test_hopper_gemm_ok_parses_cleanly(self) -> None:
+        ir = parse_ptx_file(FIXTURES / "hopper_gemm_ok.ptx")
+        self.assertEqual(ir.kernel_name, "hopper_gemm_ok")
+        self.assertEqual(ir.target_sm, "sm_90a")
+        self.assertEqual(ir.stages, 3)
+        self.assertEqual(ir.expect_tx_bytes, 8192)
+        self.assertEqual(ir.tma_bytes, 8192)
+        self.assertTrue(ir.uses_xor_swizzle)
+        self.assertFalse(ir.has_failures())
+
+    def test_hopper_mbarrier_bug_detects_exact_violations(self) -> None:
+        ir = parse_ptx_file(FIXTURES / "hopper_mbarrier_bug.ptx")
+        self.assertEqual(ir.kernel_name, "hopper_mbarrier_bug")
+        self.assertTrue(ir.has_failures())
+        codes = {iss.code: iss for iss in ir.detected_issues}
+        self.assertIn("MBARRIER_STALE_PARITY", codes)
+        self.assertIn("MBARRIER_EXPECT_TX_MISMATCH", codes)
+        self.assertGreater(codes["MBARRIER_STALE_PARITY"].line, 0)
+        self.assertGreater(codes["MBARRIER_EXPECT_TX_MISMATCH"].line, 0)
+
+    def test_transpose_swizzle_parses_cleanly(self) -> None:
+        ir = parse_ptx_file(FIXTURES / "transpose_swizzle.ptx")
+        self.assertEqual(ir.kernel_name, "transpose_swizzle")
+        self.assertEqual(ir.shared_bytes, 4096)
+        self.assertTrue(ir.uses_xor_swizzle)
+        self.assertFalse(ir.has_failures())
+
+
+class TestLiveLeanCertificates(unittest.TestCase):
+    def test_verify_ptx_live_lean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            ok_gemm = verify_ptx(FIXTURES / "hopper_gemm_ok.ptx", out_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(ok_gemm["verdict"], "PROVED", ok_gemm["lean_output"])
+            self.assertTrue(ok_gemm["lean_checked"])
+
+            ok_trans = verify_ptx(FIXTURES / "transpose_swizzle.ptx", out_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(ok_trans["verdict"], "PROVED", ok_trans["lean_output"])
+            self.assertTrue(ok_trans["lean_checked"])
+
+            bug = verify_ptx(FIXTURES / "hopper_mbarrier_bug.ptx", out_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(bug["verdict"], "FAIL")
+            self.assertIsNone(bug["cert_path"])
+
+            rc_fail = cli_main(["verify-ptx", str(FIXTURES / "hopper_mbarrier_bug.ptx"), "--json"])
+            self.assertEqual(rc_fail, 1)
+
+    def test_certify_kernel_specs_live_lean(self) -> None:
+        specs = [
+            {"kernel": "transpose", "M": 1024, "N": 1024, "elem_bytes": 4},
+            {"kernel": "tiled_gemm", "M": 512, "N": 512, "K": 512, "B": 32, "elem_bytes": 2},
+            {"kernel": "flash_attention", "N": 1024, "d": 128, "Br": 128, "Bc": 64, "elem_bytes": 2},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            for idx, spec in enumerate(specs):
+                spec_path = tmp_dir / f"spec_{idx}.json"
+                spec_path.write_text(json.dumps(spec), encoding="utf-8")
+                res = certify_kernel(spec_path, tmp_dir / "certs", run_lean=True, repo_root=REPO_ROOT)
+                self.assertEqual(res["verdict"], "PROVED", res["lean_output"])
+                self.assertTrue(res["lean_checked"])
+                self.assertEqual(res["summary"]["certified_bank_conflicts"], 0)
+
+
+class TestNcuReconciliation(unittest.TestCase):
+    def test_reconcile_pass_and_regression(self) -> None:
+        spec = {"kernel": "transpose", "M": 4096, "N": 4096, "elem_bytes": 4}
+        # Exact theoretical traffic = 2 * 4096 * 4096 * 4 = 134,217,728 bytes
+        pass_csv = "\n".join(
+            [
+                "==PROF== Profiling transpose_smem_swizzle_kernel",
+                '"ID","Kernel Name","Metric Name","Metric Unit","Metric Value"',
+                '"0","transpose_smem_swizzle_kernel","dram__bytes_read.sum","byte","67,108,864"',
+                '"0","transpose_smem_swizzle_kernel","dram__bytes_write.sum","byte","67,108,864"',
+                '"0","transpose_smem_swizzle_kernel","l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum","","0"',
+                '"0","transpose_smem_swizzle_kernel","l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum","","0"',
+            ]
+        )
+        rep_pass = reconcile(spec, parse_ncu_csv(pass_csv))
+        self.assertEqual(rep_pass["verdict"], "PASS")
+
+        fail_csv = pass_csv.replace(
+            '"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum","","0"',
+            '"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum","","1,015,808"',
+        )
+        rep_fail = reconcile(spec, parse_ncu_csv(fail_csv))
+        self.assertEqual(rep_fail["verdict"], "FAIL")
+
+
+class TestPythonSyntax(unittest.TestCase):
+    def test_all_python_modules_compile(self) -> None:
+        py_files = [
+            *sorted((REPO_ROOT / "frontend").glob("*.py")),
+            *sorted((REPO_ROOT / "kernels").glob("*.py")),
+            *sorted((REPO_ROOT / "scripts").glob("*.py")),
+            *sorted((REPO_ROOT / "tests").glob("*.py")),
+        ]
+        self.assertGreaterEqual(len(py_files), 8)
+        for p in py_files:
+            py_compile.compile(str(p), doraise=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,31 @@
+.version 8.4
+.target sm_90
+.address_size 64
+
+// @rooflean tile=32x32x1
+.visible .entry transpose_swizzle(
+    .param .u64 param_inp,
+    .param .u64 param_out
+)
+{
+    .shared .align 16 .f32 tile[1024];
+    .reg .f32 %f1;
+    .reg .b32 %r_tx, %r_ty, %r_swiz1, %r_swiz2, %r_smem1, %r_smem2;
+    .reg .b64 %rd_in, %rd_out;
+
+    ld.global.f32 %f1, [%rd_in];
+    xor.b32 %r_swiz1, %r_tx, %r_ty; // swizzle
+    shl.b32 %r_smem1, %r_ty, 5;
+    add.s32 %r_smem1, %r_smem1, %r_swiz1;
+    st.shared.f32 [%r_smem1], %f1;
+
+    bar.sync 0;
+
+    xor.b32 %r_swiz2, %r_ty, %r_tx; // swizzle
+    shl.b32 %r_smem2, %r_tx, 5;
+    add.s32 %r_smem2, %r_smem2, %r_swiz2;
+    ld.shared.f32 %f1, [%r_smem2];
+    st.global.f32 [%rd_out], %f1;
+
+    ret;
+}
