@@ -18,6 +18,8 @@ from frontend.rooflean_cli import (  # noqa: E402
     certify_kernel,
     lower_ptx,
     main as cli_main,
+    verify_amdgpu,
+    verify_amdgpu_opt,
     verify_opt,
     verify_ptx,
 )
@@ -145,6 +147,66 @@ class TestLiveLeanCertificates(unittest.TestCase):
             self.assertEqual(opt_ldg["verdict"], "PROVED", opt_ldg["lean_output"])
             self.assertEqual(opt_ldg["opt_kind"], "ldg128_vectorize")
             self.assertTrue(opt_ldg["lean_checked"])
+
+    def test_amdgpu_verify_and_diff_opt_live_lean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ok_gemm = verify_amdgpu(FIXTURES / "mi300x_gemm_ok.s", tmp_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(ok_gemm["verdict"], "PROVED", ok_gemm["lean_output"])
+            self.assertTrue(ok_gemm["lean_checked"])
+            self.assertEqual(ok_gemm["waves_per_simd"], 5)
+            self.assertEqual(ok_gemm["scratch_bytes"], 0)
+
+            bad_wait = verify_amdgpu(FIXTURES / "mi300x_waitcnt_bug.s", tmp_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(bad_wait["verdict"], "FAIL")
+            codes_w = {iss["code"] for iss in bad_wait["issues"]}
+            self.assertIn("AMDGPU_WAITCNT_HAZARD", codes_w)
+
+            rc_wait = cli_main(["verify-amdgpu", str(FIXTURES / "mi300x_waitcnt_bug.s"), "--out", str(tmp_dir), "--json"])
+            self.assertEqual(rc_wait, 1)
+
+            bad_spill = verify_amdgpu(FIXTURES / "mi300x_spill_bug.s", tmp_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(bad_spill["verdict"], "FAIL")
+            codes_s = {iss["code"] for iss in bad_spill["issues"]}
+            self.assertIn("AMDGPU_REGISTER_SPILL", codes_s)
+
+            rc_spill = cli_main(["verify-amdgpu", str(FIXTURES / "mi300x_spill_bug.s"), "--out", str(tmp_dir), "--json"])
+            self.assertEqual(rc_spill, 1)
+
+            opt_dx4 = verify_amdgpu_opt(
+                FIXTURES / "mi300x_load_scalar4.s",
+                FIXTURES / "mi300x_load_vec128.s",
+                tmp_dir,
+                run_lean=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(opt_dx4["verdict"], "PROVED", opt_dx4["lean_output"])
+            self.assertEqual(opt_dx4["opt_kind"], "cdna3_global_load_dwordx4")
+
+            opt_div = verify_amdgpu_opt(
+                FIXTURES / "mi300x_div96_fast.s",
+                FIXTURES / "mi300x_div96_fast.s",
+                tmp_dir,
+                divisor=96,
+                run_lean=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(opt_div["verdict"], "PROVED", opt_div["lean_output"])
+            self.assertEqual(opt_div["opt_kind"], "cdna3_fast_div32")
+
+            rc_bad_div = cli_main(
+                [
+                    "verify-amdgpu-opt",
+                    str(FIXTURES / "mi300x_div96_bad.s"),
+                    str(FIXTURES / "mi300x_div96_bad.s"),
+                    "--divisor",
+                    "96",
+                    "--out",
+                    str(tmp_dir),
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_bad_div, 1)
 
 
 class TestNcuReconciliation(unittest.TestCase):

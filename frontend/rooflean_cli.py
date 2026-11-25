@@ -9,6 +9,11 @@ import subprocess
 import sys
 from typing import Any
 
+from .amdgpu_parser import (
+    emit_amdgpu_cert_lean,
+    parse_amdgpu_asm,
+    verify_amdgpu_diff_opt,
+)
 from .emit_lean import emit_kernel_certificate, emit_ptx_certificate
 from .ptx_parser import KernelIR, parse_ptx_file
 from .ptx_to_simt import emit_lowered_lean, verify_diff_opt
@@ -158,6 +163,73 @@ def verify_opt(
     return result
 
 
+def verify_amdgpu(
+    asm_path: Path,
+    out_dir: Path,
+    run_lean: bool = True,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Verify an LLVM AMDGPU CDNA3 .s file for scoreboard safety, zero spills, and occupancy."""
+    ir = parse_amdgpu_asm(asm_path)
+    result: dict[str, Any] = {
+        "source_path": str(asm_path),
+        "kernel_name": ir.kernel_name,
+        "target_arch": ir.target_arch,
+        "num_vgpr": ir.num_vgpr,
+        "num_agpr": ir.num_agpr,
+        "num_sgpr": ir.num_sgpr,
+        "lds_bytes": ir.lds_bytes,
+        "scratch_bytes": ir.scratch_bytes,
+        "waves_per_simd": ir.waves_per_simd,
+        "instr_count": len(ir.instrs),
+        "issues": [
+            {"line": iss.line, "severity": iss.severity, "code": iss.code, "message": iss.message}
+            for iss in ir.issues
+        ],
+        "cert_path": None,
+        "lean_checked": False,
+        "lean_output": "",
+        "verdict": "FAIL" if ir.has_failures() else "PASS",
+    }
+    if ir.has_failures():
+        result["verdict"] = "FAIL"
+        return result
+
+    cert_file = out_dir / f"{ir.kernel_name}_AMDGPU_Cert.lean"
+    emit_amdgpu_cert_lean(ir, cert_file)
+    result["cert_path"] = str(cert_file)
+    if run_lean:
+        ok, lean_out = _run_lake_lean(cert_file, repo_root=repo_root)
+        result["lean_checked"] = True
+        result["lean_output"] = lean_out
+        result["verdict"] = "PROVED" if ok else "ERROR"
+    else:
+        result["verdict"] = "CHECKED_STATIC_ONLY"
+    return result
+
+
+def verify_amdgpu_opt(
+    before_s: Path,
+    after_s: Path,
+    out_dir: Path,
+    divisor: int | None = None,
+    run_lean: bool = True,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Verify differential CDNA3 assembly optimizations (`dwordx4` or `fastDiv32`)."""
+    result = verify_amdgpu_diff_opt(before_s, after_s, out_dir, divisor=divisor)
+    result["lean_checked"] = False
+    result["lean_output"] = ""
+    if result["verdict"] == "FAIL" or result["cert_path"] is None:
+        return result
+    if run_lean:
+        ok, lean_out = _run_lake_lean(Path(result["cert_path"]), repo_root=repo_root)
+        result["lean_checked"] = True
+        result["lean_output"] = lean_out
+        result["verdict"] = "PROVED" if ok else "ERROR"
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rooflean", description="RoofLean GPU kernel verifier CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -186,6 +258,20 @@ def main(argv: list[str] | None = None) -> int:
     p_opt.add_argument("--out", type=Path, default=Path("/tmp/rooflean_out"))
     p_opt.add_argument("--json", action="store_true")
     p_opt.add_argument("--no-lean", action="store_true")
+
+    p_amd = sub.add_parser("verify-amdgpu", help="Verify AMD CDNA3 (gfx942) assembly scoreboard, spills, and occupancy")
+    p_amd.add_argument("asm_file", type=Path)
+    p_amd.add_argument("--out", type=Path, default=Path("/tmp/rooflean_out"))
+    p_amd.add_argument("--json", action="store_true")
+    p_amd.add_argument("--no-lean", action="store_true")
+
+    p_amd_opt = sub.add_parser("verify-amdgpu-opt", help="Verify differential CDNA3 assembly opt (dwordx4 or fastDiv32)")
+    p_amd_opt.add_argument("before_s", type=Path)
+    p_amd_opt.add_argument("after_s", type=Path)
+    p_amd_opt.add_argument("--divisor", type=int, default=None)
+    p_amd_opt.add_argument("--out", type=Path, default=Path("/tmp/rooflean_out"))
+    p_amd_opt.add_argument("--json", action="store_true")
+    p_amd_opt.add_argument("--no-lean", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -244,6 +330,47 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "verify-opt":
         res = verify_opt(args.before_ptx, args.after_ptx, args.out, run_lean=not args.no_lean)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"[rooflean] {res['verdict']}: {res['opt_kind'] or 'unknown'} -> {res['reason']}")
+            if res["cert_path"]:
+                print(f"  lean_cert={res['cert_path']} (checked={res['lean_checked']})")
+            if res["lean_output"]:
+                print(f"  lean_output: {res['lean_output']}")
+        if res["verdict"] in ("PROVED", "EMITTED"):
+            return 0
+        return 1 if res["verdict"] == "FAIL" else 2
+
+    if args.cmd == "verify-amdgpu":
+        res = verify_amdgpu(args.asm_file, args.out, run_lean=not args.no_lean)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"[rooflean] {res['verdict']}: {res['kernel_name']} ({res['target_arch']})")
+            print(
+                f"  vgpr={res['num_vgpr']}, agpr={res['num_agpr']}, sgpr={res['num_sgpr']}, "
+                f"waves/simd={res['waves_per_simd']}, lds={res['lds_bytes']}B, "
+                f"scratch={res['scratch_bytes']}B, instrs={res['instr_count']}"
+            )
+            for iss in res["issues"]:
+                print(f"  [{iss['severity']}] {args.asm_file}:{iss['line']} {iss['code']}: {iss['message']}")
+            if res["cert_path"]:
+                print(f"  lean_cert={res['cert_path']} (checked={res['lean_checked']})")
+            if res["lean_output"]:
+                print(f"  lean_output: {res['lean_output']}")
+        if res["verdict"] in ("PROVED", "CHECKED_STATIC_ONLY"):
+            return 0
+        return 1 if res["verdict"] == "FAIL" else 2
+
+    if args.cmd == "verify-amdgpu-opt":
+        res = verify_amdgpu_opt(
+            args.before_s,
+            args.after_s,
+            args.out,
+            divisor=args.divisor,
+            run_lean=not args.no_lean,
+        )
         if args.json:
             print(json.dumps(res, indent=2))
         else:

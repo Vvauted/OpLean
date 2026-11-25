@@ -49,3 +49,15 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Opt.fused_residual_rmsnorm_certified
 #print axioms RoofLean.Opt.pipelined_balanced_2x
 #print axioms RoofLean.Opt.comm_overlap_savings
+
+-- v0.3 Open-source AMD CDNA3 (gfx942) native ISA and scoreboard audit:
+#print axioms RoofLean.AMDGPU.checkScoreboard_sound
+#print axioms RoofLean.AMDGPU.cdna3_doublebuf_vmcnt1_safe
+#print axioms RoofLean.AMDGPU.cdna3_bug_vmcnt2_fails
+#print axioms RoofLean.AMDGPU.cdna3_vmcnt1_hides_latency
+#print axioms RoofLean.AMDGPU.cdna3_occupancy_4_waves
+#print axioms RoofLean.AMDGPU.cdna3_lds_swizzle_zero_bank_conflicts
+#print axioms RoofLean.AMDGPU.Cdna3ProgExec.frame_modifies
+#print axioms RoofLean.AMDGPU.Cdna3ProgExec.zero_spills_sound
+#print axioms RoofLean.AMDGPU.cdna3_fastDiv32_certified
+#print axioms RoofLean.AMDGPU.cdna3_global_load_dwordx4_certified
