@@ -11,6 +11,7 @@ from typing import Any
 
 from .emit_lean import emit_kernel_certificate, emit_ptx_certificate
 from .ptx_parser import KernelIR, parse_ptx_file
+from .ptx_to_simt import emit_lowered_lean, verify_diff_opt
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -106,6 +107,57 @@ def certify_kernel(
     return result
 
 
+def lower_ptx(
+    ptx_path: Path,
+    out_dir: Path,
+    run_lean: bool = True,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Lower PTX instructions into a Lean `SimtProg` module and type-check it."""
+    cert_file = out_dir / f"{ptx_path.stem}_simt.lean"
+    prog, cert_path = emit_lowered_lean(ptx_path, cert_file)
+    result: dict[str, Any] = {
+        "source_path": str(ptx_path),
+        "kernel_name": prog.kernel_name,
+        "r32": prog.r32,
+        "r64": prog.r64,
+        "rp": prog.rp,
+        "instr_count": len(prog.instrs),
+        "ops": [ins.op for ins in prog.instrs],
+        "cert_path": str(cert_path),
+        "lean_checked": False,
+        "lean_output": "",
+        "verdict": "EMITTED",
+    }
+    if run_lean:
+        ok, lean_out = _run_lake_lean(cert_path, repo_root=repo_root)
+        result["lean_checked"] = True
+        result["lean_output"] = lean_out
+        result["verdict"] = "PROVED" if ok else "ERROR"
+    return result
+
+
+def verify_opt(
+    before_ptx: Path,
+    after_ptx: Path,
+    out_dir: Path,
+    run_lean: bool = True,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Verify differential constant-factor optimization between two PTX programs."""
+    result = verify_diff_opt(before_ptx, after_ptx, out_dir)
+    result["lean_checked"] = False
+    result["lean_output"] = ""
+    if result["verdict"] == "FAIL" or result["cert_path"] is None:
+        return result
+    if run_lean:
+        ok, lean_out = _run_lake_lean(Path(result["cert_path"]), repo_root=repo_root)
+        result["lean_checked"] = True
+        result["lean_output"] = lean_out
+        result["verdict"] = "PROVED" if ok else "ERROR"
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rooflean", description="RoofLean GPU kernel verifier CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -121,6 +173,19 @@ def main(argv: list[str] | None = None) -> int:
     p_cert.add_argument("--out", type=Path, default=Path("/tmp/rooflean_out"))
     p_cert.add_argument("--json", action="store_true")
     p_cert.add_argument("--no-lean", action="store_true")
+
+    p_lower = sub.add_parser("lower-ptx", help="Lower PTX instructions to RoofLean SimtProg and check in Lean")
+    p_lower.add_argument("ptx_file", type=Path)
+    p_lower.add_argument("--out", type=Path, default=Path("/tmp/rooflean_out"))
+    p_lower.add_argument("--json", action="store_true")
+    p_lower.add_argument("--no-lean", action="store_true")
+
+    p_opt = sub.add_parser("verify-opt", help="Verify differential constant-factor optimization between two PTX files")
+    p_opt.add_argument("before_ptx", type=Path)
+    p_opt.add_argument("after_ptx", type=Path)
+    p_opt.add_argument("--out", type=Path, default=Path("/tmp/rooflean_out"))
+    p_opt.add_argument("--json", action="store_true")
+    p_opt.add_argument("--no-lean", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -164,6 +229,32 @@ def main(argv: list[str] | None = None) -> int:
             if res["lean_output"]:
                 print(f"  lean_output: {res['lean_output']}")
         return 0 if res["verdict"] in ("PROVED", "EMITTED") else 2
+
+    if args.cmd == "lower-ptx":
+        res = lower_ptx(args.ptx_file, args.out, run_lean=not args.no_lean)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"[rooflean] {res['verdict']}: {res['kernel_name']} ({res['instr_count']} SimtInstr)")
+            print(f"  ops={res['ops']}")
+            print(f"  lean_cert={res['cert_path']} (checked={res['lean_checked']})")
+            if res["lean_output"]:
+                print(f"  lean_output: {res['lean_output']}")
+        return 0 if res["verdict"] in ("PROVED", "EMITTED") else 2
+
+    if args.cmd == "verify-opt":
+        res = verify_opt(args.before_ptx, args.after_ptx, args.out, run_lean=not args.no_lean)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"[rooflean] {res['verdict']}: {res['opt_kind'] or 'unknown'} -> {res['reason']}")
+            if res["cert_path"]:
+                print(f"  lean_cert={res['cert_path']} (checked={res['lean_checked']})")
+            if res["lean_output"]:
+                print(f"  lean_output: {res['lean_output']}")
+        if res["verdict"] in ("PROVED", "EMITTED"):
+            return 0
+        return 1 if res["verdict"] == "FAIL" else 2
 
     return 2
 

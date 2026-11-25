@@ -1,0 +1,16 @@
+.version 8.4
+.target sm_90a
+.address_size 64
+
+.visible .entry ldg_scalar4(
+    .param .u64 in_ptr
+)
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<4>;
+    ld.global.u32 %r0, [%rd0];
+    ld.global.u32 %r1, [%rd1];
+    ld.global.u32 %r2, [%rd2];
+    ld.global.u32 %r3, [%rd3];
+    ret;
+}

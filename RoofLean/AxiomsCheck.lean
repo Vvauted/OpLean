@@ -12,7 +12,7 @@ public import RoofLean
 
 Verifies that every main theorem in `RoofLean` depends exclusively on Lean's standard
 foundational axioms (`propext`, `Classical.choice`, `Quot.sound`) with zero `sorryAx`,
-zero custom axioms, and zero `Lean.ofReduceBool`.
+zero custom axioms, and zero reduction-oracle shortcuts.
 -/
 
 #print axioms RoofLean.arithmeticIntensity_scale_hbm
@@ -34,3 +34,18 @@ zero custom axioms, and zero `Lean.ofReduceBool`.
 #print axioms RoofLean.Kernels.tiledGemm_read_ai_gain
 #print axioms RoofLean.Kernels.flashAttn_online_eq_exactAttn
 #print axioms RoofLean.Kernels.flashAttn_io_strictly_less
+
+-- v0.2 SIMT machine, unified TraceExec kernels, and constant-factor optimization passes:
+#print axioms RoofLean.Machine.SimtCode.compile_sound
+#print axioms RoofLean.Machine.SimtProgExec.frame_modifies
+#print axioms RoofLean.Machine.SimtProgExec.instrCount_eq_length
+#print axioms RoofLean.Kernels.tiledGemmOp_certified
+#print axioms RoofLean.Kernels.flashAttnOp_certified
+#print axioms RoofLean.Opt.fastDiv32_exact
+#print axioms RoofLean.Opt.fastMod32_exact
+#print axioms RoofLean.Opt.simt_div32_to_fastDiv_certified
+#print axioms RoofLean.Opt.simt_ldg128_vectorize_certified
+#print axioms RoofLean.Opt.fused_3stage_hbm_3x
+#print axioms RoofLean.Opt.fused_residual_rmsnorm_certified
+#print axioms RoofLean.Opt.pipelined_balanced_2x
+#print axioms RoofLean.Opt.comm_overlap_savings

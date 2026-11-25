@@ -13,7 +13,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from frontend.ptx_parser import parse_ptx_file  # noqa: E402
-from frontend.rooflean_cli import certify_kernel, main as cli_main, verify_ptx  # noqa: E402
+from frontend.ptx_to_simt import parse_ptx_to_simt  # noqa: E402
+from frontend.rooflean_cli import (  # noqa: E402
+    certify_kernel,
+    lower_ptx,
+    main as cli_main,
+    verify_opt,
+    verify_ptx,
+)
 from scripts.ncu_reconcile import parse_ncu_csv, reconcile  # noqa: E402
 
 
@@ -83,6 +90,61 @@ class TestLiveLeanCertificates(unittest.TestCase):
                 self.assertEqual(res["verdict"], "PROVED", res["lean_output"])
                 self.assertTrue(res["lean_checked"])
                 self.assertEqual(res["summary"]["certified_bank_conflicts"], 0)
+
+    def test_lower_ptx_and_verify_opt_live_lean(self) -> None:
+        prog_fast = parse_ptx_to_simt(FIXTURES / "div96_fast.ptx")
+        self.assertEqual([ins.op for ins in prog_fast.instrs], ["mov32", "mulHi32Imm", "shr32Imm"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            low_res = lower_ptx(FIXTURES / "div96_fast.ptx", tmp_dir, run_lean=True, repo_root=REPO_ROOT)
+            self.assertEqual(low_res["verdict"], "PROVED", low_res["lean_output"])
+            self.assertTrue(low_res["lean_checked"])
+            self.assertEqual(low_res["instr_count"], 3)
+
+            opt_div = verify_opt(
+                FIXTURES / "div96_naive.ptx",
+                FIXTURES / "div96_fast.ptx",
+                tmp_dir,
+                run_lean=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(opt_div["verdict"], "PROVED", opt_div["lean_output"])
+            self.assertEqual(opt_div["opt_kind"], "fast_div32")
+            self.assertTrue(opt_div["lean_checked"])
+
+            rc_bad = cli_main(
+                [
+                    "verify-opt",
+                    str(FIXTURES / "div96_naive.ptx"),
+                    str(FIXTURES / "div96_wrong_magic.ptx"),
+                    "--out",
+                    str(tmp_dir),
+                    "--json",
+                ]
+            )
+            self.assertEqual(rc_bad, 1)
+
+            opt_bad = verify_opt(
+                FIXTURES / "div96_naive.ptx",
+                FIXTURES / "div96_wrong_magic.ptx",
+                tmp_dir,
+                run_lean=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(opt_bad["verdict"], "FAIL")
+            self.assertIn("Granlund-Montgomery", opt_bad["reason"])
+
+            opt_ldg = verify_opt(
+                FIXTURES / "ldg_scalar4.ptx",
+                FIXTURES / "ldg_vec128.ptx",
+                tmp_dir,
+                run_lean=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(opt_ldg["verdict"], "PROVED", opt_ldg["lean_output"])
+            self.assertEqual(opt_ldg["opt_kind"], "ldg128_vectorize")
+            self.assertTrue(opt_ldg["lean_checked"])
 
 
 class TestNcuReconciliation(unittest.TestCase):

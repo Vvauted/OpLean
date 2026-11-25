@@ -9,6 +9,10 @@ public import RoofLean.Core.Cost
 public import RoofLean.Layout.Swizzle
 public import RoofLean.Sync.MBarrier
 public import RoofLean.Core.IR
+public import RoofLean.Machine.SimtMachine
 public import RoofLean.Kernels.Transpose
 public import RoofLean.Kernels.TiledGemm
+public import RoofLean.Kernels.TiledGemmExec
 public import RoofLean.Kernels.FlashAttention
+public import RoofLean.Kernels.FlashAttentionExec
+public import RoofLean.Opt.ConstantOpt

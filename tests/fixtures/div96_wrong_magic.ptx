@@ -1,0 +1,14 @@
+.version 8.4
+.target sm_90a
+.address_size 64
+
+.visible .entry div96_wrong_magic(
+    .param .u64 out_ptr
+)
+{
+    .reg .u32 %r<4>;
+    mov.u32 %r0, 42;
+    mul.hi.u32 %r1, %r0, 2863311530;
+    shr.u32 %r1, %r1, 6;
+    ret;
+}
