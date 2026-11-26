@@ -155,6 +155,10 @@ private def encodeSrc512 (r : GRegSpan) : Nat :=
   | .sgpr => r.base
   | .vgpr | .agpr => 256 + r.base
 
+private def encodeValuSrc : GValuSrc → Nat
+  | .reg r => encodeSrc512 r
+  | .imm k => 128 + k
+
 private def findSpecEncoding (dec : Cdna3XmlDecoder) (mnemonic : String) :
     Except String (SpecInstr × SpecInstrEnc × SpecEncoding) := do
   let some si := dec.instructions.get? mnemonic
@@ -208,6 +212,27 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (pc : Nat)
       q := setField enc q "SRSRC" (srsrc >>> 2)
       q := setField enc q "SOFFSET" soffset
       q := setField enc q "ACC" (if vdata.kind == .agpr then 1 else 0)
+  | .globalLoad _ vdst vaddr saddr offset =>
+      q := setField enc q "SVE" 0
+      q := setField enc q "OFFSET" (offset &&& 0x1FFF)
+      q := setField enc q "ADDR" vaddr
+      q := setField enc q "SADDR" saddr
+      q := setField enc q "VDST" vdst.base
+      q := setField enc q "ACC" (if vdst.kind == .agpr then 1 else 0)
+  | .globalStore _ vsrc vaddr saddr offset =>
+      q := setField enc q "SVE" 0
+      q := setField enc q "OFFSET" (offset &&& 0x1FFF)
+      q := setField enc q "ADDR" vaddr
+      q := setField enc q "DATA" vsrc.base
+      q := setField enc q "SADDR" saddr
+      q := setField enc q "ACC" (if vsrc.kind == .agpr then 1 else 0)
+  | .sLoad _ sdst sbase offset =>
+      q := setField enc q "SBASE" (sbase >>> 1)
+      q := setField enc q "SDATA" sdst
+      q := setField enc q "IMM" 1
+      q := setField enc q "SOFFSET_EN" 0
+      q := setField enc q "OFFSET" offset
+      q := setField enc q "SOFFSET" 0x7F
   | .dsRead _ vdst addr offset =>
       q := setField enc q "VDST" vdst.base
       q := setField enc q "ADDR" addr
@@ -237,17 +262,42 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (pc : Nat)
       match op with
       | .mov | .exp =>
           q := setField enc q "SRC0" (encodeSrc512 s0)
-      | .add | .xor =>
+      | .add | .xor | .and_ | .shr | .shl =>
           q := setField enc q "SRC0" (encodeSrc512 s0)
           q := setField enc q "VSRC1" s1.base
-      | .fma | .perm =>
+      | .mulLo =>
+          q := setField enc q "SRC0" (encodeSrc512 s0)
+          q := setField enc q "SRC1" (encodeSrc512 s1)
+      | .fma | .perm | .lshlAdd | .madU24 =>
           q := setField enc q "SRC0" (encodeSrc512 s0)
           q := setField enc q "SRC1" (encodeSrc512 s1)
           q := setField enc q "SRC2" (encodeSrc512 s2)
+  | .vAluOp op dst srcs =>
+      q := setField enc q "VDST" dst.base
+      let s0 := srcs[0]?.getD (.imm 0)
+      let s1 := srcs[1]?.getD (.imm 0)
+      let s2 := srcs[2]?.getD (.imm 0)
+      match op with
+      | .mov | .exp =>
+          q := setField enc q "SRC0" (encodeValuSrc s0)
+      | .add | .xor | .and_ | .shr | .shl =>
+          q := setField enc q "SRC0" (encodeValuSrc s0)
+          let v1 := match s1 with | .reg r => r.base | .imm _ => 0
+          q := setField enc q "VSRC1" v1
+      | .mulLo =>
+          q := setField enc q "SRC0" (encodeValuSrc s0)
+          q := setField enc q "SRC1" (encodeValuSrc s1)
+      | .fma | .perm | .lshlAdd | .madU24 =>
+          q := setField enc q "SRC0" (encodeValuSrc s0)
+          q := setField enc q "SRC1" (encodeValuSrc s1)
+          q := setField enc q "SRC2" (encodeValuSrc s2)
   | .sMovB32 dst src0 =>
       q := setField enc q "SDST" dst
       q := setField enc q "SSRC0" src0
-  | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 =>
+  | .sMovkI32 dst imm16 =>
+      q := setField enc q "SDST" dst
+      q := setField enc q "SIMM16" (imm16 &&& 0xFFFF)
+  | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
       q := setField enc q "SDST" dst
       q := setField enc q "SSRC0" src0
       q := setField enc q "SSRC1" src1
@@ -255,6 +305,10 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (pc : Nat)
       q := setField enc q "SDST" dst
       q := setField enc q "SSRC0" src0
       q := setField enc q "SSRC1" 129
+  | .sLshlB32 dst src0 imm | .sAddImmU32 dst src0 imm =>
+      q := setField enc q "SDST" dst
+      q := setField enc q "SSRC0" src0
+      q := setField enc q "SSRC1" (128 + imm)
   | .sCmpLtU32 src0 src1 =>
       q := setField enc q "SSRC0" src0
       q := setField enc q "SSRC1" src1
@@ -347,15 +401,44 @@ private def pushSym64 (bs : ByteArray) (stName stInfo stOther stShndx stValue st
   let bs := pushU64LE bs stValue
   pushU64LE bs stSize
 
+private def pushPhdr64 (bs : ByteArray) (pType pFlags pOffset pVaddr pPaddr pFilesz pMemsz pAlign : Nat) :
+    ByteArray :=
+  let bs := pushU32LE bs pType
+  let bs := pushU32LE bs pFlags
+  let bs := pushU64LE bs pOffset
+  let bs := pushU64LE bs pVaddr
+  let bs := pushU64LE bs pPaddr
+  let bs := pushU64LE bs pFilesz
+  let bs := pushU64LE bs pMemsz
+  pushU64LE bs pAlign
+
+private def encodeKernArgMeta (arg : GKernArg) : MsgPackVal :=
+  match arg.kind with
+  | .globalPtr readOnly =>
+      .map #[
+        (.str ".actual_access", .str (if readOnly then "read_only" else "read_write")),
+        (.str ".address_space", .str "global"),
+        (.str ".name", .str arg.name),
+        (.str ".offset", .int (Int.ofNat arg.offset)),
+        (.str ".size", .int (Int.ofNat arg.size)),
+        (.str ".value_kind", .str "global_buffer")
+      ]
+  | .u32 =>
+      .map #[
+        (.str ".name", .str arg.name),
+        (.str ".offset", .int (Int.ofNat arg.offset)),
+        (.str ".size", .int (Int.ofNat arg.size)),
+        (.str ".value_kind", .str "by_value"),
+        (.str ".value_type", .str "u32")
+      ]
+
 def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     Except String (ByteArray × EncodedProgramBytes) := do
   let encProg ← encodeCdna3Program dec prog
   let textBytes := encProg.textBytes
 
-  let rodataVaddr : Nat := 0x1000
-  let textVaddr : Nat := 0x2000
-  let kdDelta : Int := Int.ofNat textVaddr - Int.ofNat rodataVaddr
-
+  let abi := prog.abi
+  let hasKernargs := !abi.args.isEmpty
   let accumAligned : Nat :=
     if prog.vgprCount == 0 then 4 else ((prog.vgprCount + 3) / 4) * 4
   let minTotalVec :=
@@ -363,37 +446,40 @@ def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     else prog.vgprCount
   let totalVecAligned : Nat :=
     if minTotalVec == 0 then 8 else ((minTotalVec + 7) / 8) * 8
+  let sgprAligned : Nat :=
+    if prog.sgprCount == 0 then 8 else ((prog.sgprCount + 7) / 8) * 8
   let rsrc3 : Nat := if accumAligned == 0 then 0 else (accumAligned / 4) - 1
-  let rsrc1 : Nat := if totalVecAligned == 0 then 0 else (totalVecAligned / 8) - 1
+  let rsrc1Vec := if totalVecAligned == 0 then 0 else (totalVecAligned / 8) - 1
+  let rsrc1Sgpr := if sgprAligned == 0 then 0 else ((sgprAligned / 8) - 1) &&& 0xF
+  let rsrc1 : Nat := (rsrc1Vec &&& 0x3F) ||| (rsrc1Sgpr <<< 6) ||| 0x000C0000
+  let userSgprCnt : Nat := if hasKernargs then 2 else 0
+  let rsrc2 : Nat :=
+    (userSgprCnt <<< 1) |||
+    (if abi.enableWgIdX then 0x80 else 0) |||
+    (if abi.enableWgIdY then 0x100 else 0) |||
+    (if abi.enableWgIdZ then 0x200 else 0) |||
+    ((abi.vgprWorkitemIdMode &&& 0x3) <<< 11)
+  let kernelProps : Nat := if hasKernargs then 0x0008 else 0
 
-  -- 64-byte amdhsa_kernel_descriptor_t
-  let mut kdBytes := ByteArray.empty
-  kdBytes := pushU32LE kdBytes prog.ldsBytes
-  kdBytes := pushU32LE kdBytes prog.scratchBytes
-  kdBytes := pushU32LE kdBytes 64
-  kdBytes := pushU32LE kdBytes 0
-  kdBytes := pushI64LE kdBytes kdDelta
-  kdBytes := pushZeros kdBytes 20
-  kdBytes := pushU32LE kdBytes rsrc3
-  kdBytes := pushU32LE kdBytes rsrc1
-  kdBytes := pushU32LE kdBytes 0
-  kdBytes := pushZeros kdBytes 8
-
-  -- Note MsgPack AMDHSA metadata
+  -- Note MsgPack AMDHSA metadata (emit first so we know exact .note / .rodata / .text virtual addrs)
   let noteVgprMeta :=
     if prog.agprCount > 0 then totalVecAligned - prog.agprCount else prog.vgprCount
+  let argsMeta : MsgPackVal := .arr (abi.args.toArray.map encodeKernArgMeta)
+  let (reqX, reqY, reqZ) := abi.reqdWorkgroupSize
   let kernelMeta : MsgPackVal := .map #[
+    (.str ".args", argsMeta),
+    (.str ".group_segment_fixed_size", .int (Int.ofNat prog.ldsBytes)),
+    (.str ".kernarg_segment_align", .int 8),
+    (.str ".kernarg_segment_size", .int (Int.ofNat abi.kernargBytes)),
+    (.str ".max_flat_workgroup_size", .int (Int.ofNat prog.maxFlatWorkgroupSize)),
     (.str ".name", .str prog.name),
+    (.str ".private_segment_fixed_size", .int (Int.ofNat prog.scratchBytes)),
+    (.str ".reqd_workgroup_size", .arr #[.int (Int.ofNat reqX), .int (Int.ofNat reqY), .int (Int.ofNat reqZ)]),
+    (.str ".sgpr_count", .int (Int.ofNat prog.sgprCount)),
     (.str ".symbol", .str s!"{prog.name}.kd"),
     (.str ".vgpr_count", .int (Int.ofNat noteVgprMeta)),
     (.str ".agpr_count", .int (Int.ofNat prog.agprCount)),
-    (.str ".sgpr_count", .int (Int.ofNat prog.sgprCount)),
-    (.str ".group_segment_fixed_size", .int (Int.ofNat prog.ldsBytes)),
-    (.str ".private_segment_fixed_size", .int (Int.ofNat prog.scratchBytes)),
-    (.str ".kernarg_segment_size", .int 64),
-    (.str ".wavefront_size", .int (Int.ofNat prog.wavefrontSize)),
-    (.str ".max_flat_workgroup_size", .int (Int.ofNat prog.maxFlatWorkgroupSize)),
-    (.str ".args", .arr #[])
+    (.str ".wavefront_size", .int (Int.ofNat prog.wavefrontSize))
   ]
   let rootMeta : MsgPackVal := .map #[
     (.str "amdhsa.version", .arr #[.int 1, .int 2]),
@@ -408,24 +494,49 @@ def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
   noteBytes := alignByteArray (noteBytes ++ noteName) 4
   noteBytes := alignByteArray (noteBytes ++ metaDesc) 4
 
-  -- Build .strtab & .symtab
+  -- Page-aligned ELF64 segment & section layout starting after 64B Ehdr + 3*56B Phdrs
+  let phoff : Nat := 64
+  let phnum : Nat := 3
+  let noteOff : Nat := 256
+  let rodataOff : Nat := ((noteOff + noteBytes.size + 63) / 64) * 64
+  let kdSize : Nat := 64
+  let rodataEnd : Nat := rodataOff + kdSize
+  let textOff : Nat := ((rodataEnd + 4095) / 4096) * 4096
+  let symtabOff : Nat := ((textOff + textBytes.size + 7) / 8) * 8
+
+  let rodataVaddr : Nat := rodataOff
+  let textVaddr : Nat := textOff
+  let kdDelta : Int := Int.ofNat textVaddr - Int.ofNat rodataVaddr
+
+  -- 64-byte amdhsa_kernel_descriptor_t
+  let mut kdBytes := ByteArray.empty
+  kdBytes := pushU32LE kdBytes prog.ldsBytes
+  kdBytes := pushU32LE kdBytes prog.scratchBytes
+  kdBytes := pushU32LE kdBytes abi.kernargBytes
+  kdBytes := pushU32LE kdBytes 0
+  kdBytes := pushI64LE kdBytes kdDelta
+  kdBytes := pushZeros kdBytes 20
+  kdBytes := pushU32LE kdBytes rsrc3
+  kdBytes := pushU32LE kdBytes rsrc1
+  kdBytes := pushU32LE kdBytes rsrc2
+  kdBytes := pushU16LE kdBytes kernelProps
+  kdBytes := pushZeros kdBytes 6
+
+  -- Build .strtab & .symtab (LOCAL symbols first, GLOBAL symbols after, ELF spec compliant)
   let mut strtab : ElfStrTab := {}
   let mut symtab := ByteArray.empty
-  -- Sym 0: NULL
   symtab := pushSym64 symtab 0 0 0 0 0 0
-  -- Sym 1: <name>.kd (STT_OBJECT=1, STB_GLOBAL=1 => 0x11, section 1 = .rodata)
-  let (kdSymName, st1) := strtab.intern s!"{prog.name}.kd"
-  strtab := st1
-  symtab := pushSym64 symtab kdSymName 0x11 0 1 rodataVaddr 64
-  -- Sym 2: <name> (STT_FUNC=2, STB_GLOBAL=1 => 0x12, section 2 = .text)
-  let (fnSymName, st2) := strtab.intern prog.name
-  strtab := st2
-  symtab := pushSym64 symtab fnSymName 0x12 0 2 textVaddr textBytes.size
-  -- Basic block labels (STT_NOTYPE=0, STB_LOCAL=0 => 0x00, section 2 = .text)
   for (lbl, blkOff) in encProg.blockOffsets do
     let (lblIdx, stN) := strtab.intern lbl
     strtab := stN
     symtab := pushSym64 symtab lblIdx 0x00 0 2 (textVaddr + blkOff) 0
+  let symLocalCount : Nat := 1 + encProg.blockOffsets.size
+  let (kdSymName, st1) := strtab.intern s!"{prog.name}.kd"
+  strtab := st1
+  symtab := pushSym64 symtab kdSymName 0x11 0 1 rodataVaddr 64
+  let (fnSymName, st2) := strtab.intern prog.name
+  strtab := st2
+  symtab := pushSym64 symtab fnSymName 0x12 0 2 textVaddr textBytes.size
 
   -- Build .shstrtab
   let mut shstrtab : ElfStrTab := {}
@@ -437,38 +548,38 @@ def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
   let (shNmShstrtab, sh6) := sh5.intern ".shstrtab"
   shstrtab := sh6
 
-  -- File layout starting after 64-byte ELF header
-  let rodataOff := 64
-  let textOff := ((rodataOff + kdBytes.size + 255) / 256) * 256
-  let noteOff := ((textOff + textBytes.size + 7) / 8) * 8
-  let symtabOff := ((noteOff + noteBytes.size + 7) / 8) * 8
   let strtabOff := symtabOff + symtab.size
   let shstrtabOff := strtabOff + strtab.bytes.size
   let shoff := ((shstrtabOff + shstrtab.bytes.size + 7) / 8) * 8
 
-  -- Construct ELF64 header
+  -- Construct ELF64 header (EF_AMDGPU_MACH_AMDGCN_GFX942 + XNACK_ANY + SRAMECC_ANY = 0x54c, HSA ABI v4)
   let mut out := ByteArray.empty
-  out := out ++ ByteArray.mk #[0x7F, 69, 76, 70, 2, 1, 1, 64, 2, 0, 0, 0, 0, 0, 0, 0]
+  out := out ++ ByteArray.mk #[0x7F, 69, 76, 70, 2, 1, 1, 64, 4, 0, 0, 0, 0, 0, 0, 0]
   out := pushU16LE out 3              -- e_type = ET_DYN
   out := pushU16LE out emAmdgpu       -- e_machine = 224
   out := pushU32LE out 1              -- e_version
   out := pushU64LE out 0              -- e_entry
-  out := pushU64LE out 0              -- e_phoff
+  out := pushU64LE out phoff          -- e_phoff
   out := pushU64LE out shoff          -- e_shoff
-  out := pushU32LE out 0x4C           -- e_flags = EF_AMDGPU_MACH_AMDGCN_GFX942
+  out := pushU32LE out 0x54c          -- e_flags = gfx942 + xnack_any + sramecc_any
   out := pushU16LE out 64             -- e_ehsize
-  out := pushU16LE out 0              -- e_phentsize
-  out := pushU16LE out 0              -- e_phnum
+  out := pushU16LE out 56             -- e_phentsize
+  out := pushU16LE out phnum          -- e_phnum
   out := pushU16LE out 64             -- e_shentsize
   out := pushU16LE out 7              -- e_shnum
   out := pushU16LE out 6              -- e_shstrndx
 
+  -- Program headers: 0 = PT_LOAD R (.note + .rodata), 1 = PT_LOAD R|X (.text), 2 = PT_NOTE
+  out := pushPhdr64 out 1 4 0 0 0 rodataEnd rodataEnd 0x1000
+  out := pushPhdr64 out 1 5 textOff textVaddr textVaddr textBytes.size textBytes.size 0x1000
+  out := pushPhdr64 out 4 4 noteOff noteOff noteOff noteBytes.size noteBytes.size 4
+
+  out := pushZeros out (noteOff - out.size)
+  out := out ++ noteBytes
   out := pushZeros out (rodataOff - out.size)
   out := out ++ kdBytes
   out := pushZeros out (textOff - out.size)
   out := out ++ textBytes
-  out := pushZeros out (noteOff - out.size)
-  out := out ++ noteBytes
   out := pushZeros out (symtabOff - out.size)
   out := out ++ symtab
   out := out ++ strtab.bytes
@@ -479,8 +590,8 @@ def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
   out := pushShdr64 out 0 0 0 0 0 0 0 0 0 0
   out := pushShdr64 out shNmRodata 1 2 rodataVaddr rodataOff kdBytes.size 0 0 64 0
   out := pushShdr64 out shNmText 1 6 textVaddr textOff textBytes.size 0 0 256 0
-  out := pushShdr64 out shNmNote 7 0 0 noteOff noteBytes.size 0 0 4 0
-  out := pushShdr64 out shNmSymtab 2 0 0 symtabOff symtab.size 5 1 8 24
+  out := pushShdr64 out shNmNote 7 2 noteOff noteOff noteBytes.size 0 0 4 0
+  out := pushShdr64 out shNmSymtab 2 0 0 symtabOff symtab.size 5 symLocalCount 8 24
   out := pushShdr64 out shNmStrtab 3 0 0 strtabOff strtab.bytes.size 0 0 1 0
   out := pushShdr64 out shNmShstrtab 3 0 0 shstrtabOff shstrtab.bytes.size 0 0 1 0
 
@@ -499,6 +610,10 @@ structure CoEmitReport where
   vgprCount : Nat
   agprCount : Nat
   sgprCount : Nat
+  kernargBytes : Nat
+  kernargArgCount : Nat
+  rsrc2 : Nat
+  kernelCodeProperties : Nat
   mnemonicsMatch : Bool
   deriving Repr
 
@@ -520,6 +635,8 @@ def emitAndVerifyCo (prog : Cdna3Program) (isaTable outPath : System.FilePath) :
     throw (IO.userError s!"Round-trip decode had {dk.undecodedPcs.size} undecoded instructions in `{outPath}`")
   if dk.scratchBytes != 0 then
     throw (IO.userError s!"Emitted `{outPath}` has nonzero scratchBytes={dk.scratchBytes}")
+  if dk.kernargArgCount != prog.abi.args.length then
+    throw (IO.userError s!"Emitted `{outPath}` ABI arg count mismatch: expected {prog.abi.args.length}, got {dk.kernargArgCount}")
   let decMnems := dk.decodedInstrs.map (·.mnemonic)
   let matchMnem := decMnems == encProg.mnemonics
   if !matchMnem then
@@ -538,6 +655,10 @@ def emitAndVerifyCo (prog : Cdna3Program) (isaTable outPath : System.FilePath) :
     vgprCount := dk.elfVgprCount
     agprCount := dk.elfAgprCount
     sgprCount := dk.elfSgprCount
+    kernargBytes := dk.kernargBytes
+    kernargArgCount := dk.kernargArgCount
+    rsrc2 := dk.rsrc2
+    kernelCodeProperties := dk.kernelCodeProperties
     mnemonicsMatch := matchMnem
   }
 

@@ -33,6 +33,7 @@ structure VerifiedKernel where
   postSync : AbsScoreboard
   syncProof : GSyncTriple emptyAbs kernel.body postSync
   layoutProof : GLayoutSafe kernel.body
+  abiProof : GAbiValid kernel
   minWaves : ℕ
   realizeProof : GRealizable kernel minWaves
   costSpec : (String → ℕ) → HardwareCost

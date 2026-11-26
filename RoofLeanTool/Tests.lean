@@ -302,6 +302,18 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
     scratchBytes := 0
     wavefrontSize := 64
     maxFlatWorkgroupSize := 256
+    abi := {
+      kernargBytes := 16
+      enableWgIdX := true
+      enableWgIdY := false
+      enableWgIdZ := false
+      vgprWorkitemIdMode := 0
+      reqdWorkgroupSize := (64, 1, 1)
+      args := [
+        { name := "in_ptr", kind := .globalPtr true, offset := 0, size := 8 },
+        { name := "n", kind := .u32, offset := 8, size := 4 }
+      ]
+    }
     blocks := [
       { id := 0
         label := "BB_0_entry"
@@ -338,7 +350,28 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
           .sBarrier,
           .sNop,
           .sCbranchScc1 1,
-          .sBranch 1
+          .sBranch 1,
+          .sLoad 1 10 0 8,
+          .sLoad 2 4 0 0,
+          .sLoad 4 12 0 0,
+          .sMovkI32 14 7,
+          .sLshlB32 14 2 5,
+          .sAddImmU32 14 14 3,
+          .sMulI32 15 14 10,
+          .vAluOp .and_ (.v 2) [.imm 31, .reg (.v 0)],
+          .vAluOp .shr (.v 3) [.imm 5, .reg (.v 0)],
+          .vAluOp .shl (.v 2) [.imm 2, .reg (.v 2)],
+          .vAluOp .xor (.v 3) [.reg (.v 7), .reg (.v 1)],
+          .vAluOp .add (.v 2) [.reg (.s 10), .reg (.v 2)],
+          .vAluOp .mulLo (.v 2) [.reg (.v 2), .reg (.s 9)],
+          .vAluOp .lshlAdd (.v 3) [.reg (.v 7), .imm 5, .reg (.v 3)],
+          .globalLoad .b32 (.v 4 1) 2 4 0,
+          .globalLoad .b64 (.v 6 2) 2 4 16,
+          .globalLoad .b128 (.v 8 4) 2 4 32,
+          .globalStore .b32 (.v 4 1) 2 4 0,
+          .globalStore .b32 (.a 0 1) 2 4 4,
+          .globalStore .b64 (.v 6 2) 2 4 16,
+          .globalStore .b128 (.v 8 4) 2 4 32
         ]
         succs := [1] },
       { id := 1
@@ -353,8 +386,11 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
     assertEq rep.decodeRate 1.0 "synthetic decode rate 1.0"
     assertTrue rep.mnemonicsMatch "synthetic mnemonics match"
     assertEq rep.scratchBytes 0 "synthetic scratch=0"
-    assertEq rep.emittedInstrs 35 "synthetic emitted instr count"
-    assertEq rep.decodedInstrs 35 "synthetic decoded instr count"
+    assertEq rep.emittedInstrs 56 "synthetic emitted instr count"
+    assertEq rep.decodedInstrs 56 "synthetic decoded instr count"
+    assertEq rep.kernargArgCount 2 "synthetic kernargArgCount=2"
+    assertEq rep.kernelCodeProperties 8 "synthetic kernelCodeProperties=0x0008"
+    assertTrue (rep.rsrc2 != 0) "synthetic rsrc2 nonzero"
 
 private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
   let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
@@ -368,6 +404,12 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
   assertTrue (← emitBin.pathExists) s!"rooflean_emit binary exists at {emitBin}"
   let rcList ← cliMain ["emit-co", "--list"] (some repoRoot)
   assertEq rcList (0 : UInt32) "emit-co --list exit 0"
+  let outSelf ← IO.Process.output {
+    cmd := emitBin.toString
+    args := #["--self-test"]
+    cwd := some repoRoot
+  }
+  assertEq outSelf.exitCode (0 : UInt32) s!"rooflean_emit --self-test exit 0: {outSelf.stderr}"
   let dec ← loadCdna3XmlDecoder isaPath
   IO.FS.withTempDir fun tmpDir => do
     let coOutDir := tmpDir / "verified_co"
@@ -385,6 +427,9 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
       assertEq ks[0]!.decodeRate 1.0 s!"{slug} decodeRate"
       assertTrue ks[0]!.undecodedPcs.isEmpty s!"{slug} undecoded empty"
       assertEq ks[0]!.scratchBytes 0 s!"{slug} scratch=0"
+      assertTrue (ks[0]!.kernargArgCount > 0) s!"{slug} kernargArgCount > 0"
+      assertEq ks[0]!.kernelCodeProperties 8 s!"{slug} kernelCodeProperties == 8"
+      assertTrue (ks[0]!.rsrc2 != 0) s!"{slug} rsrc2 != 0"
       let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) isaPath true false repoRoot
       assertEq res.verdict "PROVED" s!"{slug} audit verdict: {res.leanOutput}"
       assertTrue res.leanChecked s!"{slug} audit leanChecked"

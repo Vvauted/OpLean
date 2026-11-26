@@ -104,3 +104,19 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Examples.FlashAttentionKernel.compiled_cfgSafe
 #print axioms RoofLean.Examples.AllReduceKernel.verified
 #print axioms RoofLean.Examples.AllReduceKernel.compiled_cfgSafe
+
+-- v2.0 Full AMDHSA ABI, real address arithmetic, and direct machine-code to HBM refinement:
+#print axioms RoofLean.Lang.runCdna3Program_sound
+#print axioms RoofLean.Lang.compileKernel_exec_of_body
+#print axioms RoofLean.Lang.compileKernel_exec_of_exists
+#print axioms RoofLean.Lang.compileStmtAux_steps_forRange
+#print axioms RoofLean.Lang.compileStmtAux_steps_pingPong
+#print axioms RoofLean.Examples.SwizzledTranspose.abi_valid
+#print axioms RoofLean.Examples.SwizzledTranspose.transpose_machine_refines_hbm
+#print axioms RoofLean.Examples.SwizzledTranspose.transpose_grid_machine_refines_hbm
+#print axioms RoofLean.Examples.TiledMfmaGemm.abi_valid
+#print axioms RoofLean.Examples.TiledMfmaGemm.gemm_machine_refines_hbm
+#print axioms RoofLean.Examples.FlashAttentionKernel.abi_valid
+#print axioms RoofLean.Examples.FlashAttentionKernel.flash_machine_refines_hbm
+#print axioms RoofLean.Examples.AllReduceKernel.abi_valid
+#print axioms RoofLean.Examples.AllReduceKernel.allReduce_machine_refines_hbm

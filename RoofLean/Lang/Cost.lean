@@ -113,10 +113,12 @@ end HardwareCost
 
 /-- Exact compositional `HardwareCost` semantics for `GStmt` under symbolic parameter assignment `env`. -/
 def stmtCost (env : String → ℕ) : GStmt → HardwareCost
-  | .skip | .comment _ | .letScalar .. | .waitVm _ | .waitLgkm _ | .waitBoth .. =>
+  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. =>
       HardwareCost.zero
   | .seq s₁ s₂ => HardwareCost.seq (stmtCost env s₁) (stmtCost env s₂)
   | .valu _ _ _ flopsPerLane =>
+      { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
+  | .valuOp _ _ _ flopsPerLane =>
       { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
   | .mfma _ _ _ _ m n k _ =>
       { HardwareCost.zero with flops := 2 * m * n * k, span := 1 }
@@ -125,6 +127,10 @@ def stmtCost (env : String → ℕ) : GStmt → HardwareCost
   | .hbmLoadToLds _ _ _ _ _ tx elems =>
       { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
   | .hbmStore _ _ _ _ _ tx elems =>
+      { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := tx, span := 1 }
+  | .globalLoad _ _ _ _ _ tx elems =>
+      { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
+  | .globalStore _ _ _ _ _ tx elems =>
       { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := tx, span := 1 }
   | .ldsRead _ _ _ _ _ replays =>
       { HardwareCost.zero with smemExtraReplays := replays, span := 1 + replays }

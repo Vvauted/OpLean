@@ -11,7 +11,8 @@ public import RoofLean.AMDGPU.ScoreboardCore
 # RoofLean GPU Complexity & Verification Language Core AST (`RoofLean.Lang.Core`)
 
 Single zero-Mathlib kernel intermediate representation unifying:
-* Functional operational semantics (`RoofLean.Lang.Semantics`),
+* Real AMDHSA kernarg & workgroup/workitem ABI descriptors (`GKernArg`, `GAbiConfig`),
+* Functional operational semantics (`RoofLean.Lang.Semantics` and `RoofLean.Lang.MachineSem`),
 * Quantitative `HardwareCost` & Roofline bounds (`RoofLean.Lang.Cost`),
 * Asymptotic time / HBM-I/O complexity proofs (`RoofLean.Lang.Complexity`),
 * Sound AMDGPU CDNA3 `s_waitcnt` scoreboard certification (`RoofLean.Lang.Sync`),
@@ -52,6 +53,31 @@ def eval (env : String → Nat) : GDimExpr → Nat
   | .min a b => Nat.min (eval env a) (eval env b)
 
 end GDimExpr
+
+/-- AMDHSA kernel parameter kind emitted into `.note` MsgPack `.args`. -/
+inductive GKernArgKind where
+  | globalPtr (readOnly : Bool := false)
+  | u32
+  deriving Repr, DecidableEq, Inhabited
+
+/-- AMDHSA kernel argument descriptor at fixed byte `offset` in the kernarg segment. -/
+structure GKernArg where
+  name : String
+  kind : GKernArgKind
+  offset : Nat
+  size : Nat
+  deriving Repr, DecidableEq, Inhabited
+
+/-- AMDHSA ABI setup encoded into `amdhsa_kernel_descriptor_t` and `.note` metadata. -/
+structure GAbiConfig where
+  args : List GKernArg := []
+  kernargBytes : Nat := 64
+  enableWgIdX : Bool := true
+  enableWgIdY : Bool := false
+  enableWgIdZ : Bool := false
+  vgprWorkitemIdMode : Nat := 0
+  reqdWorkgroupSize : Nat × Nat × Nat := (64, 1, 1)
+  deriving Repr, DecidableEq, Inhabited
 
 /-- Memory / LDS operand bit-width. -/
 inductive GWidth where
@@ -125,12 +151,42 @@ def maxSgprEnd (r : GRegSpan) : Nat :=
 
 end GRegSpan
 
+/-- Source operand for vector ALU instructions: either a register span or an inline constant (`0..64`). -/
+inductive GValuSrc where
+  | reg (r : GRegSpan)
+  | imm (k : Nat)
+  deriving Repr, DecidableEq, Inhabited
+
+namespace GValuSrc
+
+def toSbRegs : GValuSrc → List Nat
+  | .reg r => r.toSbRegs
+  | .imm _ => []
+
+def maxVgprEnd : GValuSrc → Nat
+  | .reg r => r.maxVgprEnd
+  | .imm _ => 0
+
+def maxAgprEnd : GValuSrc → Nat
+  | .reg r => r.maxAgprEnd
+  | .imm _ => 0
+
+def maxSgprEnd : GValuSrc → Nat
+  | .reg r => r.maxSgprEnd
+  | .imm _ => 0
+
+end GValuSrc
+
 /-- Scalar ALU operations in `roof_kernel`. -/
 inductive GScalarOp where
   | mov
   | add
   | sub
   | cmpLt
+  | mul
+  | shl (imm : Nat)
+  | addImm (imm : Nat)
+  | movk (imm : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 /-- Vector ALU operations in `roof_kernel` lowering directly to CDNA3 `VOP1`/`VOP2`/`VOP3`. -/
@@ -141,6 +197,12 @@ inductive GValuOp where
   | fma
   | exp
   | perm
+  | and_
+  | shr
+  | shl
+  | mulLo
+  | lshlAdd
+  | madU24
   deriving Repr, DecidableEq, Inhabited
 
 /-- Structured GPU kernel statement AST shared by functional, cost, sync, layout, and CDNA3 views. -/
@@ -149,7 +211,9 @@ inductive GStmt where
   | comment (tag : String)
   | seq (s₁ s₂ : GStmt)
   | letScalar (dst : Nat) (op : GScalarOp) (src0 src1 : Nat)
+  | sLoad (sdst count sbase offset : Nat)
   | valu (dst : GRegSpan) (op : GValuOp) (srcs : List GRegSpan) (flopsPerLane : Nat := 1)
+  | valuOp (dst : GRegSpan) (op : GValuOp) (srcs : List GValuSrc) (flopsPerLane : Nat := 1)
   | mfma (accDst srcA srcB accSrc : GRegSpan) (m n k : Nat)
       (mnemonic : String := "v_mfma_f32_16x16x16_bf16")
   | hbmLoad (dst : GRegSpan) (addrVgpr srsrc soffset : Nat) (width : GWidth)
@@ -157,6 +221,10 @@ inductive GStmt where
   | hbmLoadToLds (addrVgpr srsrc soffset ldsOff : Nat) (width : GWidth)
       (coalescedTx elems : Nat)
   | hbmStore (src : GRegSpan) (addrVgpr srsrc soffset : Nat) (width : GWidth)
+      (coalescedTx elems : Nat)
+  | globalLoad (dst : GRegSpan) (vaddr saddr offset : Nat) (width : GWidth)
+      (coalescedTx elems : Nat)
+  | globalStore (src : GRegSpan) (vaddr saddr offset : Nat) (width : GWidth)
       (coalescedTx elems : Nat)
   | ldsRead (dst : GRegSpan) (addrVgpr offset : Nat) (width : GWidth)
       (swizzle : GSwizzle) (replays : Nat := 0)
@@ -188,6 +256,7 @@ structure GKernel where
   wavefrontSize : Nat := 64
   maxFlatWorkgroupSize : Nat := 256
   body : GStmt
+  abi : GAbiConfig := {}
   deriving Repr, DecidableEq, Inhabited
 
 def srsrcRegs (srsrc : Nat) : List Nat :=
@@ -201,7 +270,15 @@ def atomicSbOp? : GStmt → Option SbOp
   | .letScalar dst .add src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
   | .letScalar dst .sub src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
   | .letScalar _ .cmpLt src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [])
+  | .letScalar dst .mul src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
+  | .letScalar dst (.shl _) src0 _ => some (.valuOrMfma [2000 + src0] [2000 + dst])
+  | .letScalar dst (.addImm _) src0 _ => some (.valuOrMfma [2000 + src0] [2000 + dst])
+  | .letScalar dst (.movk _) _ _ => some (.valuOrMfma [] [2000 + dst])
+  | .sLoad sdst count sbase _ =>
+      some (.issueLgkm [2000 + sbase, 2000 + sbase + 1]
+        ((List.range count).map (fun i => 2000 + sdst + i)) false false)
   | .valu dst _ srcs _ => some (.valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs)
+  | .valuOp dst _ srcs _ => some (.valuOrMfma (srcs.flatMap GValuSrc.toSbRegs) dst.toSbRegs)
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       some (.valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) accDst.toSbRegs)
   | .hbmLoad dst addrVgpr srsrc soffset _ _ _ =>
@@ -210,6 +287,10 @@ def atomicSbOp? : GStmt → Option SbOp
       some (.issueVmLds (addrVgpr :: srsrcRegs srsrc ++ [2000 + soffset]))
   | .hbmStore src addrVgpr srsrc soffset _ _ _ =>
       some (.issueVm (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true)
+  | .globalLoad dst vaddr saddr _ _ _ _ =>
+      some (.issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] dst.toSbRegs false)
+  | .globalStore src vaddr saddr _ _ _ _ =>
+      some (.issueVm (src.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true)
   | .ldsRead dst addrVgpr _ _ _ _ =>
       some (.issueLgkm [addrVgpr] dst.toSbRegs true false)
   | .ldsWrite addrVgpr src _ _ _ _ =>
@@ -225,15 +306,18 @@ def maxList (xs : List Nat) : Nat :=
 
 /-- 1-based VGPR watermark touched by any instruction in the statement. -/
 def maxVgprUsed : GStmt → Nat
-  | .skip | .comment _ | .letScalar .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
+  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
   | .seq s₁ s₂ => Nat.max s₁.maxVgprUsed s₂.maxVgprUsed
   | .valu dst _ srcs _ => Nat.max dst.maxVgprEnd (maxList (srcs.map GRegSpan.maxVgprEnd))
+  | .valuOp dst _ srcs _ => Nat.max dst.maxVgprEnd (maxList (srcs.map GValuSrc.maxVgprEnd))
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       Nat.max accDst.maxVgprEnd
         (Nat.max srcA.maxVgprEnd (Nat.max srcB.maxVgprEnd accSrc.maxVgprEnd))
   | .hbmLoad dst addrVgpr .. => Nat.max dst.maxVgprEnd (addrVgpr + 1)
   | .hbmLoadToLds addrVgpr .. => addrVgpr + 1
   | .hbmStore src addrVgpr .. => Nat.max src.maxVgprEnd (addrVgpr + 1)
+  | .globalLoad dst vaddr .. => Nat.max dst.maxVgprEnd (vaddr + 1)
+  | .globalStore src vaddr .. => Nat.max src.maxVgprEnd (vaddr + 1)
   | .ldsRead dst addrVgpr .. => Nat.max dst.maxVgprEnd (addrVgpr + 1)
   | .ldsWrite addrVgpr src .. => Nat.max (addrVgpr + 1) src.maxVgprEnd
   | .ifScalar _ _ t e => Nat.max t.maxVgprUsed e.maxVgprUsed
@@ -246,15 +330,18 @@ def maxVgprUsed : GStmt → Nat
 
 /-- 1-based AGPR watermark touched by any instruction in the statement. -/
 def maxAgprUsed : GStmt → Nat
-  | .skip | .comment _ | .letScalar .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
+  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
   | .seq s₁ s₂ => Nat.max s₁.maxAgprUsed s₂.maxAgprUsed
   | .valu dst _ srcs _ => Nat.max dst.maxAgprEnd (maxList (srcs.map GRegSpan.maxAgprEnd))
+  | .valuOp dst _ srcs _ => Nat.max dst.maxAgprEnd (maxList (srcs.map GValuSrc.maxAgprEnd))
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       Nat.max accDst.maxAgprEnd
         (Nat.max srcA.maxAgprEnd (Nat.max srcB.maxAgprEnd accSrc.maxAgprEnd))
   | .hbmLoad dst .. => dst.maxAgprEnd
   | .hbmLoadToLds .. => 0
   | .hbmStore src .. => src.maxAgprEnd
+  | .globalLoad dst .. => dst.maxAgprEnd
+  | .globalStore src .. => src.maxAgprEnd
   | .ldsRead dst .. => dst.maxAgprEnd
   | .ldsWrite _ src .. => src.maxAgprEnd
   | .ifScalar _ _ t e => Nat.max t.maxAgprUsed e.maxAgprUsed
@@ -273,13 +360,21 @@ def maxSgprUsed : GStmt → Nat
   | .letScalar dst .add src0 src1 => Nat.max (dst + 1) (Nat.max (src0 + 1) (src1 + 1))
   | .letScalar dst .sub src0 src1 => Nat.max (dst + 1) (Nat.max (src0 + 1) (src1 + 1))
   | .letScalar _ .cmpLt src0 src1 => Nat.max (src0 + 1) (src1 + 1)
+  | .letScalar dst .mul src0 src1 => Nat.max (dst + 1) (Nat.max (src0 + 1) (src1 + 1))
+  | .letScalar dst (.shl _) src0 _ => Nat.max (dst + 1) (src0 + 1)
+  | .letScalar dst (.addImm _) src0 _ => Nat.max (dst + 1) (src0 + 1)
+  | .letScalar dst (.movk _) _ _ => dst + 1
+  | .sLoad sdst count sbase _ => Nat.max (sdst + count) (sbase + 2)
   | .valu dst _ srcs _ => Nat.max dst.maxSgprEnd (maxList (srcs.map GRegSpan.maxSgprEnd))
+  | .valuOp dst _ srcs _ => Nat.max dst.maxSgprEnd (maxList (srcs.map GValuSrc.maxSgprEnd))
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       Nat.max accDst.maxSgprEnd
         (Nat.max srcA.maxSgprEnd (Nat.max srcB.maxSgprEnd accSrc.maxSgprEnd))
   | .hbmLoad _ _ srsrc soffset .. => Nat.max (srsrc + 4) (soffset + 1)
   | .hbmLoadToLds _ srsrc soffset .. => Nat.max (srsrc + 4) (soffset + 1)
   | .hbmStore _ _ srsrc soffset .. => Nat.max (srsrc + 4) (soffset + 1)
+  | .globalLoad _ _ saddr .. => saddr + 2
+  | .globalStore _ _ saddr .. => saddr + 2
   | .ldsRead dst .. => dst.maxSgprEnd
   | .ldsWrite _ src .. => src.maxSgprEnd
   | .ifScalar _ c t e => Nat.max (c + 1) (Nat.max t.maxSgprUsed e.maxSgprUsed)

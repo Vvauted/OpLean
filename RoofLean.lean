@@ -31,6 +31,9 @@ public import RoofLean.Lang.Complexity
 public import RoofLean.Lang.Sync
 public import RoofLean.Lang.Layout
 public import RoofLean.Lang.CompileSound
+public import RoofLean.Lang.MachineSemCore
+public import RoofLean.Lang.MachineSem
+public import RoofLean.Lang.CompileSemSound
 public import RoofLean.Lang.Verified
 public import RoofLean.Lang.Syntax
 public import RoofLean.Lang.Tactic

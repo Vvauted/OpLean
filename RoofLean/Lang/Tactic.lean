@@ -233,7 +233,17 @@ elab_rules : tactic
         if target.isAppOf ``RoofLean.Lang.GLayoutSafe then
           evalTactic (← `(tactic|
             simp only [RoofLean.Lang.GLayoutSafe, RoofLean.Lang.GWidth.dwords,
+                       RoofLean.Lang.allValidValuSrcs, RoofLean.Lang.isValidValuSrc,
+                       RoofLean.Lang.isVgprSrc, RoofLean.Lang.valuSrcSgprCount,
                        RoofLean.AMDGPU.cdna3LdsBytesMax]))
+          evalTactic (← `(tactic| repeat' apply And.intro))
+          onGoals do
+            try evalTactic (← `(tactic| decide))
+            catch _ => try evalTactic (← `(tactic| omega)) catch _ => pure ()
+        else if target.isAppOf ``RoofLean.Lang.GAbiValid then
+          evalTactic (← `(tactic|
+            simp only [RoofLean.Lang.GAbiValid, RoofLean.Lang.allKernArgsValid,
+                       RoofLean.Lang.kernArgValid]))
           evalTactic (← `(tactic| repeat' apply And.intro))
           onGoals do
             try evalTactic (← `(tactic| decide))
@@ -245,7 +255,9 @@ elab_rules : tactic
                        RoofLean.Lang.GStmt.maxVgprUsed, RoofLean.Lang.GStmt.maxAgprUsed,
                        RoofLean.Lang.GStmt.maxSgprUsed, RoofLean.Lang.GStmt.maxList,
                        RoofLean.Lang.GRegSpan.maxVgprEnd, RoofLean.Lang.GRegSpan.maxAgprEnd,
-                       RoofLean.Lang.GRegSpan.maxSgprEnd, RoofLean.AMDGPU.cdna3LdsBytesMax,
+                       RoofLean.Lang.GRegSpan.maxSgprEnd,
+                       RoofLean.Lang.GValuSrc.maxVgprEnd, RoofLean.Lang.GValuSrc.maxAgprEnd,
+                       RoofLean.Lang.GValuSrc.maxSgprEnd, RoofLean.AMDGPU.cdna3LdsBytesMax,
                        RoofLean.AMDGPU.cdna3TotalVecRegsPerSimd, RoofLean.AMDGPU.cdna3MaxSgprs,
                        RoofLean.AMDGPU.cdna3WavesPerSimd, RoofLean.AMDGPU.cdna3VecRegGranule]))
           evalTactic (← `(tactic| repeat' apply And.intro))

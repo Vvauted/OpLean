@@ -525,6 +525,9 @@ structure DecodedKernel where
   ldsBytes : Nat
   scratchBytes : Nat
   kernargBytes : Nat
+  kernargArgCount : Nat := 0
+  rsrc2 : Nat := 0
+  kernelCodeProperties : Nat := 0
   wavefrontSize : Nat
   maxFlatWorkgroupSize : Nat
   textVaddr : Nat
@@ -976,16 +979,23 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
     let mut entryVaddr := textVaddr
     let mut accumOffset? : Option Nat := none
     let mut kdTotalVec? : Option Nat := none
+    let mut rsrc2Val : Nat := 0
+    let mut kpropsVal : Nat := 0
     if let some (kdVaddr, kdSh) := kdBySym.get? ksym then
       let kdOff := kdSh.offset + (kdVaddr - kdSh.addr)
       let entryDelta := readI64LE data (kdOff + 0x10)
       let rsrc3 := readU32LE data (kdOff + 0x2C)
       let rsrc1 := readU32LE data (kdOff + 0x30)
+      rsrc2Val := readU32LE data (kdOff + 0x34)
+      kpropsVal := readU16LE data (kdOff + 0x38)
       entryVaddr := Int.toNat (Int.ofNat kdVaddr + entryDelta)
       accumOffset? := some (((rsrc3 &&& 0x3F) + 1) * 4)
       kdTotalVec? := some (((rsrc1 &&& 0x3F) + 1) * 8)
     else if let some (fv, _) := funcSyms.get? kname then
       entryVaddr := fv
+
+    let noteArgCount :=
+      (nk.getKey? ".args" |>.bind (·.asArray?) |>.map (·.size)).getD 0
 
     let funcSize := (funcSyms.get? kname).map (·.2) |>.getD 0
     let startOff := if entryVaddr ≥ textVaddr then entryVaddr - textVaddr else 0
@@ -1055,6 +1065,9 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
       ldsBytes := (nk.getKey? ".group_segment_fixed_size" |>.bind (·.asNat?)).getD 0
       scratchBytes := (nk.getKey? ".private_segment_fixed_size" |>.bind (·.asNat?)).getD 0
       kernargBytes := (nk.getKey? ".kernarg_segment_size" |>.bind (·.asNat?)).getD 0
+      kernargArgCount := noteArgCount
+      rsrc2 := rsrc2Val
+      kernelCodeProperties := kpropsVal
       wavefrontSize := (nk.getKey? ".wavefront_size" |>.bind (·.asNat?)).getD 64
       maxFlatWorkgroupSize := (nk.getKey? ".max_flat_workgroup_size" |>.bind (·.asNat?)).getD 256
       textVaddr := textVaddr

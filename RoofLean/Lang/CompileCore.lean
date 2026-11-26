@@ -27,14 +27,22 @@ inductive Cdna3Instr where
   | bufferLoad (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
   | bufferLoadLds (width : GWidth) (vaddr srsrc soffset ldsOff : Nat)
   | bufferStore (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
+  | globalLoad (width : GWidth) (vdst : GRegSpan) (vaddr saddr offset : Nat)
+  | globalStore (width : GWidth) (vsrc : GRegSpan) (vaddr saddr offset : Nat)
+  | sLoad (count sdst sbase offset : Nat)
   | dsRead (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
   | dsWrite (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
   | vMfma (mnemonic : String) (vdst srcA srcB accSrc : GRegSpan)
   | vAlu (op : GValuOp) (dst : GRegSpan) (srcs : List GRegSpan)
+  | vAluOp (op : GValuOp) (dst : GRegSpan) (srcs : List GValuSrc)
   | sMovB32 (dst src0 : Nat)
+  | sMovkI32 (dst imm16 : Nat)
   | sAddU32 (dst src0 src1 : Nat)
   | sAddImm1U32 (dst src0 : Nat)
+  | sAddImmU32 (dst src0 imm : Nat)
   | sSubU32 (dst src0 src1 : Nat)
+  | sMulI32 (dst src0 src1 : Nat)
+  | sLshlB32 (dst src0 imm : Nat)
   | sCmpLtU32 (src0 src1 : Nat)
   | sCmpLgZeroU32 (src0 : Nat)
   | sCbranchScc1 (targetBlock : Nat)
@@ -48,6 +56,20 @@ inductive Cdna3Instr where
 
 namespace Cdna3Instr
 
+def valuMnemonic : GValuOp → String
+  | .mov => "v_mov_b32"
+  | .add => "v_add_u32"
+  | .xor => "v_xor_b32"
+  | .fma => "v_fma_f32"
+  | .exp => "v_exp_f32"
+  | .perm => "v_perm_b32"
+  | .and_ => "v_and_b32"
+  | .shr => "v_lshrrev_b32"
+  | .shl => "v_lshlrev_b32"
+  | .mulLo => "v_mul_lo_u32"
+  | .lshlAdd => "v_lshl_add_u32"
+  | .madU24 => "v_mad_u32_u24"
+
 /-- Official GPUOpen CDNA3 instruction mnemonic. -/
 def mnemonic : Cdna3Instr → String
   | .bufferLoad .b32 .. => "buffer_load_dword"
@@ -59,6 +81,15 @@ def mnemonic : Cdna3Instr → String
   | .bufferStore .b32 .. => "buffer_store_dword"
   | .bufferStore .b64 .. => "buffer_store_dwordx2"
   | .bufferStore .b128 .. => "buffer_store_dwordx4"
+  | .globalLoad .b32 .. => "global_load_dword"
+  | .globalLoad .b64 .. => "global_load_dwordx2"
+  | .globalLoad .b128 .. => "global_load_dwordx4"
+  | .globalStore .b32 .. => "global_store_dword"
+  | .globalStore .b64 .. => "global_store_dwordx2"
+  | .globalStore .b128 .. => "global_store_dwordx4"
+  | .sLoad 1 .. => "s_load_dword"
+  | .sLoad 2 .. => "s_load_dwordx2"
+  | .sLoad _ .. => "s_load_dwordx4"
   | .dsRead .b32 .. => "ds_read_b32"
   | .dsRead .b64 .. => "ds_read_b64"
   | .dsRead .b128 .. => "ds_read_b128"
@@ -66,16 +97,16 @@ def mnemonic : Cdna3Instr → String
   | .dsWrite .b64 .. => "ds_write_b64"
   | .dsWrite .b128 .. => "ds_write_b128"
   | .vMfma m .. => m
-  | .vAlu .mov .. => "v_mov_b32"
-  | .vAlu .add .. => "v_add_u32"
-  | .vAlu .xor .. => "v_xor_b32"
-  | .vAlu .fma .. => "v_fma_f32"
-  | .vAlu .exp .. => "v_exp_f32"
-  | .vAlu .perm .. => "v_perm_b32"
+  | .vAlu op .. => valuMnemonic op
+  | .vAluOp op .. => valuMnemonic op
   | .sMovB32 .. => "s_mov_b32"
+  | .sMovkI32 .. => "s_movk_i32"
   | .sAddU32 .. => "s_add_u32"
   | .sAddImm1U32 .. => "s_add_u32"
+  | .sAddImmU32 .. => "s_add_u32"
   | .sSubU32 .. => "s_sub_u32"
+  | .sMulI32 .. => "s_mul_i32"
+  | .sLshlB32 .. => "s_lshl_b32"
   | .sCmpLtU32 .. => "s_cmp_lt_u32"
   | .sCmpLgZeroU32 .. => "s_cmp_lg_u32"
   | .sCbranchScc1 _ => "s_cbranch_scc1"
@@ -94,6 +125,13 @@ def toSbOp : Cdna3Instr → SbOp
       .issueVmLds (vaddr :: srsrcRegs srsrc ++ [2000 + soffset])
   | .bufferStore _ vdata vaddr srsrc soffset =>
       .issueVm (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true
+  | .globalLoad _ vdst vaddr saddr _ =>
+      .issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] vdst.toSbRegs false
+  | .globalStore _ vsrc vaddr saddr _ =>
+      .issueVm (vsrc.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true
+  | .sLoad count sdst sbase _ =>
+      .issueLgkm [2000 + sbase, 2000 + sbase + 1]
+        ((List.range count).map (fun i => 2000 + sdst + i)) false false
   | .dsRead _ vdst addr _ =>
       .issueLgkm [addr] vdst.toSbRegs true false
   | .dsWrite _ addr src _ =>
@@ -102,10 +140,16 @@ def toSbOp : Cdna3Instr → SbOp
       .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
   | .vAlu _ dst srcs =>
       .valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs
+  | .vAluOp _ dst srcs =>
+      .valuOrMfma (srcs.flatMap GValuSrc.toSbRegs) dst.toSbRegs
   | .sMovB32 dst src0 => .valuOrMfma [2000 + src0] [2000 + dst]
+  | .sMovkI32 dst _ => .valuOrMfma [] [2000 + dst]
   | .sAddU32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
   | .sAddImm1U32 dst src0 => .valuOrMfma [2000 + src0] [2000 + dst]
+  | .sAddImmU32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
   | .sSubU32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
+  | .sMulI32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
+  | .sLshlB32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
   | .sCmpLtU32 src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] []
   | .sCmpLgZeroU32 src0 => .valuOrMfma [2000 + src0] []
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop => .valuOrMfma [] []
@@ -126,7 +170,7 @@ def Cdna3Block.toBasicBlock (b : Cdna3Block) : BasicBlock where
   ops := b.instrs.map Cdna3Instr.toSbOp
   succs := b.succs
 
-/-- Complete lowered CDNA3 ELF-ready program. -/
+/-- Complete lowered CDNA3 ELF-ready program carrying verified ABI metadata. -/
 structure Cdna3Program where
   name : String
   arch : String
@@ -138,6 +182,7 @@ structure Cdna3Program where
   wavefrontSize : Nat
   maxFlatWorkgroupSize : Nat
   blocks : List Cdna3Block
+  abi : GAbiConfig := {}
   deriving Repr, DecidableEq, Inhabited
 
 def Cdna3Program.toSbCfg (p : Cdna3Program) : SbCfg :=
@@ -149,7 +194,13 @@ def compileAtomicInstr? : GStmt → Option Cdna3Instr
   | .letScalar dst .add src0 src1 => some (.sAddU32 dst src0 src1)
   | .letScalar dst .sub src0 src1 => some (.sSubU32 dst src0 src1)
   | .letScalar _ .cmpLt src0 src1 => some (.sCmpLtU32 src0 src1)
+  | .letScalar dst .mul src0 src1 => some (.sMulI32 dst src0 src1)
+  | .letScalar dst (.shl imm) src0 _ => some (.sLshlB32 dst src0 imm)
+  | .letScalar dst (.addImm imm) src0 _ => some (.sAddImmU32 dst src0 imm)
+  | .letScalar dst (.movk imm) _ _ => some (.sMovkI32 dst imm)
+  | .sLoad sdst count sbase offset => some (.sLoad count sdst sbase offset)
   | .valu dst op srcs _ => some (.vAlu op dst srcs)
+  | .valuOp dst op srcs _ => some (.vAluOp op dst srcs)
   | .mfma accDst srcA srcB accSrc _ _ _ m => some (.vMfma m accDst srcA srcB accSrc)
   | .hbmLoad dst addrVgpr srsrc soffset width _ _ =>
       some (.bufferLoad width dst addrVgpr srsrc soffset)
@@ -157,6 +208,10 @@ def compileAtomicInstr? : GStmt → Option Cdna3Instr
       some (.bufferLoadLds width addrVgpr srsrc soffset ldsOff)
   | .hbmStore src addrVgpr srsrc soffset width _ _ =>
       some (.bufferStore width src addrVgpr srsrc soffset)
+  | .globalLoad dst vaddr saddr offset width _ _ =>
+      some (.globalLoad width dst vaddr saddr offset)
+  | .globalStore src vaddr saddr offset width _ _ =>
+      some (.globalStore width src vaddr saddr offset)
   | .ldsRead dst addrVgpr offset width _ _ =>
       some (.dsRead width dst addrVgpr offset)
   | .ldsWrite addrVgpr src offset width _ _ =>
@@ -174,7 +229,11 @@ theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
   | letScalar dst sop src0 src1 =>
       cases sop <;> simp [GStmt.atomicSbOp?] at h <;> subst h <;>
         exact ⟨_, rfl, rfl⟩
+  | sLoad sdst count sbase offset =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | valu dst op srcs _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | valuOp dst op srcs _ =>
       simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | mfma accDst srcA srcB accSrc _ _ _ m =>
       simp [GStmt.atomicSbOp?] at h; subst h
@@ -186,6 +245,11 @@ theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
   | hbmStore src addr sr soff width _ _ =>
       simp [GStmt.atomicSbOp?] at h; subst h
       exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+  | globalLoad dst vaddr saddr offset width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | globalStore src vaddr saddr offset width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp]⟩
   | ldsRead dst addr off width _ _ =>
       simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | ldsWrite addr src off width _ _ =>
@@ -342,6 +406,7 @@ def compileKernel (k : GKernel) : Cdna3Program :=
     wavefrontSize := k.wavefrontSize
     maxFlatWorkgroupSize := k.maxFlatWorkgroupSize
     blocks := bodyBlocks ++ [exitBlock]
+    abi := k.abi
   }
 
 theorem compileKernel_blocks_length (k : GKernel) :

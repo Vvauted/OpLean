@@ -12,8 +12,10 @@ public import RoofLean.Lang.Cost
 /-!
 # `roof_kernel` Domain-Specific GPU Verification & Complexity Language (`RoofLean.Lang.Syntax`)
 
-Declarative Lean 4 surface syntax for authoring AMD CDNA3 (`gfx942`) GPU kernels inside Lean 4.
-Each `roof_kernel Name (p₁ ... pₙ) where ...` declaration elaborates a single AST and exports:
+Declarative Lean 4 surface syntax for authoring AMD CDNA3 (`gfx942`) GPU kernels inside Lean 4,
+including real AMDHSA kernarg ABI metadata, scalar parameter loads (`s_load_*`), address-arithmetic
+VALU/SALU instructions, and global memory pointer loads/stores (`global_load_*`/`global_store_*`).
+Each `roof_kernel Name (p₁ ... pₙ) where ...` declaration exports:
 * `Name.body : GStmt`
 * `Name.kernel : GKernel`
 * `Name.compiled : Cdna3Program`
@@ -30,8 +32,10 @@ open Lean
 
 declare_syntax_cat roof_dim
 declare_syntax_cat roof_reg
+declare_syntax_cat roof_vsrc
 declare_syntax_cat roof_width
 declare_syntax_cat roof_swizzle
+declare_syntax_cat roof_arg
 declare_syntax_cat roof_stmt
 
 -- Symbolic dimensions
@@ -53,6 +57,10 @@ syntax "a[" num ":" num "]" : roof_reg
 syntax "s[" num "]" : roof_reg
 syntax "s[" num ":" num "]" : roof_reg
 
+-- Generalized VALU source operand (register or inline constant 0..64)
+syntax roof_reg : roof_vsrc
+syntax num : roof_vsrc
+
 -- Memory widths & LDS swizzles
 syntax "b32" : roof_width
 syntax "b64" : roof_width
@@ -62,16 +70,36 @@ syntax "linear(" num ")" : roof_swizzle
 syntax "xor(" num "," num ")" : roof_swizzle
 syntax "padded(" num "," num ")" : roof_swizzle
 
+-- AMDHSA kernarg descriptors
+syntax "ptr_ro" str "at" num : roof_arg
+syntax "ptr_rw" str "at" num : roof_arg
+syntax "arg_u32" str "at" num : roof_arg
+
 -- Structured kernel statements
 syntax "skip" : roof_stmt
 syntax "note" str : roof_stmt
 syntax "s_mov" "s[" num "]" "," "s[" num "]" : roof_stmt
+syntax "s_movk" "s[" num "]" "," num : roof_stmt
 syntax "s_add" "s[" num "]" "," "s[" num "]" "," "s[" num "]" : roof_stmt
+syntax "s_add_imm" "s[" num "]" "," "s[" num "]" "," num : roof_stmt
 syntax "s_sub" "s[" num "]" "," "s[" num "]" "," "s[" num "]" : roof_stmt
+syntax "s_mul" "s[" num "]" "," "s[" num "]" "," "s[" num "]" : roof_stmt
+syntax "s_lshl" "s[" num "]" "," "s[" num "]" "," num : roof_stmt
 syntax "s_cmp_lt" "s[" num "]" "," "s[" num "]" : roof_stmt
+syntax "s_load_x1" "s[" num "]" "," "s[" num ":" num "]" "," "off" num : roof_stmt
+syntax "s_load_x2" "s[" num ":" num "]" "," "s[" num ":" num "]" "," "off" num : roof_stmt
+syntax "s_load_x4" "s[" num ":" num "]" "," "s[" num ":" num "]" "," "off" num : roof_stmt
 syntax "v_mov" roof_reg "," roof_reg : roof_stmt
 syntax "v_add" roof_reg "," roof_reg "," roof_reg : roof_stmt
 syntax "v_xor" roof_reg "," roof_reg "," roof_reg : roof_stmt
+syntax "v_and" roof_reg "," roof_vsrc "," roof_reg : roof_stmt
+syntax "v_shr" roof_reg "," roof_vsrc "," roof_reg : roof_stmt
+syntax "v_shl" roof_reg "," roof_vsrc "," roof_reg : roof_stmt
+syntax "v_xor_op" roof_reg "," roof_vsrc "," roof_reg : roof_stmt
+syntax "v_add_op" roof_reg "," roof_vsrc "," roof_reg : roof_stmt
+syntax "v_mul_lo" roof_reg "," roof_vsrc "," roof_vsrc : roof_stmt
+syntax "v_lshl_add" roof_reg "," roof_vsrc "," roof_vsrc "," roof_vsrc : roof_stmt
+syntax "v_mad_u24" roof_reg "," roof_vsrc "," roof_vsrc "," roof_vsrc : roof_stmt
 syntax "v_fma" roof_reg "," roof_reg "," roof_reg "," roof_reg "lane_flops" num : roof_stmt
 syntax "v_exp" roof_reg "," roof_reg "lane_flops" num : roof_stmt
 syntax "v_perm" roof_reg "," roof_reg "," roof_reg "," roof_reg : roof_stmt
@@ -81,6 +109,10 @@ syntax "hbm_load" roof_reg "," "addr" "v[" num "]" "," "rsrc" "s[" num "]" "," "
 syntax "hbm_dma_lds" "addr" "v[" num "]" "," "rsrc" "s[" num "]" "," "soff" "s[" num "]" ","
   "lds_off" num "width" roof_width "tx" num "elems" num : roof_stmt
 syntax "hbm_store" roof_reg "," "addr" "v[" num "]" "," "rsrc" "s[" num "]" "," "soff" "s[" num "]"
+  "width" roof_width "tx" num "elems" num : roof_stmt
+syntax "global_load" roof_reg "," "addr" "v[" num "]" "," "saddr" "s[" num ":" num "]" "," "off" num
+  "width" roof_width "tx" num "elems" num : roof_stmt
+syntax "global_store" roof_reg "," "addr" "v[" num "]" "," "saddr" "s[" num ":" num "]" "," "off" num
   "width" roof_width "tx" num "elems" num : roof_stmt
 syntax "lds_read" roof_reg "," "addr" "v[" num "]" "," "off" num
   "width" roof_width "swizzle" roof_swizzle "replays" num : roof_stmt
@@ -104,6 +136,15 @@ syntax "roof_kernel " ident " (" ident* ") " "where"
   "vgpr" ":=" num
   "agpr" ":=" num
   "sgpr" ":=" num
+  ("abi" "{"
+    "kernarg_bytes" ":=" num
+    "wg_x" ":=" num
+    "wg_y" ":=" num
+    "wg_z" ":=" num
+    "wi_mode" ":=" num
+    "block_dim" ":=" "(" num "," num "," num ")"
+    "kargs" "[" roof_arg,* "]"
+  "}")?
   "body" "{" roof_stmt* "}" : command
 
 partial def elabRoofDim : TSyntax `roof_dim → MacroM (TSyntax `term)
@@ -133,6 +174,20 @@ def elabRoofReg : TSyntax `roof_reg → MacroM (TSyntax `term)
   | `(roof_reg| a[$a:num : $b:num]) => `(RoofLean.Lang.GRegSpan.a $a ($b - $a + 1))
   | `(roof_reg| s[$n:num]) => `(RoofLean.Lang.GRegSpan.s $n 1)
   | `(roof_reg| s[$a:num : $b:num]) => `(RoofLean.Lang.GRegSpan.s $a ($b - $a + 1))
+  | _ => Macro.throwUnsupported
+
+def elabRoofVsrc : TSyntax `roof_vsrc → MacroM (TSyntax `term)
+  | `(roof_vsrc| $r:roof_reg) => do `(RoofLean.Lang.GValuSrc.reg $(← elabRoofReg r))
+  | `(roof_vsrc| $k:num) => `(RoofLean.Lang.GValuSrc.imm $k)
+  | _ => Macro.throwUnsupported
+
+def elabRoofArg : TSyntax `roof_arg → MacroM (TSyntax `term)
+  | `(roof_arg| ptr_ro $nm:str at $offVal:num) =>
+      `(RoofLean.Lang.GKernArg.mk $nm (RoofLean.Lang.GKernArgKind.globalPtr true) $offVal 8)
+  | `(roof_arg| ptr_rw $nm:str at $offVal:num) =>
+      `(RoofLean.Lang.GKernArg.mk $nm (RoofLean.Lang.GKernArgKind.globalPtr false) $offVal 8)
+  | `(roof_arg| arg_u32 $nm:str at $offVal:num) =>
+      `(RoofLean.Lang.GKernArg.mk $nm RoofLean.Lang.GKernArgKind.u32 $offVal 4)
   | _ => Macro.throwUnsupported
 
 def elabRoofWidth : TSyntax `roof_width → MacroM (TSyntax `term)
@@ -166,18 +221,56 @@ partial def elabRoofStmt : TSyntax `roof_stmt → MacroM (TSyntax `term)
   | `(roof_stmt| note $tag:str) => `(RoofLean.Lang.GStmt.comment $tag)
   | `(roof_stmt| s_mov s[$d:num], s[$s0:num]) =>
       `(RoofLean.Lang.GStmt.letScalar $d RoofLean.Lang.GScalarOp.mov $s0 0)
+  | `(roof_stmt| s_movk s[$d:num], $immVal:num) =>
+      `(RoofLean.Lang.GStmt.letScalar $d (RoofLean.Lang.GScalarOp.movk $immVal) 0 0)
   | `(roof_stmt| s_add s[$d:num], s[$s0:num], s[$s1:num]) =>
       `(RoofLean.Lang.GStmt.letScalar $d RoofLean.Lang.GScalarOp.add $s0 $s1)
+  | `(roof_stmt| s_add_imm s[$d:num], s[$s0:num], $immVal:num) =>
+      `(RoofLean.Lang.GStmt.letScalar $d (RoofLean.Lang.GScalarOp.addImm $immVal) $s0 0)
   | `(roof_stmt| s_sub s[$d:num], s[$s0:num], s[$s1:num]) =>
       `(RoofLean.Lang.GStmt.letScalar $d RoofLean.Lang.GScalarOp.sub $s0 $s1)
+  | `(roof_stmt| s_mul s[$d:num], s[$s0:num], s[$s1:num]) =>
+      `(RoofLean.Lang.GStmt.letScalar $d RoofLean.Lang.GScalarOp.mul $s0 $s1)
+  | `(roof_stmt| s_lshl s[$d:num], s[$s0:num], $immVal:num) =>
+      `(RoofLean.Lang.GStmt.letScalar $d (RoofLean.Lang.GScalarOp.shl $immVal) $s0 0)
   | `(roof_stmt| s_cmp_lt s[$s0:num], s[$s1:num]) =>
       `(RoofLean.Lang.GStmt.letScalar $s0 RoofLean.Lang.GScalarOp.cmpLt $s0 $s1)
+  | `(roof_stmt| s_load_x1 s[$d:num], s[$sb:num : $_], off $offVal:num) =>
+      `(RoofLean.Lang.GStmt.sLoad $d 1 $sb $offVal)
+  | `(roof_stmt| s_load_x2 s[$d:num : $_], s[$sb:num : $_], off $offVal:num) =>
+      `(RoofLean.Lang.GStmt.sLoad $d 2 $sb $offVal)
+  | `(roof_stmt| s_load_x4 s[$d:num : $_], s[$sb:num : $_], off $offVal:num) =>
+      `(RoofLean.Lang.GStmt.sLoad $d 4 $sb $offVal)
   | `(roof_stmt| v_mov $d:roof_reg, $s0:roof_reg) => do
       `(RoofLean.Lang.GStmt.valu $(← elabRoofReg d) RoofLean.Lang.GValuOp.mov [$(← elabRoofReg s0)] 1)
   | `(roof_stmt| v_add $d:roof_reg, $s0:roof_reg, $s1:roof_reg) => do
       `(RoofLean.Lang.GStmt.valu $(← elabRoofReg d) RoofLean.Lang.GValuOp.add [$(← elabRoofReg s0), $(← elabRoofReg s1)] 1)
   | `(roof_stmt| v_xor $d:roof_reg, $s0:roof_reg, $s1:roof_reg) => do
       `(RoofLean.Lang.GStmt.valu $(← elabRoofReg d) RoofLean.Lang.GValuOp.xor [$(← elabRoofReg s0), $(← elabRoofReg s1)] 1)
+  | `(roof_stmt| v_and $d:roof_reg, $s0:roof_vsrc, $s1:roof_reg) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.and_
+          [$(← elabRoofVsrc s0), RoofLean.Lang.GValuSrc.reg $(← elabRoofReg s1)] 1)
+  | `(roof_stmt| v_shr $d:roof_reg, $s0:roof_vsrc, $s1:roof_reg) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.shr
+          [$(← elabRoofVsrc s0), RoofLean.Lang.GValuSrc.reg $(← elabRoofReg s1)] 1)
+  | `(roof_stmt| v_shl $d:roof_reg, $s0:roof_vsrc, $s1:roof_reg) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.shl
+          [$(← elabRoofVsrc s0), RoofLean.Lang.GValuSrc.reg $(← elabRoofReg s1)] 1)
+  | `(roof_stmt| v_xor_op $d:roof_reg, $s0:roof_vsrc, $s1:roof_reg) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.xor
+          [$(← elabRoofVsrc s0), RoofLean.Lang.GValuSrc.reg $(← elabRoofReg s1)] 1)
+  | `(roof_stmt| v_add_op $d:roof_reg, $s0:roof_vsrc, $s1:roof_reg) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.add
+          [$(← elabRoofVsrc s0), RoofLean.Lang.GValuSrc.reg $(← elabRoofReg s1)] 1)
+  | `(roof_stmt| v_mul_lo $d:roof_reg, $s0:roof_vsrc, $s1:roof_vsrc) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.mulLo
+          [$(← elabRoofVsrc s0), $(← elabRoofVsrc s1)] 1)
+  | `(roof_stmt| v_lshl_add $d:roof_reg, $s0:roof_vsrc, $s1:roof_vsrc, $s2:roof_vsrc) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.lshlAdd
+          [$(← elabRoofVsrc s0), $(← elabRoofVsrc s1), $(← elabRoofVsrc s2)] 1)
+  | `(roof_stmt| v_mad_u24 $d:roof_reg, $s0:roof_vsrc, $s1:roof_vsrc, $s2:roof_vsrc) => do
+      `(RoofLean.Lang.GStmt.valuOp $(← elabRoofReg d) RoofLean.Lang.GValuOp.madU24
+          [$(← elabRoofVsrc s0), $(← elabRoofVsrc s1), $(← elabRoofVsrc s2)] 1)
   | `(roof_stmt| v_fma $d:roof_reg, $s0:roof_reg, $s1:roof_reg, $s2:roof_reg lane_flops $fl:num) => do
       `(RoofLean.Lang.GStmt.valu $(← elabRoofReg d) RoofLean.Lang.GValuOp.fma
           [$(← elabRoofReg s0), $(← elabRoofReg s1), $(← elabRoofReg s2)] $fl)
@@ -195,6 +288,10 @@ partial def elabRoofStmt : TSyntax `roof_stmt → MacroM (TSyntax `term)
       `(RoofLean.Lang.GStmt.hbmLoadToLds $av $sr $so $lo $(← elabRoofWidth w) $txCnt $elCnt)
   | `(roof_stmt| hbm_store $sr:roof_reg, addr v[$av:num], rsrc s[$sr2:num], soff s[$so:num] width $w:roof_width tx $txCnt:num elems $elCnt:num) => do
       `(RoofLean.Lang.GStmt.hbmStore $(← elabRoofReg sr) $av $sr2 $so $(← elabRoofWidth w) $txCnt $elCnt)
+  | `(roof_stmt| global_load $d:roof_reg, addr v[$av:num], saddr s[$sa:num : $_], off $offVal:num width $w:roof_width tx $txCnt:num elems $elCnt:num) => do
+      `(RoofLean.Lang.GStmt.globalLoad $(← elabRoofReg d) $av $sa $offVal $(← elabRoofWidth w) $txCnt $elCnt)
+  | `(roof_stmt| global_store $sr:roof_reg, addr v[$av:num], saddr s[$sa:num : $_], off $offVal:num width $w:roof_width tx $txCnt:num elems $elCnt:num) => do
+      `(RoofLean.Lang.GStmt.globalStore $(← elabRoofReg sr) $av $sa $offVal $(← elabRoofWidth w) $txCnt $elCnt)
   | `(roof_stmt| lds_read $d:roof_reg, addr v[$av:num], off $offVal:num width $w:roof_width swizzle $sw:roof_swizzle replays $repCnt:num) => do
       `(RoofLean.Lang.GStmt.ldsRead $(← elabRoofReg d) $av $offVal $(← elabRoofWidth w) $(← elabRoofSwizzle sw) $repCnt)
   | `(roof_stmt| lds_write addr v[$av:num], $s:roof_reg, off $offVal:num width $w:roof_width swizzle $sw:roof_swizzle replays $repCnt:num) => do
@@ -236,6 +333,15 @@ macro_rules
         vgpr := $vgprCnt:num
         agpr := $agprCnt:num
         sgpr := $sgprCnt:num
+        $[abi {
+          kernarg_bytes := $kaBytes:num
+          wg_x := $wgXFlag:num
+          wg_y := $wgYFlag:num
+          wg_z := $wgZFlag:num
+          wi_mode := $wiMode:num
+          block_dim := ($bx:num, $byDim:num, $bz:num)
+          kargs [$kArgs:roof_arg,*]
+        }]?
         body { $stmts:roof_stmt* }) => do
       let kNameStr := Syntax.mkStrLit kId.getId.toString
       let paramStrs ← pIds.mapM fun p => pure (Syntax.mkStrLit p.getId.toString)
@@ -249,6 +355,13 @@ macro_rules
       let envId := mkIdent `env
       let costId := mkIdent `cost
       let paramListTerm ← `([$[$paramStrs],*])
+      let abiTerm ← match kaBytes, wgXFlag, wgYFlag, wgZFlag, wiMode, bx, byDim, bz, kArgs with
+        | some kb, some wx, some wy, some wz, some wm, some b0, some b1, some b2, some ka => do
+            let argArr ← ka.getElems.mapM elabRoofArg
+            let argList ← `([$[$argArr],*])
+            `(RoofLean.Lang.GAbiConfig.mk
+                $argList $kb ($wx != 0) ($wy != 0) ($wz != 0) $wm ($b0, $b1, $b2))
+        | _, _, _, _, _, _, _, _, _ => `({})
       let envFnTerm ← pIds.foldrM
         (fun p acc => `(fun ($p : Nat) => $acc))
         (← `(fun ($nmId : String) => $envLookup))
@@ -264,7 +377,7 @@ macro_rules
           def $kernelId : RoofLean.Lang.GKernel :=
             RoofLean.Lang.GKernel.mk
               $kNameStr "gfx942" $paramListTerm
-              $ldsSz $vgprCnt $agprCnt $sgprCnt 0 64 256 $bodyId
+              $ldsSz $vgprCnt $agprCnt $sgprCnt 0 64 256 $bodyId $abiTerm
           def $compiledId : RoofLean.Lang.Cdna3Program :=
             RoofLean.Lang.compileKernel $kernelId
           def $cfgId : RoofLean.AMDGPU.SbCfg :=

@@ -11,11 +11,12 @@ public import RoofLean.AMDGPU.Cdna3
 public import RoofLean.AMDGPU.LdsAudit
 
 /-!
-# LDS Swizzle Safety, HBM Coalescing & CDNA3 Hardware Realizability (`RoofLean.Lang.Layout`)
+# LDS Swizzle Safety, HBM Coalescing, AMDHSA ABI & Hardware Realizability (`RoofLean.Lang.Layout`)
 
-Provides static, modular layout and hardware-realizability checks over `GStmt` and `GKernel`:
+Provides static, modular layout, ABI, and hardware-realizability checks over `GStmt` and `GKernel`:
 * `GLayoutSafe`: conflict-free LDS discipline (`replays = 0`), positive coalesced transactions,
-  valid CDNA3 `SRSRC` 4-SGPR descriptor alignment, width-matching vector spans, and operand arity.
+  valid CDNA3 `SRSRC`/`SBASE`/`SADDR` alignment, width-matching vector spans, and operand arity.
+* `GAbiValid`: well-formedness and alignment of AMDHSA kernarg descriptors and workgroup limits.
 * `GRealizable`: MI300X wave64 hardware realizability (`scratchBytes = 0`, `ldsBytes ≤ 65536`,
   VGPR/AGPR/SGPR within declared bounds and hardware caps, and occupancy `≥ minWaves`).
 -/
@@ -26,17 +27,56 @@ namespace RoofLean.Lang
 
 open RoofLean.AMDGPU
 
+def isValidValuSrc : GValuSrc → Prop
+  | .reg r =>
+      match r.kind with
+      | .sgpr => r.base ≤ 101 ∧ r.count = 1
+      | .vgpr => r.base < 256 ∧ r.count = 1
+      | .agpr => False
+  | .imm k => k ≤ 64
+
+def allValidValuSrcs : List GValuSrc → Prop
+  | [] => True
+  | s :: rest => isValidValuSrc s ∧ allValidValuSrcs rest
+
+def isVgprSrc : GValuSrc → Prop
+  | .reg r => r.kind = .vgpr ∧ r.base < 256 ∧ r.count = 1
+  | .imm _ => False
+
+def valuSrcSgprCount (xs : List GValuSrc) : Nat :=
+  xs.foldl (fun acc s => match s with | .reg r => if r.kind == .sgpr then acc + 1 else acc | .imm _ => acc) 0
+
 /-- Static well-formedness & zero-bank-conflict LDS / coalesced HBM layout predicate over `GStmt`. -/
 def GLayoutSafe : GStmt → Prop
   | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => True
   | .letScalar dst op src0 src1 =>
-      dst ≤ 101 ∧ src0 ≤ 101 ∧ (op = .mov → src1 = src1) ∧ (op ≠ .mov → src1 ≤ 101)
+      dst ≤ 101 ∧
+      (match op with
+       | .mov => src0 ≤ 101 ∧ src1 = src1
+       | .add | .sub | .cmpLt | .mul => src0 ≤ 101 ∧ src1 ≤ 101
+       | .shl k | .addImm k => src0 ≤ 101 ∧ k ≤ 64 ∧ src1 = src1
+       | .movk k => k < 65536 ∧ src0 = src0 ∧ src1 = src1)
+  | .sLoad sdst count sbase offset =>
+      (count = 1 ∨ count = 2 ∨ count = 4) ∧
+      sbase % 2 = 0 ∧ sbase + 1 ≤ 101 ∧ sdst + count ≤ 102 ∧ offset % 4 = 0 ∧ offset < 2 ^ 20
   | .valu dst op srcs _ =>
       dst.kind = .vgpr ∧ dst.count = 1 ∧ dst.base < 256 ∧
       (match op with
        | .mov | .exp => 1 ≤ srcs.length
-       | .add | .xor => 2 ≤ srcs.length
-       | .fma | .perm => 3 ≤ srcs.length)
+       | .add | .xor | .and_ | .shr | .shl | .mulLo => 2 ≤ srcs.length
+       | .fma | .perm | .lshlAdd | .madU24 => 3 ≤ srcs.length)
+  | .valuOp dst op srcs _ =>
+      dst.kind = .vgpr ∧ dst.count = 1 ∧ dst.base < 256 ∧
+      allValidValuSrcs srcs ∧
+      (match op with
+       | .mov | .exp => 1 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl =>
+           match srcs with
+           | _ :: s1 :: _ => isVgprSrc s1
+           | _ => False
+       | .mulLo => 2 ≤ srcs.length ∧ valuSrcSgprCount (srcs.take 2) ≤ 1
+       | .fma | .perm | .lshlAdd | .madU24 =>
+           3 ≤ srcs.length ∧ valuSrcSgprCount (srcs.take 3) ≤ 1)
   | .mfma accDst srcA srcB accSrc m n k _ =>
       accDst.count = 4 ∧ srcA.count = 2 ∧ srcB.count = 2 ∧ accSrc.count = 4 ∧
       0 < m ∧ 0 < n ∧ 0 < k
@@ -51,6 +91,14 @@ def GLayoutSafe : GStmt → Prop
       0 < tx ∧ 0 < elems ∧ src.kind ≠ .sgpr ∧ src.count = width.dwords ∧
       src.base + src.count ≤ 256 ∧ addrVgpr < 256 ∧
       srsrc % 4 = 0 ∧ srsrc + 3 ≤ 101 ∧ soffset ≤ 101
+  | .globalLoad dst vaddr saddr offset width tx elems =>
+      0 < tx ∧ 0 < elems ∧ dst.kind ≠ .sgpr ∧ dst.count = width.dwords ∧
+      dst.base + dst.count ≤ 256 ∧ vaddr < 256 ∧
+      saddr % 2 = 0 ∧ saddr + 1 ≤ 101 ∧ offset < 4096
+  | .globalStore src vaddr saddr offset width tx elems =>
+      0 < tx ∧ 0 < elems ∧ src.kind ≠ .sgpr ∧ src.count = width.dwords ∧
+      src.base + src.count ≤ 256 ∧ vaddr < 256 ∧
+      saddr % 2 = 0 ∧ saddr + 1 ≤ 101 ∧ offset < 4096
   | .ldsRead dst addrVgpr offset width _ replays =>
       replays = 0 ∧ dst.kind ≠ .sgpr ∧ dst.count = width.dwords ∧
       dst.base + dst.count ≤ 256 ∧ addrVgpr < 256 ∧ offset < cdna3LdsBytesMax
@@ -66,6 +114,25 @@ def GLayoutSafe : GStmt → Prop
       GLayoutSafe p ∧ GLayoutSafe p0 ∧ GLayoutSafe p1 ∧ GLayoutSafe e
   | .ctaGrid _ _ waves body => 0 < waves ∧ GLayoutSafe body
   | .call _ body => GLayoutSafe body
+
+/-- AMDHSA kernarg & workgroup/workitem ABI validity check for ELF64 metadata and descriptor emission. -/
+def kernArgValid (kernargBytes : Nat) (arg : GKernArg) : Prop :=
+  arg.offset + arg.size ≤ kernargBytes ∧
+  match arg.kind with
+  | .globalPtr _ => arg.size = 8 ∧ arg.offset % 8 = 0
+  | .u32 => arg.size = 4 ∧ arg.offset % 4 = 0
+
+def allKernArgsValid (kernargBytes : Nat) : List GKernArg → Prop
+  | [] => True
+  | a :: rest => kernArgValid kernargBytes a ∧ allKernArgsValid kernargBytes rest
+
+def GAbiValid (k : GKernel) : Prop :=
+  k.abi.args ≠ [] ∧
+  k.abi.kernargBytes % 8 = 0 ∧
+  k.abi.vgprWorkitemIdMode ≤ 2 ∧
+  k.abi.reqdWorkgroupSize.1 * k.abi.reqdWorkgroupSize.2.1 * k.abi.reqdWorkgroupSize.2.2 ≤
+    k.maxFlatWorkgroupSize ∧
+  allKernArgsValid k.abi.kernargBytes k.abi.args
 
 /-- MI300X CDNA3 wave64 hardware realizability: zero scratch spills, LDS fit, register limits,
 and minimum wave64 SIMD occupancy `minWaves`. -/
