@@ -5,6 +5,7 @@ Released under Apache 2.0 license.
 
 module
 
+public import RoofLean.AMDGPU.ScoreboardCore
 public import RoofLean.Opt.ConstantOpt
 
 /-!
@@ -27,99 +28,13 @@ Formalizes the open-source AMD CDNA3 (`gfx942` / MI300X) asynchronous memory sco
 
 namespace RoofLean.AMDGPU
 
-/-! ## Hardware FIFO Queues and Operations -/
+/-! ## Hardware FIFO Queues and Operations
 
-/-- Entry in an AMDGPU asynchronous completion FIFO (`vmQueue` or `lgkmQueue`). -/
-structure PendingOp where
-  writtenRegs : List ℕ
-  writesLds : Bool
-  writesHbm : Bool
-  deriving Repr, DecidableEq
-
-/-- Combined in-flight scoreboard state (`vmcnt = vmQueue.length`, `lgkmcnt = lgkmQueue.length`). -/
-structure ScoreboardState where
-  vmQueue : List PendingOp
-  lgkmQueue : List PendingOp
-  deriving Repr, DecidableEq
-
-/-- Abstract scoreboard events lowered from `gfx942` native assembly. -/
-inductive SbOp where
-  | issueVm (readRegs writeRegs : List ℕ) (writesHbm : Bool)
-  | issueVmLds (readRegs : List ℕ)
-  | issueLgkm (readRegs writeRegs : List ℕ) (readsLds writesLds : Bool)
-  | valuOrMfma (readRegs writeRegs : List ℕ)
-  | waitcnt (vmcnt lgkmcnt : ℕ)
-  | sBarrier
-  deriving Repr, DecidableEq
-
-def regPendingIn (r : ℕ) (q : List PendingOp) : Bool :=
-  q.any (fun op => op.writtenRegs.any (· == r))
-
-def anyRegPending (regs : List ℕ) (st : ScoreboardState) : Bool :=
-  regs.any (fun r => regPendingIn r st.vmQueue || regPendingIn r st.lgkmQueue)
-
-def ldsWritePending (st : ScoreboardState) : Bool :=
-  st.lgkmQueue.any (fun op => op.writesLds) || st.vmQueue.any (fun op => op.writesLds)
-
-/-- Local register hazard check: no RAW on read registers and no WAW on destination registers. -/
-def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
-  match op with
-  | .issueVm readRegs writeRegs _ =>
-      !anyRegPending readRegs st && !anyRegPending writeRegs st
-  | .issueVmLds readRegs =>
-      !anyRegPending readRegs st
-  | .issueLgkm readRegs writeRegs _ _ =>
-      !anyRegPending readRegs st && !anyRegPending writeRegs st
-  | .valuOrMfma readRegs writeRegs =>
-      !anyRegPending readRegs st && !anyRegPending writeRegs st
-  | .waitcnt _ _ => true
-  | .sBarrier => true
-
-/-- Local LDS ordering hazard check: no unread LDS writes (via `ds_write` or `buffer_load ... lds`)
-consumed across an unawaited `ds_read`, and all LDS writes drained before `s_barrier`. -/
-def stepLdsSafe (st : ScoreboardState) (op : SbOp) : Bool :=
-  match op with
-  | .issueLgkm _ _ readsLds _ => !(readsLds && ldsWritePending st)
-  | .sBarrier => !ldsWritePending st
-  | _ => true
-
-/-- Combined local hazard check: register RAW/WAW freedom and LDS synchronization order. -/
-def stepSafe (st : ScoreboardState) (op : SbOp) : Bool :=
-  stepRegSafe st op && stepLdsSafe st op
-
-/-- Hardware FIFO queue transition on instruction issue or `s_waitcnt vmcnt(vm) lgkmcnt(lgkm)`. -/
-def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
-  match op with
-  | .issueVm _ writeRegs wHbm =>
-      { st with
-        vmQueue := st.vmQueue ++ [{ writtenRegs := writeRegs, writesLds := false, writesHbm := wHbm }] }
-  | .issueVmLds _ =>
-      { st with
-        vmQueue := st.vmQueue ++ [{ writtenRegs := [], writesLds := true, writesHbm := false }] }
-  | .issueLgkm _ writeRegs _ wLds =>
-      { st with
-        lgkmQueue := st.lgkmQueue ++ [{ writtenRegs := writeRegs, writesLds := wLds, writesHbm := false }] }
-  | .valuOrMfma _ _ => st
-  | .waitcnt vm lgkm =>
-      { vmQueue := st.vmQueue.drop (st.vmQueue.length - vm)
-        lgkmQueue := st.lgkmQueue.drop (st.lgkmQueue.length - lgkm) }
-  | .sBarrier => st
+Core datatypes (`PendingOp`, `ScoreboardState`, `SbOp`) and executable checkers (`stepRegSafe`,
+`stepLdsSafe`, `stepSafe`, `stepNext`, `checkScoreboard`, `checkScoreboardReg`) live in
+`RoofLean.AMDGPU.ScoreboardCore`. -/
 
 /-! ## Decidable Checker and Propositional Hazard-Free Trace Semantics -/
-
-def checkScoreboardAux (st : ScoreboardState) : List SbOp → Bool
-  | [] => true
-  | op :: rest => stepSafe st op && checkScoreboardAux (stepNext st op) rest
-
-def checkScoreboard (prog : List SbOp) : Bool :=
-  checkScoreboardAux ⟨[], []⟩ prog
-
-def checkScoreboardRegAux (st : ScoreboardState) : List SbOp → Bool
-  | [] => true
-  | op :: rest => stepRegSafe st op && checkScoreboardRegAux (stepNext st op) rest
-
-def checkScoreboardReg (prog : List SbOp) : Bool :=
-  checkScoreboardRegAux ⟨[], []⟩ prog
 
 /-- Inductive hazard-free execution trace over `ScoreboardState`. -/
 inductive SbTraceSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where

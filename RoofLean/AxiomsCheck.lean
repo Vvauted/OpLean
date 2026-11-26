@@ -75,3 +75,10 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.AMDGPU.cdna3_lds_b64_swizzle_conflict_free
 #print axioms RoofLean.AMDGPU.cdna3_lds_padded_b32_conflict_free
 #print axioms RoofLean.AMDGPU.cdna3_lds_b128_naive_stride32_conflict
+
+-- v0.5 Pure-Lean hardware bitfield decoding & Granlund-Montgomery decidability proofs:
+#print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_zero
+#print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_vmcnt1_only
+#print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_nop
+#print axioms RoofLean.AMDGPU.decodeBranchTarget_backward_loop
+#print axioms RoofLean.AMDGPU.checkGranlundMontgomeryBool_sound

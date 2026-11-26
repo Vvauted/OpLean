@@ -1,0 +1,321 @@
+/-
+Copyright (c) 2026 RoofLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+import Lean.Data.Json
+import RoofLean.AMDGPU.ScoreboardCore
+import RoofLean.AMDGPU.Cdna3DecodeCore
+import RoofLeanTool
+
+namespace RoofLeanTool.Tests
+
+open RoofLean.AMDGPU
+
+private def assertTrue (cond : Bool) (msg : String) : IO Unit := do
+  if !cond then
+    throw (IO.userError s!"Assertion failed: {msg}")
+
+private def assertEq {α : Type} [BEq α] [Repr α] (actual expected : α) (msg : String) : IO Unit := do
+  if actual != expected then
+    throw (IO.userError s!"Assertion failed ({msg}): expected {repr expected}, got {repr actual}")
+
+private def testCommonAndSha256 (_repoRoot : System.FilePath) : IO Unit := do
+  assertEq (sha256Hex "".toUTF8)
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" "sha256 empty"
+  assertEq (sha256Hex "abc".toUTF8)
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" "sha256 abc"
+  assertEq (parseIntLit? "-0x10") (some (-16)) "parseIntLit hex neg"
+  assertEq (sanitizeIdent "9kernel-a.b") "k_9kernel_a_b" "sanitizeIdent"
+  assertEq (decodeWaitcntSimm16 0x0f71) (1, 65535, 7) "decodeWaitcntSimm16"
+  assertEq (decodeBranchTarget 0x100 0xfffc) 0xf4 "decodeBranchTarget"
+  assertTrue (checkGranlundMontgomeryBool 96 2863311531 6) "GM valid magic"
+  assertTrue (!(checkGranlundMontgomeryBool 96 2863311530 6)) "GM under-approx rejected"
+  match checkGranlundMontgomeryMsg 96 2863311530 6 with
+  | .ok _ => throw (IO.userError "Expected GM error for under-approx magic")
+  | .error msg => assertTrue (msg.contains "Granlund-Montgomery") "GM error message"
+
+private def testXmlParser (_repoRoot : System.FilePath) : IO Unit := do
+  let sample := "<?xml version=\"1.0\"?><ISA><Instructions><Instruction Order=\"1\"><InstructionName>v_add_u32 &amp; ok</InstructionName></Instruction></Instructions></ISA>"
+  match parseXml sample.toUTF8 with
+  | .error e => throw (IO.userError s!"XML parse error: {e}")
+  | .ok root =>
+      let insNodes := root.findAllPath ["Instructions", "Instruction"]
+      assertEq insNodes.size 1 "instruction count"
+      assertEq (insNodes[0]!.getAttr? "Order") (some "1") "attr Order"
+      assertEq (insNodes[0]!.findText? "InstructionName") (some "v_add_u32 & ok") "entity decode"
+
+private def testHopperGemmOkParses (repoRoot : System.FilePath) : IO Unit := do
+  let ir ← parsePtxFile (repoRoot / "tests" / "fixtures" / "hopper_gemm_ok.ptx")
+  assertEq ir.kernelName "hopper_gemm_ok" "kernel_name"
+  assertEq ir.targetSm "sm_90a" "target_sm"
+  assertEq ir.stages 3 "stages"
+  assertEq ir.expectTxBytes? (some 8192) "expect_tx"
+  assertEq ir.tmaBytes? (some 8192) "tma_bytes"
+  assertTrue ir.usesXorSwizzle "uses_xor_swizzle"
+  assertTrue (!ir.hasFailures) "no failures"
+
+private def testHopperMbarrierBugDetects (repoRoot : System.FilePath) : IO Unit := do
+  let ir ← parsePtxFile (repoRoot / "tests" / "fixtures" / "hopper_mbarrier_bug.ptx")
+  assertEq ir.kernelName "hopper_mbarrier_bug" "kernel_name"
+  assertTrue ir.hasFailures "expected failures"
+  let stale? := ir.detectedIssues.find? (·.code == "MBARRIER_STALE_PARITY")
+  let tx? := ir.detectedIssues.find? (·.code == "MBARRIER_EXPECT_TX_MISMATCH")
+  assertTrue stale?.isSome "MBARRIER_STALE_PARITY"
+  assertTrue tx?.isSome "MBARRIER_EXPECT_TX_MISMATCH"
+  assertTrue (stale?.get!.line > 0 && tx?.get!.line > 0) "positive line numbers"
+
+private def testTransposeSwizzleParses (repoRoot : System.FilePath) : IO Unit := do
+  let ir ← parsePtxFile (repoRoot / "tests" / "fixtures" / "transpose_swizzle.ptx")
+  assertEq ir.kernelName "transpose_swizzle" "kernel_name"
+  assertEq ir.sharedBytes 4096 "shared_bytes"
+  assertTrue ir.usesXorSwizzle "uses_xor_swizzle"
+  assertTrue (!ir.hasFailures) "no failures"
+
+private def testVerifyPtxLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let fixtures := repoRoot / "tests" / "fixtures"
+  IO.FS.withTempDir fun tmpDir => do
+    let okGemm ← verifyPtx (fixtures / "hopper_gemm_ok.ptx") tmpDir true repoRoot
+    assertEq okGemm.verdict "PROVED" okGemm.leanOutput
+    assertTrue okGemm.leanChecked "lean_checked gemm"
+
+    let okTrans ← verifyPtx (fixtures / "transpose_swizzle.ptx") tmpDir true repoRoot
+    assertEq okTrans.verdict "PROVED" okTrans.leanOutput
+    assertTrue okTrans.leanChecked "lean_checked trans"
+
+    let bug ← verifyPtx (fixtures / "hopper_mbarrier_bug.ptx") tmpDir true repoRoot
+    assertEq bug.verdict "FAIL" "mbarrier bug verdict"
+    assertEq bug.certPath none "mbarrier bug certPath"
+
+    let rcFail ← cliMain ["verify-ptx", (fixtures / "hopper_mbarrier_bug.ptx").toString, "--out", tmpDir.toString, "--json"] (some repoRoot)
+    assertEq rcFail (1 : UInt32) "cli exit code 1 on mbarrier bug"
+
+private def testCertifyKernelSpecsLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let specs := [
+    "{\"kernel\": \"transpose\", \"M\": 1024, \"N\": 1024, \"elem_bytes\": 4}",
+    "{\"kernel\": \"tiled_gemm\", \"M\": 512, \"N\": 512, \"K\": 512, \"B\": 32, \"elem_bytes\": 2}",
+    "{\"kernel\": \"flash_attention\", \"N\": 1024, \"d\": 128, \"Br\": 128, \"Bc\": 64, \"elem_bytes\": 2}"
+  ]
+  IO.FS.withTempDir fun tmpDir => do
+    for (specTxt, idx) in specs.zip (List.range specs.length) do
+      let sp := tmpDir / s!"spec_{idx}.json"
+      IO.FS.writeFile sp specTxt
+      let res ← certifyKernel sp (tmpDir / "certs") true repoRoot
+      assertEq res.verdict "PROVED" res.leanOutput
+      assertTrue res.leanChecked s!"spec_{idx} lean_checked"
+      let bc := ((res.summary.getObjVal? "certified_bank_conflicts").toOption.bind fun v => (v.getNat?).toOption).getD 999
+      assertEq bc 0 s!"spec_{idx} bank conflicts"
+
+private def testLowerPtxAndVerifyOptLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let fixtures := repoRoot / "tests" / "fixtures"
+  let progFast ← parsePtxToSimt (fixtures / "div96_fast.ptx")
+  assertEq (progFast.instrs.map (·.op)) #["mov32", "mulHi32Imm", "shr32Imm"] "div96_fast ops"
+
+  IO.FS.withTempDir fun tmpDir => do
+    let lowRes ← lowerPtx (fixtures / "div96_fast.ptx") tmpDir true repoRoot
+    assertEq lowRes.verdict "PROVED" lowRes.leanOutput
+    assertTrue lowRes.leanChecked "lowerPtx lean_checked"
+    assertEq lowRes.instrCount 3 "lowerPtx instrCount"
+
+    let optDiv ← verifyOpt (fixtures / "div96_naive.ptx") (fixtures / "div96_fast.ptx") tmpDir true repoRoot
+    assertEq optDiv.verdict "PROVED" optDiv.leanOutput
+    assertEq optDiv.optKind (some "fast_div32") "fast_div32"
+    assertTrue optDiv.leanChecked "optDiv lean_checked"
+
+    let rcBad ← cliMain ["verify-opt", (fixtures / "div96_naive.ptx").toString,
+                          (fixtures / "div96_wrong_magic.ptx").toString, "--out", tmpDir.toString, "--json"] (some repoRoot)
+    assertEq rcBad (1 : UInt32) "cli exit code 1 on wrong magic"
+
+    let optBad ← verifyOpt (fixtures / "div96_naive.ptx") (fixtures / "div96_wrong_magic.ptx") tmpDir true repoRoot
+    assertEq optBad.verdict "FAIL" "optBad verdict"
+    assertTrue (optBad.reason.contains "Granlund-Montgomery") "GM reason"
+
+    let optLdg ← verifyOpt (fixtures / "ldg_scalar4.ptx") (fixtures / "ldg_vec128.ptx") tmpDir true repoRoot
+    assertEq optLdg.verdict "PROVED" optLdg.leanOutput
+    assertEq optLdg.optKind (some "ldg128_vectorize") "ldg128_vectorize"
+    assertTrue optLdg.leanChecked "optLdg lean_checked"
+
+private def testAmdgpuVerifyAndDiffOptLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let fixtures := repoRoot / "tests" / "fixtures"
+  IO.FS.withTempDir fun tmpDir => do
+    let okGemm ← verifyAmdgpu (fixtures / "mi300x_gemm_ok.s") tmpDir true repoRoot
+    assertEq okGemm.verdict "PROVED" okGemm.leanOutput
+    assertTrue okGemm.leanChecked "mi300x_gemm_ok checked"
+    assertEq okGemm.wavesPerSimd 5 "waves_per_simd=5"
+    assertEq okGemm.scratchBytes 0 "scratch=0"
+
+    let badWait ← verifyAmdgpu (fixtures / "mi300x_waitcnt_bug.s") tmpDir true repoRoot
+    assertEq badWait.verdict "FAIL" "waitcnt_bug fail"
+    assertTrue (badWait.issues.any (·.code == "AMDGPU_WAITCNT_HAZARD")) "waitcnt hazard code"
+
+    let rcWait ← cliMain ["verify-amdgpu", (fixtures / "mi300x_waitcnt_bug.s").toString, "--out", tmpDir.toString, "--json"] (some repoRoot)
+    assertEq rcWait (1 : UInt32) "cli exit code 1 on waitcnt bug"
+
+    let badSpill ← verifyAmdgpu (fixtures / "mi300x_spill_bug.s") tmpDir true repoRoot
+    assertEq badSpill.verdict "FAIL" "spill_bug fail"
+    assertTrue (badSpill.issues.any (·.code == "AMDGPU_REGISTER_SPILL")) "spill code"
+
+    let rcSpill ← cliMain ["verify-amdgpu", (fixtures / "mi300x_spill_bug.s").toString, "--out", tmpDir.toString, "--json"] (some repoRoot)
+    assertEq rcSpill (1 : UInt32) "cli exit code 1 on spill bug"
+
+    let optDx4 ← verifyAmdgpuOpt (fixtures / "mi300x_load_scalar4.s") (fixtures / "mi300x_load_vec128.s") tmpDir none true repoRoot
+    assertEq optDx4.verdict "PROVED" optDx4.leanOutput
+    assertEq optDx4.optKind (some "cdna3_global_load_dwordx4") "cdna3_global_load_dwordx4"
+
+    let optDiv ← verifyAmdgpuOpt (fixtures / "mi300x_div96_fast.s") (fixtures / "mi300x_div96_fast.s") tmpDir (some 96) true repoRoot
+    assertEq optDiv.verdict "PROVED" optDiv.leanOutput
+    assertEq optDiv.optKind (some "cdna3_fast_div32") "cdna3_fast_div32"
+
+    let rcBadDiv ← cliMain ["verify-amdgpu-opt", (fixtures / "mi300x_div96_bad.s").toString,
+                             (fixtures / "mi300x_div96_bad.s").toString, "--divisor", "96", "--out", tmpDir.toString, "--json"] (some repoRoot)
+    assertEq rcBadDiv (1 : UInt32) "cli exit code 1 on bad div96"
+
+private def testOfficialCdna3IsaTableProvenance (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder isaPath
+  assertEq dec.archName "AMD CDNA 3" "arch name"
+  assertEq dec.instrCount 1150 "instruction_count"
+  assertEq dec.encodingCount 32 "encoding_count"
+  assertTrue (dec.instructions.contains "global_load_dwordx4") "contains global_load_dwordx4"
+  let some perm := dec.instructions.get? "ds_permute_b32"
+    | throw (IO.userError "Missing ds_permute_b32")
+  assertEq perm.readsLds false "ds_permute readsLds=false"
+  assertEq perm.writesLds false "ds_permute writesLds=false"
+
+private def testDecodeAllFiveAiterCoKernels (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder isaPath
+  let corpusDir := repoRoot / "tests" / "corpus" / "aiter_gfx942"
+  let entries ← corpusDir.readDir
+  let coPaths := (entries.filter fun e => (e.path.extension.getD "").toLower == "co").map (·.path)
+  let sortedCos := coPaths.qsort fun a b => (a.fileName.getD "") < (b.fileName.getD "")
+  assertEq sortedCos.size 5 "5 .co files"
+  let mut totalInstrs := 0
+  for co in sortedCos do
+    let ks ← decodeAmdgpuCoWithDecoder dec co
+    assertTrue (ks.size ≥ 1) s!"{co} decoded kernel count"
+    let k := ks[0]!
+    assertEq k.decodeRate 1.0 s!"{co} decode rate"
+    assertTrue k.undecodedPcs.isEmpty s!"{co} undecoded empty"
+    assertEq k.scratchBytes 0 s!"{co} scratch=0"
+    totalInstrs := totalInstrs + k.decodedInstrs.size
+  assertEq totalInstrs 7220 "total decoded instructions across 5 aiter .co kernels"
+
+private def testAiterRealCoCfgLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let corpusDir := repoRoot / "tests" / "corpus" / "aiter_gfx942"
+  IO.FS.withTempDir fun tmpDir => do
+    for (name, expInstrs) in [
+      ("bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co", 1159),
+      ("flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co", 1375)
+    ] do
+      let res ← auditAmdgpu (corpusDir / name) tmpDir isaPath true false repoRoot
+      assertEq res.verdict "PROVED" res.leanOutput
+      assertEq res.proofTarget (some "CfgRegSafe") s!"{name} proofTarget"
+      assertEq res.instrCount expInstrs s!"{name} instrCount"
+      assertTrue (res.loopHeaders.size ≥ 1) s!"{name} loopHeaders >= 1"
+      assertTrue res.leanChecked s!"{name} leanChecked"
+
+private def testCyclicAndLdsFixturesLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let fixtures := repoRoot / "tests" / "fixtures"
+  IO.FS.withTempDir fun tmpDir => do
+    let okLoop ← auditAmdgpu (fixtures / "mi300x_cfg_gemm_loop_ok.s") tmpDir isaPath true true repoRoot
+    assertEq okLoop.verdict "PROVED" okLoop.leanOutput
+    assertEq okLoop.proofTarget (some "CfgSafe") "okLoop CfgSafe"
+    assertTrue (okLoop.loopHeaders.size ≥ 1) "okLoop loopHeaders"
+
+    let bugLoop ← auditAmdgpu (fixtures / "mi300x_cfg_loop_waitcnt_bug.s") tmpDir isaPath true false repoRoot
+    assertEq bugLoop.verdict "FAIL" "bugLoop fail"
+    assertTrue (bugLoop.issues.any (·.code == "AMDGPU_WAITCNT_HAZARD")) "bugLoop hazard"
+
+    let rcBug ← cliMain ["audit-amdgpu", (fixtures / "mi300x_cfg_loop_waitcnt_bug.s").toString,
+                         "--out", tmpDir.toString, "--no-lean", "--json"] (some repoRoot)
+    assertEq rcBug (1 : UInt32) "cli exit code 1 on loop bug"
+
+    let optLoop ← auditAmdgpu (fixtures / "mi300x_cfg_redundant_waitcnt.s") tmpDir isaPath true true repoRoot
+    assertEq optLoop.verdict "PROVED" optLoop.leanOutput
+    assertTrue optLoop.relaxedLeanProved "relaxedLeanProved"
+    assertTrue (optLoop.waitcntFindings.any (·.kind == "DEAD_WAITCNT")) "DEAD_WAITCNT"
+    assertTrue (optLoop.waitcntFindings.any (·.kind == "RELAXABLE_WAITCNT")) "RELAXABLE_WAITCNT"
+
+    let ldsBug ← auditAmdgpu (fixtures / "mi300x_lds_conflict_bug.s") tmpDir isaPath true false repoRoot
+    assertEq ldsBug.verdict "FAIL" "ldsBug fail"
+    assertTrue (!ldsBug.ldsAudit.conflicts.isEmpty) "lds conflict detected"
+    assertEq ldsBug.ldsAudit.conflicts[0]!.conflictWays 8 "8-way conflict"
+
+private def testNcuReconcileAndBounds (_repoRoot : System.FilePath) : IO Unit := do
+  let spec := Lean.Json.mkObj [
+    ("kernel", Lean.Json.str "transpose"),
+    ("M", Lean.Json.num 4096), ("N", Lean.Json.num 4096), ("elem_bytes", Lean.Json.num 4)
+  ]
+  let passCsv := String.intercalate "\n" [
+    "==PROF== Profiling transpose_smem_swizzle_kernel",
+    "\"ID\",\"Kernel Name\",\"Metric Name\",\"Metric Unit\",\"Metric Value\"",
+    "\"0\",\"transpose_smem_swizzle_kernel\",\"dram__bytes_read.sum\",\"byte\",\"67,108,864\"",
+    "\"0\",\"transpose_smem_swizzle_kernel\",\"dram__bytes_write.sum\",\"byte\",\"67,108,864\"",
+    "\"0\",\"transpose_smem_swizzle_kernel\",\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum\",\"\",\"0\"",
+    "\"0\",\"transpose_smem_swizzle_kernel\",\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum\",\"\",\"0\""
+  ]
+  let counters ← match parseNcuCsv passCsv with
+    | .ok c => pure c | .error e => throw (IO.userError e)
+  let repPass ← match reconcileCounters spec counters with
+    | .ok r => pure r | .error e => throw (IO.userError e)
+  assertEq repPass.verdict "PASS" "NCU PASS"
+
+  let failCsv := passCsv.replace
+    "\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum\",\"\",\"0\""
+    "\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum\",\"\",\"1,015,808\""
+  let countersF ← match parseNcuCsv failCsv with
+    | .ok c => pure c | .error e => throw (IO.userError e)
+  let repFail ← match reconcileCounters spec countersF with
+    | .ok r => pure r | .error e => throw (IO.userError e)
+  assertEq repFail.verdict "FAIL" "NCU FAIL"
+
+  let rcBounds ← cliMain ["bounds", "--kernel", "tiled_gemm", "--M", "2048", "--N", "2048", "--K", "2048", "--B", "64"] none
+  assertEq rcBounds (0 : UInt32) "bounds exit 0"
+
+def allTests : List (String × (System.FilePath → IO Unit)) := [
+  ("test_common_sha256_and_decode_core", testCommonAndSha256),
+  ("test_xml_parser_roundtrip", testXmlParser),
+  ("test_hopper_gemm_ok_parses", testHopperGemmOkParses),
+  ("test_hopper_mbarrier_bug_detects", testHopperMbarrierBugDetects),
+  ("test_transpose_swizzle_parses", testTransposeSwizzleParses),
+  ("test_verify_ptx_live_lean", testVerifyPtxLiveLean),
+  ("test_certify_kernel_specs_live_lean", testCertifyKernelSpecsLiveLean),
+  ("test_lower_ptx_and_verify_opt_live_lean", testLowerPtxAndVerifyOptLiveLean),
+  ("test_amdgpu_verify_and_diff_opt_live_lean", testAmdgpuVerifyAndDiffOptLiveLean),
+  ("test_official_cdna3_isa_table_provenance", testOfficialCdna3IsaTableProvenance),
+  ("test_decode_all_five_aiter_co_kernels", testDecodeAllFiveAiterCoKernels),
+  ("test_aiter_real_co_cfg_live_lean", testAiterRealCoCfgLiveLean),
+  ("test_cyclic_and_lds_fixtures_live_lean", testCyclicAndLdsFixturesLiveLean),
+  ("test_ncu_reconcile_and_bounds", testNcuReconcileAndBounds)
+]
+
+end RoofLeanTool.Tests
+
+def main (_args : List String) : IO UInt32 := do
+  let root ← RoofLeanTool.discoverRepoRoot
+  let tStart ← IO.monoMsNow
+  let mut passed := 0
+  let mut failed := 0
+  for (name, fn) in RoofLeanTool.Tests.allTests do
+    let t0 ← IO.monoMsNow
+    try
+      fn root
+      let dt := ((← IO.monoMsNow) - t0).toFloat / 1000.0
+      IO.println s!"{name} ... ok ({RoofLeanTool.formatFixed dt 2}s)"
+      passed := passed + 1
+    catch err =>
+      let dt := ((← IO.monoMsNow) - t0).toFloat / 1000.0
+      IO.println s!"{name} ... FAIL ({RoofLeanTool.formatFixed dt 2}s): {err}"
+      failed := failed + 1
+  let totalDt := ((← IO.monoMsNow) - tStart).toFloat / 1000.0
+  IO.println "----------------------------------------------------------------------"
+  IO.println s!"Ran {passed + failed} tests in {RoofLeanTool.formatFixed totalDt 3}s"
+  if failed == 0 then
+    IO.println "OK"
+    return 0
+  else
+    IO.println s!"FAILED (failures={failed})"
+    return 1

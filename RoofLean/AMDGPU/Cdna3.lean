@@ -34,23 +34,11 @@ namespace RoofLean.AMDGPU
 
 open RoofLean.Machine
 
-/-! ## CDNA3 Wave64 Architecture Parameters & Occupancy -/
+/-! ## CDNA3 Wave64 Architecture Parameters & Occupancy
 
-def cdna3WaveSize : ℕ := 64
-def cdna3LdsBytesMax : ℕ := 65536
-def cdna3MaxSgprs : ℕ := 102
-def cdna3TotalVecRegsPerSimd : ℕ := 512
-
-/-- CDNA3 allocates combined VGPR + AGPR registers per wave in 8-register granules. -/
-def cdna3VecRegGranule (n : ℕ) : ℕ :=
-  ((n + 7) / 8) * 8
-
-/-- Waves per SIMD achievable on CDNA3 (`gfx942`) given VGPR, AGPR, and SGPR counts (max 8). -/
-def cdna3WavesPerSimd (numVgpr numAgpr numSgpr : ℕ) : ℕ :=
-  let tot := cdna3VecRegGranule (numVgpr + numAgpr)
-  if tot = 0 then 8
-  else if cdna3TotalVecRegsPerSimd < tot ∨ cdna3MaxSgprs < numSgpr then 0
-  else min 8 (cdna3TotalVecRegsPerSimd / tot)
+Core occupancy constants and functions (`cdna3WaveSize`, `cdna3LdsBytesMax`, `cdna3MaxSgprs`,
+`cdna3TotalVecRegsPerSimd`, `cdna3VecRegGranule`, `cdna3WavesPerSimd`) are defined in
+`RoofLean.AMDGPU.ScoreboardCore`. -/
 
 theorem cdna3_occupancy_8_waves (v a s : ℕ)
     (hva : v + a ≤ 64) (hs : s ≤ cdna3MaxSgprs) :

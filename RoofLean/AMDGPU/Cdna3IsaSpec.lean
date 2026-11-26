@@ -5,12 +5,12 @@ Released under Apache 2.0 license.
 
 module
 
-public import RoofLean.AMDGPU.Scoreboard
+public import RoofLean.AMDGPU.ScoreboardCore
 
 /-!
 # Auto-Generated Official AMD CDNA3 (`gfx942`) Machine-Readable ISA Specification
 
-Generated mechanically by `scripts/gen_cdna3_isa.py` from AMD's official GPUOpen XML
+Generated mechanically by `RoofLeanTool/GenCdna3Isa.lean` (`lake exe rooflean gen-cdna3-isa`) from AMD's official GPUOpen XML
 (amdgpu_isa_cdna3.xml, release 2026-02-20, schema 1.1.1,
 license MIT, SHA-256 `af24feb95c9230a87f694c814b0035e7448a57f8503b059f0282dba1e5f20d9c`).
 -/
@@ -79,7 +79,7 @@ def findInChunks (m : String) : List (List Cdna3InstrMeta) → Option Cdna3Instr
       | some e => some e
       | Option.none => findInChunks m cs
 
-lemma findInChunk_scratchInv (c : List Cdna3InstrMeta)
+theorem findInChunk_scratchInv (c : List Cdna3InstrMeta)
     (hall : c.all scratchInv = true) (m : String) (info : Cdna3InstrMeta)
     (h : findInChunk m c = some info) :
     info.isScratch = true → info.group = .scratch ∧ info.counter = .vmcnt := by
@@ -88,16 +88,18 @@ lemma findInChunk_scratchInv (c : List Cdna3InstrMeta)
   | cons e es ih =>
       simp only [List.all_cons, Bool.and_eq_true] at hall
       unfold findInChunk at h
-      split_ifs at h with heq
-      · cases h
+      by_cases heq : (e.mnemonic == m) = true
+      · simp [heq] at h
+        cases h
         intro hsc
         have hok := hall.1
         unfold scratchInv at hok
         simp [hsc] at hok
         exact hok
-      · exact ih hall.2 h
+      · simp [heq] at h
+        exact ih hall.2 h
 
-lemma findInChunks_scratchInv (cs : List (List Cdna3InstrMeta))
+theorem findInChunks_scratchInv (cs : List (List Cdna3InstrMeta))
     (hall : cs.all (fun c => c.all scratchInv) = true) (m : String) (info : Cdna3InstrMeta)
     (h : findInChunks m cs = some info) :
     info.isScratch = true → info.group = .scratch ∧ info.counter = .vmcnt := by
@@ -149,7 +151,7 @@ def cdna3Chunk_0 : List Cdna3InstrMeta := [
   mkCdna3Entry "buffer_atomic_smin_x2" .vmem .vmcnt false false true false false false false,
   mkCdna3Entry "buffer_atomic_sub" .vmem .vmcnt false false true false false false false
 ]
-lemma cdna3Chunk_0_scratchInv : cdna3Chunk_0.all scratchInv = true := by decide
+theorem cdna3Chunk_0_scratchInv : cdna3Chunk_0.all scratchInv = true := by decide
 
 def cdna3Chunk_1 : List Cdna3InstrMeta := [
   mkCdna3Entry "buffer_atomic_sub_x2" .vmem .vmcnt false false true false false false false,
@@ -185,7 +187,7 @@ def cdna3Chunk_1 : List Cdna3InstrMeta := [
   mkCdna3Entry "buffer_load_ubyte_d16_hi" .vmem .vmcnt false false false false false false false,
   mkCdna3Entry "buffer_load_ushort" .vmem .vmcnt false false false false false false false
 ]
-lemma cdna3Chunk_1_scratchInv : cdna3Chunk_1.all scratchInv = true := by decide
+theorem cdna3Chunk_1_scratchInv : cdna3Chunk_1.all scratchInv = true := by decide
 
 def cdna3Chunk_2 : List Cdna3InstrMeta := [
   mkCdna3Entry "buffer_store_byte" .vmem .vmcnt false false true false false false false,
@@ -221,7 +223,7 @@ def cdna3Chunk_2 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_append" .lds .lgkmcnt true true false false false false false,
   mkCdna3Entry "ds_bpermute_b32" .lds .lgkmcnt false false false false false false false
 ]
-lemma cdna3Chunk_2_scratchInv : cdna3Chunk_2.all scratchInv = true := by decide
+theorem cdna3Chunk_2_scratchInv : cdna3Chunk_2.all scratchInv = true := by decide
 
 def cdna3Chunk_3 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_cmpst_b32" .lds .lgkmcnt true true false false false false false,
@@ -257,7 +259,7 @@ def cdna3Chunk_3 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_max_rtn_i32" .lds .lgkmcnt true true false false false false false,
   mkCdna3Entry "ds_max_rtn_i64" .lds .lgkmcnt true true false false false false false
 ]
-lemma cdna3Chunk_3_scratchInv : cdna3Chunk_3.all scratchInv = true := by decide
+theorem cdna3Chunk_3_scratchInv : cdna3Chunk_3.all scratchInv = true := by decide
 
 def cdna3Chunk_4 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_max_rtn_u32" .lds .lgkmcnt true true false false false false false,
@@ -293,7 +295,7 @@ def cdna3Chunk_4 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_read2_b32" .lds .lgkmcnt true false false false false false false,
   mkCdna3Entry "ds_read2_b64" .lds .lgkmcnt true false false false false false false
 ]
-lemma cdna3Chunk_4_scratchInv : cdna3Chunk_4.all scratchInv = true := by decide
+theorem cdna3Chunk_4_scratchInv : cdna3Chunk_4.all scratchInv = true := by decide
 
 def cdna3Chunk_5 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_read2st64_b32" .lds .lgkmcnt true false false false false false false,
@@ -329,7 +331,7 @@ def cdna3Chunk_5 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_write_addtid_b32" .lds .lgkmcnt false true false false false false false,
   mkCdna3Entry "ds_write_b16" .lds .lgkmcnt false true false false false false false
 ]
-lemma cdna3Chunk_5_scratchInv : cdna3Chunk_5.all scratchInv = true := by decide
+theorem cdna3Chunk_5_scratchInv : cdna3Chunk_5.all scratchInv = true := by decide
 
 def cdna3Chunk_6 : List Cdna3InstrMeta := [
   mkCdna3Entry "ds_write_b16_d16_hi" .lds .lgkmcnt false true false false false false false,
@@ -365,7 +367,7 @@ def cdna3Chunk_6 : List Cdna3InstrMeta := [
   mkCdna3Entry "flat_atomic_or" .vmem .vmcnt false false true false false false false,
   mkCdna3Entry "flat_atomic_or_x2" .vmem .vmcnt false false true false false false false
 ]
-lemma cdna3Chunk_6_scratchInv : cdna3Chunk_6.all scratchInv = true := by decide
+theorem cdna3Chunk_6_scratchInv : cdna3Chunk_6.all scratchInv = true := by decide
 
 def cdna3Chunk_7 : List Cdna3InstrMeta := [
   mkCdna3Entry "flat_atomic_pk_add_bf16" .vmem .vmcnt false false true false false false false,
@@ -401,7 +403,7 @@ def cdna3Chunk_7 : List Cdna3InstrMeta := [
   mkCdna3Entry "flat_store_byte" .vmem .vmcnt false false true false false false false,
   mkCdna3Entry "flat_store_byte_d16_hi" .vmem .vmcnt false false true false false false false
 ]
-lemma cdna3Chunk_7_scratchInv : cdna3Chunk_7.all scratchInv = true := by decide
+theorem cdna3Chunk_7_scratchInv : cdna3Chunk_7.all scratchInv = true := by decide
 
 def cdna3Chunk_8 : List Cdna3InstrMeta := [
   mkCdna3Entry "flat_store_dword" .vmem .vmcnt false false true false false false false,
@@ -437,7 +439,7 @@ def cdna3Chunk_8 : List Cdna3InstrMeta := [
   mkCdna3Entry "global_atomic_swap" .vmem .vmcnt false false true false false false false,
   mkCdna3Entry "global_atomic_swap_x2" .vmem .vmcnt false false true false false false false
 ]
-lemma cdna3Chunk_8_scratchInv : cdna3Chunk_8.all scratchInv = true := by decide
+theorem cdna3Chunk_8_scratchInv : cdna3Chunk_8.all scratchInv = true := by decide
 
 def cdna3Chunk_9 : List Cdna3InstrMeta := [
   mkCdna3Entry "global_atomic_umax" .vmem .vmcnt false false true false false false false,
@@ -473,7 +475,7 @@ def cdna3Chunk_9 : List Cdna3InstrMeta := [
   mkCdna3Entry "global_store_short" .vmem .vmcnt false false true false false false false,
   mkCdna3Entry "global_store_short_d16_hi" .vmem .vmcnt false false true false false false false
 ]
-lemma cdna3Chunk_9_scratchInv : cdna3Chunk_9.all scratchInv = true := by decide
+theorem cdna3Chunk_9_scratchInv : cdna3Chunk_9.all scratchInv = true := by decide
 
 def cdna3Chunk_10 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_abs_i32" .salu .none false false false false false false false,
@@ -509,7 +511,7 @@ def cdna3Chunk_10 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_atomic_or_x2" .smem .lgkmcnt false false false false false false false,
   mkCdna3Entry "s_atomic_smax" .smem .lgkmcnt false false false false false false false
 ]
-lemma cdna3Chunk_10_scratchInv : cdna3Chunk_10.all scratchInv = true := by decide
+theorem cdna3Chunk_10_scratchInv : cdna3Chunk_10.all scratchInv = true := by decide
 
 def cdna3Chunk_11 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_atomic_smax_x2" .smem .lgkmcnt false false false false false false false,
@@ -545,7 +547,7 @@ def cdna3Chunk_11 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_bitset1_b32" .salu .none false false false false false false false,
   mkCdna3Entry "s_bitset1_b64" .salu .none false false false false false false false
 ]
-lemma cdna3Chunk_11_scratchInv : cdna3Chunk_11.all scratchInv = true := by decide
+theorem cdna3Chunk_11_scratchInv : cdna3Chunk_11.all scratchInv = true := by decide
 
 def cdna3Chunk_12 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_branch" .branch .none false false false false true false false,
@@ -581,7 +583,7 @@ def cdna3Chunk_12 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_buffer_load_dwordx16" .smem .lgkmcnt false false false false false false false,
   mkCdna3Entry "s_buffer_load_dwordx2" .smem .lgkmcnt false false false false false false false
 ]
-lemma cdna3Chunk_12_scratchInv : cdna3Chunk_12.all scratchInv = true := by decide
+theorem cdna3Chunk_12_scratchInv : cdna3Chunk_12.all scratchInv = true := by decide
 
 def cdna3Chunk_13 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_buffer_load_dwordx4" .smem .lgkmcnt false false false false false false false,
@@ -617,7 +619,7 @@ def cdna3Chunk_13 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_cmp_lg_i32" .salu .none false false false false false false false,
   mkCdna3Entry "s_cmp_lg_u32" .salu .none false false false false false false false
 ]
-lemma cdna3Chunk_13_scratchInv : cdna3Chunk_13.all scratchInv = true := by decide
+theorem cdna3Chunk_13_scratchInv : cdna3Chunk_13.all scratchInv = true := by decide
 
 def cdna3Chunk_14 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_cmp_lg_u64" .salu .none false false false false false false false,
@@ -653,7 +655,7 @@ def cdna3Chunk_14 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_ff1_i32_b64" .salu .none false false false false false false false,
   mkCdna3Entry "s_flbit_i32" .salu .none false false false false false false false
 ]
-lemma cdna3Chunk_14_scratchInv : cdna3Chunk_14.all scratchInv = true := by decide
+theorem cdna3Chunk_14_scratchInv : cdna3Chunk_14.all scratchInv = true := by decide
 
 def cdna3Chunk_15 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_flbit_i32_b32" .salu .none false false false false false false false,
@@ -689,7 +691,7 @@ def cdna3Chunk_15 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_movrels_b32" .salu .none false false false false false false false,
   mkCdna3Entry "s_movrels_b64" .salu .none false false false false false false false
 ]
-lemma cdna3Chunk_15_scratchInv : cdna3Chunk_15.all scratchInv = true := by decide
+theorem cdna3Chunk_15_scratchInv : cdna3Chunk_15.all scratchInv = true := by decide
 
 def cdna3Chunk_16 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_mul_hi_i32" .salu .none false false false false false false false,
@@ -725,7 +727,7 @@ def cdna3Chunk_16 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_scratch_store_dword" .smem .lgkmcnt false false false false false false false,
   mkCdna3Entry "s_scratch_store_dwordx2" .smem .lgkmcnt false false false false false false false
 ]
-lemma cdna3Chunk_16_scratchInv : cdna3Chunk_16.all scratchInv = true := by decide
+theorem cdna3Chunk_16_scratchInv : cdna3Chunk_16.all scratchInv = true := by decide
 
 def cdna3Chunk_17 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_scratch_store_dwordx4" .smem .lgkmcnt false false false false false false false,
@@ -761,7 +763,7 @@ def cdna3Chunk_17 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_xnor_b32" .salu .none false false false false false false false,
   mkCdna3Entry "s_xnor_b64" .salu .none false false false false false false false
 ]
-lemma cdna3Chunk_17_scratchInv : cdna3Chunk_17.all scratchInv = true := by decide
+theorem cdna3Chunk_17_scratchInv : cdna3Chunk_17.all scratchInv = true := by decide
 
 def cdna3Chunk_18 : List Cdna3InstrMeta := [
   mkCdna3Entry "s_xnor_saveexec_b64" .salu .none false false false false false false false,
@@ -797,7 +799,7 @@ def cdna3Chunk_18 : List Cdna3InstrMeta := [
   mkCdna3Entry "tbuffer_load_format_d16_x" .vmem .vmcnt false false false false false false false,
   mkCdna3Entry "tbuffer_load_format_d16_xy" .vmem .vmcnt false false false false false false false
 ]
-lemma cdna3Chunk_18_scratchInv : cdna3Chunk_18.all scratchInv = true := by decide
+theorem cdna3Chunk_18_scratchInv : cdna3Chunk_18.all scratchInv = true := by decide
 
 def cdna3Chunk_19 : List Cdna3InstrMeta := [
   mkCdna3Entry "tbuffer_load_format_d16_xyz" .vmem .vmcnt false false false false false false false,
@@ -833,7 +835,7 @@ def cdna3Chunk_19 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_and_b32" .valu .none false false false false false false false,
   mkCdna3Entry "v_and_or_b32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_19_scratchInv : cdna3Chunk_19.all scratchInv = true := by decide
+theorem cdna3Chunk_19_scratchInv : cdna3Chunk_19.all scratchInv = true := by decide
 
 def cdna3Chunk_20 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_ashrrev_i16" .valu .none false false false false false false false,
@@ -869,7 +871,7 @@ def cdna3Chunk_20 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmp_f_i64" .valu .none false false false false false false false,
   mkCdna3Entry "v_cmp_f_u16" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_20_scratchInv : cdna3Chunk_20.all scratchInv = true := by decide
+theorem cdna3Chunk_20_scratchInv : cdna3Chunk_20.all scratchInv = true := by decide
 
 def cdna3Chunk_21 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmp_f_u32" .valu .none false false false false false false false,
@@ -905,7 +907,7 @@ def cdna3Chunk_21 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmp_lg_f32" .valu .none false false false false false false false,
   mkCdna3Entry "v_cmp_lg_f64" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_21_scratchInv : cdna3Chunk_21.all scratchInv = true := by decide
+theorem cdna3Chunk_21_scratchInv : cdna3Chunk_21.all scratchInv = true := by decide
 
 def cdna3Chunk_22 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmp_lt_f16" .valu .none false false false false false false false,
@@ -941,7 +943,7 @@ def cdna3Chunk_22 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmp_nlt_f16" .valu .none false false false false false false false,
   mkCdna3Entry "v_cmp_nlt_f32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_22_scratchInv : cdna3Chunk_22.all scratchInv = true := by decide
+theorem cdna3Chunk_22_scratchInv : cdna3Chunk_22.all scratchInv = true := by decide
 
 def cdna3Chunk_23 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmp_nlt_f64" .valu .none false false false false false false false,
@@ -977,7 +979,7 @@ def cdna3Chunk_23 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmpx_f_f64" .valu .none false false false false false false false,
   mkCdna3Entry "v_cmpx_f_i16" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_23_scratchInv : cdna3Chunk_23.all scratchInv = true := by decide
+theorem cdna3Chunk_23_scratchInv : cdna3Chunk_23.all scratchInv = true := by decide
 
 def cdna3Chunk_24 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmpx_f_i32" .valu .none false false false false false false false,
@@ -1013,7 +1015,7 @@ def cdna3Chunk_24 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmpx_le_u32" .valu .none false false false false false false false,
   mkCdna3Entry "v_cmpx_le_u64" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_24_scratchInv : cdna3Chunk_24.all scratchInv = true := by decide
+theorem cdna3Chunk_24_scratchInv : cdna3Chunk_24.all scratchInv = true := by decide
 
 def cdna3Chunk_25 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmpx_lg_f16" .valu .none false false false false false false false,
@@ -1049,7 +1051,7 @@ def cdna3Chunk_25 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmpx_nlg_f16" .valu .none false false false false false false false,
   mkCdna3Entry "v_cmpx_nlg_f32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_25_scratchInv : cdna3Chunk_25.all scratchInv = true := by decide
+theorem cdna3Chunk_25_scratchInv : cdna3Chunk_25.all scratchInv = true := by decide
 
 def cdna3Chunk_26 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cmpx_nlg_f64" .valu .none false false false false false false false,
@@ -1085,7 +1087,7 @@ def cdna3Chunk_26 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cvt_f32_f16" .valu .none false false false false false false false,
   mkCdna3Entry "v_cvt_f32_f64" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_26_scratchInv : cdna3Chunk_26.all scratchInv = true := by decide
+theorem cdna3Chunk_26_scratchInv : cdna3Chunk_26.all scratchInv = true := by decide
 
 def cdna3Chunk_27 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cvt_f32_fp8" .valu .none false false false false false false false,
@@ -1121,7 +1123,7 @@ def cdna3Chunk_27 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cvt_rpi_i32_f32" .valu .none false false false false false false false,
   mkCdna3Entry "v_cvt_sr_bf8_f32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_27_scratchInv : cdna3Chunk_27.all scratchInv = true := by decide
+theorem cdna3Chunk_27_scratchInv : cdna3Chunk_27.all scratchInv = true := by decide
 
 def cdna3Chunk_28 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_cvt_sr_fp8_f32" .valu .none false false false false false false false,
@@ -1157,7 +1159,7 @@ def cdna3Chunk_28 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_floor_f64" .valu .none false false false false false false false,
   mkCdna3Entry "v_fma_f16" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_28_scratchInv : cdna3Chunk_28.all scratchInv = true := by decide
+theorem cdna3Chunk_28_scratchInv : cdna3Chunk_28.all scratchInv = true := by decide
 
 def cdna3Chunk_29 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_fma_f32" .valu .none false false false false false false false,
@@ -1193,7 +1195,7 @@ def cdna3Chunk_29 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_lshrrev_b64" .valu .none false false false false false false false,
   mkCdna3Entry "v_mac_f16" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_29_scratchInv : cdna3Chunk_29.all scratchInv = true := by decide
+theorem cdna3Chunk_29_scratchInv : cdna3Chunk_29.all scratchInv = true := by decide
 
 def cdna3Chunk_30 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_mad_f16" .valu .none false false false false false false false,
@@ -1229,7 +1231,7 @@ def cdna3Chunk_30 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_mbcnt_hi_u32_b32" .valu .none false false false false false false false,
   mkCdna3Entry "v_mbcnt_lo_u32_b32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_30_scratchInv : cdna3Chunk_30.all scratchInv = true := by decide
+theorem cdna3Chunk_30_scratchInv : cdna3Chunk_30.all scratchInv = true := by decide
 
 def cdna3Chunk_31 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_med3_f16" .valu .none false false false false false false false,
@@ -1265,7 +1267,7 @@ def cdna3Chunk_31 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_mfma_f64_16x16x4_f64" .mfma .none false false false false false false true,
   mkCdna3Entry "v_mfma_f64_4x4x4_4b_f64" .mfma .none false false false false false false true
 ]
-lemma cdna3Chunk_31_scratchInv : cdna3Chunk_31.all scratchInv = true := by decide
+theorem cdna3Chunk_31_scratchInv : cdna3Chunk_31.all scratchInv = true := by decide
 
 def cdna3Chunk_32 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_mfma_i32_16x16x32_i8" .mfma .none false false false false false false true,
@@ -1301,7 +1303,7 @@ def cdna3Chunk_32 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_mul_i32_i24" .valu .none false false false false false false false,
   mkCdna3Entry "v_mul_legacy_f32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_32_scratchInv : cdna3Chunk_32.all scratchInv = true := by decide
+theorem cdna3Chunk_32_scratchInv : cdna3Chunk_32.all scratchInv = true := by decide
 
 def cdna3Chunk_33 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_mul_lo_u16" .valu .none false false false false false false false,
@@ -1337,7 +1339,7 @@ def cdna3Chunk_33 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_pk_mul_lo_u16" .valu .none false false false false false false false,
   mkCdna3Entry "v_pk_sub_i16" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_33_scratchInv : cdna3Chunk_33.all scratchInv = true := by decide
+theorem cdna3Chunk_33_scratchInv : cdna3Chunk_33.all scratchInv = true := by decide
 
 def cdna3Chunk_34 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_pk_sub_u16" .valu .none false false false false false false false,
@@ -1373,7 +1375,7 @@ def cdna3Chunk_34 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_smfmac_f32_32x32x32_bf8_bf8" .mfma .none false false false false false false true,
   mkCdna3Entry "v_smfmac_f32_32x32x32_bf8_fp8" .mfma .none false false false false false false true
 ]
-lemma cdna3Chunk_34_scratchInv : cdna3Chunk_34.all scratchInv = true := by decide
+theorem cdna3Chunk_34_scratchInv : cdna3Chunk_34.all scratchInv = true := by decide
 
 def cdna3Chunk_35 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_smfmac_f32_32x32x32_fp8_bf8" .mfma .none false false false false false false true,
@@ -1407,7 +1409,7 @@ def cdna3Chunk_35 : List Cdna3InstrMeta := [
   mkCdna3Entry "v_xnor_b32" .valu .none false false false false false false false,
   mkCdna3Entry "v_xor_b32" .valu .none false false false false false false false
 ]
-lemma cdna3Chunk_35_scratchInv : cdna3Chunk_35.all scratchInv = true := by decide
+theorem cdna3Chunk_35_scratchInv : cdna3Chunk_35.all scratchInv = true := by decide
 
 def cdna3AllChunks : List (List Cdna3InstrMeta) := [
   cdna3Chunk_0,
@@ -1448,7 +1450,7 @@ def cdna3AllChunks : List (List Cdna3InstrMeta) := [
   cdna3Chunk_35
 ]
 
-lemma cdna3AllChunks_scratchInv : cdna3AllChunks.all (fun c => c.all scratchInv) = true := by
+theorem cdna3AllChunks_scratchInv : cdna3AllChunks.all (fun c => c.all scratchInv) = true := by
   simp only [cdna3AllChunks, List.all_cons, List.all_nil, Bool.and_true]
   simp only [cdna3Chunk_0_scratchInv, cdna3Chunk_1_scratchInv, cdna3Chunk_2_scratchInv, cdna3Chunk_3_scratchInv, cdna3Chunk_4_scratchInv, cdna3Chunk_5_scratchInv, cdna3Chunk_6_scratchInv, cdna3Chunk_7_scratchInv, cdna3Chunk_8_scratchInv, cdna3Chunk_9_scratchInv, cdna3Chunk_10_scratchInv, cdna3Chunk_11_scratchInv, cdna3Chunk_12_scratchInv, cdna3Chunk_13_scratchInv, cdna3Chunk_14_scratchInv, cdna3Chunk_15_scratchInv, cdna3Chunk_16_scratchInv, cdna3Chunk_17_scratchInv, cdna3Chunk_18_scratchInv, cdna3Chunk_19_scratchInv, cdna3Chunk_20_scratchInv, cdna3Chunk_21_scratchInv, cdna3Chunk_22_scratchInv, cdna3Chunk_23_scratchInv, cdna3Chunk_24_scratchInv, cdna3Chunk_25_scratchInv, cdna3Chunk_26_scratchInv, cdna3Chunk_27_scratchInv, cdna3Chunk_28_scratchInv, cdna3Chunk_29_scratchInv, cdna3Chunk_30_scratchInv, cdna3Chunk_31_scratchInv, cdna3Chunk_32_scratchInv, cdna3Chunk_33_scratchInv, cdna3Chunk_34_scratchInv, cdna3Chunk_35_scratchInv, Bool.true_and]
 

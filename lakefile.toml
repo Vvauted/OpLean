@@ -1,6 +1,7 @@
 name = "rooflean"
-version = "0.1.0"
-defaultTargets = ["RoofLean"]
+version = "0.5.0"
+defaultTargets = ["RoofLean", "RoofLeanTool", "rooflean", "rooflean_test"]
+testDriver = "rooflean_test"
 enableArtifactCache = true
 restoreAllArtifacts = true
 
@@ -14,3 +15,14 @@ rev = "bbff2954fe5ee3b7a4b33cc26ef873a1c3277d91"
 
 [[lean_lib]]
 name = "RoofLean"
+
+[[lean_lib]]
+name = "RoofLeanTool"
+
+[[lean_exe]]
+name = "rooflean"
+root = "RoofLeanTool.Main"
+
+[[lean_exe]]
+name = "rooflean_test"
+root = "RoofLeanTool.Tests"

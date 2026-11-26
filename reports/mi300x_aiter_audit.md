@@ -1,6 +1,6 @@
 # RoofLean AMD CDNA3 (`gfx942` / MI300X) Production Corpus Audit Report
 
-- **Corpus directory**: `tests/corpus/aiter_gfx942`
+- **Corpus directory**: `/home/vvauted/rooflean/tests/corpus/aiter_gfx942`
 - **ISA ground truth**: Official GPUOpen AMD CDNA 3 XML (`amdgpu_isa_cdna3.xml`, release `2026-02-20`, 1,150 instructions, 32 encodings)
 
 ## Summary Table
@@ -9,8 +9,8 @@
 |---|---:|---:|---:|---|---|---|---:|---|---|---|---:|
 | `all_reduce.co` | 100.0% | 763 | 97 (4) | 512/0/96 | 97/0/95 | 1 / 4 | 0B | `NONE` | 0 dead, 0 relax | 0/0/0 (DMA:0) | `FAIL` |
 | `allreduce_rmsnorm_N8192.co` | 100.0% | 1437 | 108 (4) | 512/0/96 | 236/0/95 | 1 / 2 | 0B | `NONE` | 0 dead, 0 relax | 35/0/0 (DMA:1) | `FAIL` |
-| `bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co` | 100.0% | 1159 | 55 (2) | 256/256/112 | 44/56/69 | 1 / 4 | 0B | `CfgRegSafe` | 0 dead, 0 relax | 24/4/56 (DMA:60) | `PROVED (18.5s)` |
-| `flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co` | 100.0% | 1375 | 29 (1) | 256/256/93 | 256/192/97 | 1 / 1 | 0B | `CfgRegSafe` | 0 dead, 0 relax | 0/0/48 (DMA:64) | `PROVED (11.3s)` |
+| `bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co` | 100.0% | 1159 | 55 (2) | 256/256/112 | 44/56/69 | 1 / 4 | 0B | `CfgRegSafe` | 0 dead, 0 relax | 24/4/56 (DMA:60) | `PROVED (9.1s)` |
+| `flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co` | 100.0% | 1375 | 29 (1) | 256/256/93 | 256/192/97 | 1 / 1 | 0B | `CfgRegSafe` | 0 dead, 0 relax | 0/0/48 (DMA:64) | `PROVED (17.8s)` |
 | `fwd_hd128_bf16_causal_rtz.co` | 100.0% | 2486 | 68 (3) | 256/0/96 | 236/0/97 | 2 / 2 | 0B | `NONE` | 0 dead, 0 relax | 0/140/64 (DMA:60) | `FAIL` |
 
 ## Detailed Findings per Kernel

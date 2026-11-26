@@ -16,6 +16,8 @@ public import RoofLean.Kernels.TiledGemmExec
 public import RoofLean.Kernels.FlashAttention
 public import RoofLean.Kernels.FlashAttentionExec
 public import RoofLean.Opt.ConstantOpt
+public import RoofLean.AMDGPU.ScoreboardCore
+public import RoofLean.AMDGPU.Cdna3DecodeCore
 public import RoofLean.AMDGPU.Scoreboard
 public import RoofLean.AMDGPU.Cdna3
 public import RoofLean.AMDGPU.Cdna3IsaSpec

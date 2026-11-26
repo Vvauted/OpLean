@@ -30,16 +30,7 @@ multi-block control-flow graphs with conditional branches and unbounded back-edg
 
 namespace RoofLean.AMDGPU
 
-/-! ## Concrete CFG Execution Model -/
-
-/-- Basic block of scoreboard events with successor block indices (`0` is kernel entry). -/
-structure BasicBlock where
-  ops : List SbOp
-  succs : List ℕ
-  deriving Repr, DecidableEq
-
-/-- Control-flow graph represented as an indexed array/list of `BasicBlock`s. -/
-abbrev SbCfg := List BasicBlock
+/-! ## Concrete CFG Execution Model (`BasicBlock` and `SbCfg` come from `ScoreboardCore`) -/
 
 /-- Concrete multi-path reachability from block `0` and empty hardware queues `⟨[], []⟩`. -/
 inductive CfgReachable (cfg : SbCfg) : ℕ → ScoreboardState → Prop where
@@ -82,29 +73,7 @@ lemma reverse_drop_sub_eq_take_reverse {α : Type} (q : List α) (k : ℕ) :
     have h2 : (q.reverse.take k).length ≤ i := by simp; omega
     rw [List.getElem?_eq_none h1, List.getElem?_eq_none h2]
 
-/-! ## Newest-First Abstract FIFO Scoreboard Domain -/
-
-/-- Abstract pending hardware queue entry. -/
-structure AbsPendingOp where
-  writtenRegs : List ℕ
-  writesLds : Bool
-  writesHbm : Bool
-  deriving Repr, DecidableEq
-
-def emptyAbsSlot : AbsPendingOp := ⟨[], false, false⟩
-
-def slotHasReg (r : ℕ) (p : AbsPendingOp) : Bool :=
-  p.writtenRegs.any (· == r)
-
-def slotLe (a b : AbsPendingOp) : Bool :=
-  a.writtenRegs.all (fun r => slotHasReg r b) &&
-    (!a.writesLds || b.writesLds) &&
-    (!a.writesHbm || b.writesHbm)
-
-def slotJoin (a b : AbsPendingOp) : AbsPendingOp :=
-  { writtenRegs := a.writtenRegs ++ b.writtenRegs.filter (fun r => !slotHasReg r a)
-    writesLds := a.writesLds || b.writesLds
-    writesHbm := a.writesHbm || b.writesHbm }
+/-! ## Newest-First Abstract FIFO Scoreboard Domain (Core definitions in `ScoreboardCore`) -/
 
 def slotConcretizes (p : PendingOp) (a : AbsPendingOp) : Prop :=
   (∀ r, p.writtenRegs.any (· == r) = true → slotHasReg r a = true) ∧
@@ -136,15 +105,6 @@ lemma slotLe_sound {a b : AbsPendingOp} (hle : slotLe a b = true)
     · rw [ha] at hah; cases hah
     · exact hb
 
-/-- Newest-first abstract queue: `front[i]` over-approximates the `(i)`-th newest entry,
-while `overflow` over-approximates all older entries beyond `front.length`. -/
-structure AbsQueue where
-  front : List AbsPendingOp
-  overflow : AbsPendingOp
-  deriving Repr, DecidableEq
-
-def emptyAbsQueue : AbsQueue := ⟨[], emptyAbsSlot⟩
-
 def queueConcretizes (qOldestFirst : List PendingOp) (aq : AbsQueue) : Prop :=
   ∀ (i : ℕ) (p : PendingOp), qOldestFirst.reverse[i]? = some p →
     slotConcretizes p (aq.front[i]?.getD aq.overflow)
@@ -152,21 +112,6 @@ def queueConcretizes (qOldestFirst : List PendingOp) (aq : AbsQueue) : Prop :=
 lemma queueConcretizes_empty : queueConcretizes [] emptyAbsQueue := by
   intro i p hi
   simp at hi
-
-def absQueueLeTail (oy ox : AbsPendingOp) : List AbsPendingOp → Bool
-  | [] => slotLe ox oy
-  | y :: yr => slotLe ox y && absQueueLeTail oy ox yr
-
-def absQueueLeAux (xs ys : List AbsPendingOp) (ox oy : AbsPendingOp) : Bool :=
-  match xs with
-  | [] => absQueueLeTail oy ox ys
-  | x :: xr =>
-      match ys with
-      | [] => slotLe x oy && absQueueLeAux xr [] ox oy
-      | y :: yr => slotLe x y && absQueueLeAux xr yr ox oy
-
-def absQueueLe (a b : AbsQueue) : Bool :=
-  absQueueLeAux a.front b.front a.overflow b.overflow
 
 lemma absQueueLeTail_sound (ys : List AbsPendingOp) (ox oy : AbsPendingOp)
     (hle : absQueueLeTail oy ox ys = true) (i : ℕ) :
@@ -206,10 +151,6 @@ theorem absQueueLe_sound {a b : AbsQueue} (hle : absQueueLe a b = true)
   intro i p hi
   exact slotLe_sound (absQueueLeAux_sound a.front b.front a.overflow b.overflow hle i) (hc i p hi)
 
-def absRegPending (r : ℕ) (aq : AbsQueue) : Bool :=
-  if aq.front.isEmpty && aq.overflow.writtenRegs.isEmpty then false
-  else aq.front.any (slotHasReg r) || slotHasReg r aq.overflow
-
 lemma slotHasReg_nil (r : ℕ) (b1 b2 : Bool) : slotHasReg r ⟨[], b1, b2⟩ = false := rfl
 
 lemma absRegPending_sound {r : ℕ} {q : List PendingOp} {aq : AbsQueue}
@@ -247,9 +188,6 @@ lemma absRegPending_sound {r : ℕ} {q : List PendingOp} {aq : AbsQueue}
       have hany : aq.front.any (slotHasReg r) = true := List.any_eq_true.mpr hsome
       simp [hneB, hany]
 
-def absLdsPending (aq : AbsQueue) : Bool :=
-  aq.front.any (·.writesLds) || aq.overflow.writesLds
-
 lemma absLdsPending_sound {q : List PendingOp} {aq : AbsQueue}
     (hlds : q.any (fun op => op.writesLds) = true) (hc : queueConcretizes q aq) :
     absLdsPending aq = true := by
@@ -273,9 +211,6 @@ lemma absLdsPending_sound {q : List PendingOp} {aq : AbsQueue}
       have hany : aq.front.any (·.writesLds) = true := List.any_eq_true.mpr hsome
       simp [hany]
 
-def absPushQueue (p : AbsPendingOp) (aq : AbsQueue) : AbsQueue :=
-  ⟨p :: aq.front, aq.overflow⟩
-
 lemma absPushQueue_sound {q : List PendingOp} {aq : AbsQueue}
     (hc : queueConcretizes q aq) (wRegs : List ℕ) (wLds wHbm : Bool) :
     queueConcretizes
@@ -292,9 +227,6 @@ lemma absPushQueue_sound {q : List PendingOp} {aq : AbsQueue}
   | succ k =>
       simp only [List.getElem?_cons_succ] at hi
       exact hc k p hi
-
-def absWaitQueue (k : ℕ) (aq : AbsQueue) : AbsQueue :=
-  if k ≤ aq.front.length then ⟨aq.front.take k, emptyAbsSlot⟩ else aq
 
 theorem absWaitQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
     (hc : queueConcretizes q aq) :
@@ -315,15 +247,7 @@ theorem absWaitQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
     exact hcon
   · exact hc i p hi
 
-/-! ## Abstract Scoreboard Domain and Step/Block Soundness -/
-
-/-- Abstract hardware scoreboard state for multi-path & loop CFG verification. -/
-structure AbsScoreboard where
-  vm : AbsQueue
-  lgkm : AbsQueue
-  deriving Repr, DecidableEq
-
-def emptyAbs : AbsScoreboard := ⟨emptyAbsQueue, emptyAbsQueue⟩
+/-! ## Abstract Scoreboard Domain and Step/Block Soundness (Core defs in `ScoreboardCore`) -/
 
 def absConcretizes (st : ScoreboardState) (a : AbsScoreboard) : Prop :=
   queueConcretizes st.vmQueue a.vm ∧ queueConcretizes st.lgkmQueue a.lgkm
@@ -331,20 +255,11 @@ def absConcretizes (st : ScoreboardState) (a : AbsScoreboard) : Prop :=
 theorem absConcretizes_empty : absConcretizes ⟨[], []⟩ emptyAbs :=
   ⟨queueConcretizes_empty, queueConcretizes_empty⟩
 
-def absLe (a b : AbsScoreboard) : Bool :=
-  absQueueLe a.vm b.vm && absQueueLe a.lgkm b.lgkm
-
 theorem absLe_sound {a b : AbsScoreboard} (hle : absLe a b = true)
     {st : ScoreboardState} (hc : absConcretizes st a) : absConcretizes st b := by
   unfold absLe at hle
   rw [Bool.and_eq_true] at hle
   exact ⟨absQueueLe_sound hle.1 hc.1, absQueueLe_sound hle.2 hc.2⟩
-
-def absAnyRegPending (regs : List ℕ) (a : AbsScoreboard) : Bool :=
-  if regs.isEmpty then false
-  else if a.vm.front.isEmpty && a.vm.overflow.writtenRegs.isEmpty &&
-      a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty then false
-  else regs.any (fun r => absRegPending r a.vm || absRegPending r a.lgkm)
 
 lemma absAnyRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsScoreboard}
     (hp : anyRegPending regs st = true) (hc : absConcretizes st a) :
@@ -381,9 +296,6 @@ lemma absAnyRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsSc
   rw [List.any_eq_true]
   exact ⟨r, hrmem, habsR⟩
 
-def absLdsWritePending (a : AbsScoreboard) : Bool :=
-  absLdsPending a.lgkm || absLdsPending a.vm
-
 lemma absLdsWritePending_sound {st : ScoreboardState} {a : AbsScoreboard}
     (hp : ldsWritePending st = true) (hc : absConcretizes st a) :
     absLdsWritePending a = true := by
@@ -393,28 +305,6 @@ lemma absLdsWritePending_sound {st : ScoreboardState} {a : AbsScoreboard}
   rcases hp with hlg | hvm
   · exact Or.inl (absLdsPending_sound hlg hc.2)
   · exact Or.inr (absLdsPending_sound hvm hc.1)
-
-def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
-  match op with
-  | .issueVm readRegs writeRegs _ =>
-      !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
-  | .issueVmLds readRegs =>
-      !absAnyRegPending readRegs a
-  | .issueLgkm readRegs writeRegs _ _ =>
-      !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
-  | .valuOrMfma readRegs writeRegs =>
-      !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
-  | .waitcnt _ _ => true
-  | .sBarrier => true
-
-def absStepLdsSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
-  match op with
-  | .issueLgkm _ _ readsLds _ => !(readsLds && absLdsWritePending a)
-  | .sBarrier => !absLdsWritePending a
-  | _ => true
-
-def absStepSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
-  absStepRegSafe a op && absStepLdsSafe a op
 
 theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : SbOp}
     (hc : absConcretizes st a) (hs : absStepRegSafe a op = true) :
@@ -519,20 +409,6 @@ theorem absStepSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : SbOp}
   rw [Bool.and_eq_true]
   exact ⟨absStepRegSafe_sound hc hs.1, absStepLdsSafe_sound hc hs.2⟩
 
-def absStepNext (a : AbsScoreboard) (op : SbOp) : AbsScoreboard :=
-  match op with
-  | .issueVm _ writeRegs wHbm =>
-      { a with vm := absPushQueue ⟨writeRegs, false, wHbm⟩ a.vm }
-  | .issueVmLds _ =>
-      { a with vm := absPushQueue ⟨[], true, false⟩ a.vm }
-  | .issueLgkm _ writeRegs _ wLds =>
-      { a with lgkm := absPushQueue ⟨writeRegs, wLds, false⟩ a.lgkm }
-  | .valuOrMfma _ _ => a
-  | .waitcnt vm lgkm =>
-      { vm := absWaitQueue vm a.vm
-        lgkm := absWaitQueue lgkm a.lgkm }
-  | .sBarrier => a
-
 theorem absStepNext_sound {a : AbsScoreboard} {st : ScoreboardState} (op : SbOp)
     (hc : absConcretizes st a) :
     absConcretizes (stepNext st op) (absStepNext a op) := by
@@ -547,17 +423,6 @@ theorem absStepNext_sound {a : AbsScoreboard} {st : ScoreboardState} (op : SbOp)
   | waitcnt vm lgkm =>
       exact ⟨absWaitQueue_sound vm hc.1, absWaitQueue_sound lgkm hc.2⟩
   | sBarrier => exact hc
-
-def absBlockSafe (a : AbsScoreboard) : List SbOp → Bool
-  | [] => true
-  | op :: rest => absStepSafe a op && absBlockSafe (absStepNext a op) rest
-
-def absBlockRegSafe (a : AbsScoreboard) : List SbOp → Bool
-  | [] => true
-  | op :: rest => absStepRegSafe a op && absBlockRegSafe (absStepNext a op) rest
-
-def absRunBlock (a : AbsScoreboard) (ops : List SbOp) : AbsScoreboard :=
-  ops.foldl absStepNext a
 
 theorem absRunBlock_sound (ops : List SbOp) {st : ScoreboardState} {a : AbsScoreboard}
     (hc : absConcretizes st a) :
@@ -592,14 +457,7 @@ theorem absBlockRegSafe_sound (ops : List SbOp) {st : ScoreboardState} {a : AbsS
       rw [Bool.and_eq_true]
       exact ⟨absStepRegSafe_sound hc hs.1, ih (absStepNext_sound op hc) hs.2⟩
 
-/-! ## Proof-Carrying CFG Invariant Checkers & Global Soundness -/
-
-def checkEdgeSuccs (aOut : AbsScoreboard) (inv : List AbsScoreboard) : List ℕ → Bool
-  | [] => true
-  | s :: rest =>
-      (match inv[s]? with
-       | some aSucc => absLe aOut aSucc
-       | none => false) && checkEdgeSuccs aOut inv rest
+/-! ## Proof-Carrying CFG Invariant Checkers & Global Soundness (Checkers in `ScoreboardCore`) -/
 
 lemma checkEdgeSuccs_mem {aOut : AbsScoreboard} {inv : List AbsScoreboard} {succs : List ℕ}
     (h : checkEdgeSuccs aOut inv succs = true) {s : ℕ} (hs : s ∈ succs) :
@@ -621,34 +479,6 @@ lemma checkEdgeSuccs_mem {aOut : AbsScoreboard} {inv : List AbsScoreboard} {succ
               rw [hget] at hle
               exact ⟨aSucc, rfl, hle⟩
       | tail _ ht => exact ih h.2 ht
-
-def checkBlockInvariant (cfg : SbCfg) (inv : List AbsScoreboard) (pc : ℕ) : Bool :=
-  match cfg[pc]?, inv[pc]? with
-  | some bb, some aIn =>
-      absBlockSafe aIn bb.ops && checkEdgeSuccs (absRunBlock aIn bb.ops) inv bb.succs
-  | _, _ => false
-
-def checkBlockRegInvariant (cfg : SbCfg) (inv : List AbsScoreboard) (pc : ℕ) : Bool :=
-  match cfg[pc]?, inv[pc]? with
-  | some bb, some aIn =>
-      absBlockRegSafe aIn bb.ops && checkEdgeSuccs (absRunBlock aIn bb.ops) inv bb.succs
-  | _, _ => false
-
-def checkEntryInvariant (cfg : SbCfg) (inv : List AbsScoreboard) : Bool :=
-  match cfg[0]?, inv[0]? with
-  | none, _ => cfg.isEmpty
-  | some _, some a0 => absLe emptyAbs a0
-  | some _, none => false
-
-def checkCfgInvariant (cfg : SbCfg) (inv : List AbsScoreboard) : Bool :=
-  (inv.length == cfg.length) &&
-  checkEntryInvariant cfg inv &&
-  (List.range cfg.length).all (checkBlockInvariant cfg inv)
-
-def checkCfgRegInvariant (cfg : SbCfg) (inv : List AbsScoreboard) : Bool :=
-  (inv.length == cfg.length) &&
-  checkEntryInvariant cfg inv &&
-  (List.range cfg.length).all (checkBlockRegInvariant cfg inv)
 
 theorem checkCfgInvariant_of_blocks (cfg : SbCfg) (inv : List AbsScoreboard)
     (hEntry : checkEntryInvariant cfg inv = true)
