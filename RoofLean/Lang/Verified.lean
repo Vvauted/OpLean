@@ -1,0 +1,71 @@
+/-
+Copyright (c) 2026 RoofLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+module
+
+public import RoofLean.Lang.CompileSound
+public import RoofLean.Lang.Complexity
+public import RoofLean.Lang.Semantics
+
+/-!
+# Proof-Carrying `VerifiedKernel` Certification Record (`RoofLean.Lang.Verified`)
+
+Packages a `RoofLean.Lang.GKernel` together with its four independent machine-checked proofs:
+1. `syncProof`: `GSyncTriple` AMDGPU CDNA3 FIFO scoreboard safety across all paths and loops,
+2. `layoutProof`: zero-conflict LDS swizzle and coalesced HBM transaction discipline,
+3. `realizeProof`: zero register spill, 64KB LDS limit, register budget, and minimum occupancy,
+4. `costProof` & `specProof`: uniform/asymptotic hardware bounds and functional correctness.
+
+Only values of type `VerifiedKernel` are accepted by the `rooflean_emit` ELF64 `.co` emitter.
+-/
+
+@[expose] public section
+
+namespace RoofLean.Lang
+
+open RoofLean.AMDGPU
+
+/-- Proof-carrying verified GPU kernel bundle required before `.co` binary emission. -/
+structure VerifiedKernel where
+  kernel : GKernel
+  postSync : AbsScoreboard
+  syncProof : GSyncTriple emptyAbs kernel.body postSync
+  layoutProof : GLayoutSafe kernel.body
+  minWaves : ℕ
+  realizeProof : GRealizable kernel minWaves
+  costSpec : (String → ℕ) → HardwareCost
+  costProof : ∀ env, GCostBound env kernel.body (costSpec env)
+  SpecProp : Prop
+  specProof : SpecProp
+
+namespace VerifiedKernel
+
+/-- Compiled CDNA3 ELF-ready program derived directly from the verified kernel source. -/
+def compiled (vk : VerifiedKernel) : Cdna3Program :=
+  compileKernel vk.kernel
+
+/-- Machine-checked proof that the compiled binary's control-flow graph is hazard-free (`CfgSafe`). -/
+theorem compiled_cfgSafe (vk : VerifiedKernel) :
+    CfgSafe vk.compiled.toSbCfg :=
+  compileKernel_toSbCfg_safe vk.kernel vk.syncProof
+
+/-- Machine-checked proof that register hazards (`CfgRegSafe`) are impossible along any path. -/
+theorem compiled_cfgRegSafe (vk : VerifiedKernel) :
+    CfgRegSafe vk.compiled.toSbCfg :=
+  vk.compiled_cfgSafe.to_regSafe
+
+/-- Machine-checked proof of zero scratch spill bytes in the compiled binary. -/
+theorem compiled_zeroSpill (vk : VerifiedKernel) :
+    vk.compiled.scratchBytes = 0 :=
+  compileKernel_zero_spill vk.kernel vk.realizeProof
+
+/-- Machine-checked proof that LDS usage fits MI300X 64KB capacity. -/
+theorem compiled_ldsFit (vk : VerifiedKernel) :
+    vk.compiled.ldsBytes ≤ cdna3LdsBytesMax :=
+  compileKernel_lds_within_mi300x vk.kernel vk.realizeProof
+
+end VerifiedKernel
+
+end RoofLean.Lang

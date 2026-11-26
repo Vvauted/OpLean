@@ -1,6 +1,6 @@
 name = "rooflean"
 version = "0.5.0"
-defaultTargets = ["RoofLean", "RoofLeanTool", "rooflean", "rooflean_test"]
+defaultTargets = ["RoofLean", "RoofLeanTool", "rooflean", "rooflean_emit", "rooflean_test"]
 testDriver = "rooflean_test"
 enableArtifactCache = true
 restoreAllArtifacts = true
@@ -22,6 +22,10 @@ name = "RoofLeanTool"
 [[lean_exe]]
 name = "rooflean"
 root = "RoofLeanTool.Main"
+
+[[lean_exe]]
+name = "rooflean_emit"
+root = "RoofLean.EmitVerified"
 
 [[lean_exe]]
 name = "rooflean_test"

@@ -8,6 +8,7 @@ import RoofLeanTool.Sha256
 import RoofLeanTool.Xml
 import RoofLeanTool.GenCdna3Isa
 import RoofLeanTool.AmdgpuCoDecoder
+import RoofLeanTool.AmdgpuCoEmitter
 import RoofLeanTool.AmdgpuCfg
 import RoofLeanTool.AmdgpuAsm
 import RoofLeanTool.PtxParser

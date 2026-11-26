@@ -6,11 +6,13 @@ Released under Apache 2.0 license.
 import Lean.Data.Json
 import RoofLean.AMDGPU.ScoreboardCore
 import RoofLean.AMDGPU.Cdna3DecodeCore
+import RoofLean.Lang.CompileCore
 import RoofLeanTool
 
 namespace RoofLeanTool.Tests
 
 open RoofLean.AMDGPU
+open RoofLean.Lang
 
 private def assertTrue (cond : Bool) (msg : String) : IO Unit := do
   if !cond then
@@ -275,6 +277,118 @@ private def testNcuReconcileAndBounds (_repoRoot : System.FilePath) : IO Unit :=
   let rcBounds ← cliMain ["bounds", "--kernel", "tiled_gemm", "--M", "2048", "--N", "2048", "--K", "2048", "--B", "64"] none
   assertEq rcBounds (0 : UInt32) "bounds exit 0"
 
+private def testCdna3EncodeDecodeCodec (_repoRoot : System.FilePath) : IO Unit := do
+  assertEq (decodeWaitcntSimm16 (encodeWaitcntSimm16 0 0 0)) (0, 0, 0) "waitcnt (0,0,0)"
+  assertEq (decodeWaitcntSimm16 (encodeWaitcntSimm16 1 65535 7)) (1, 65535, 7) "waitcnt vmcnt(1)"
+  assertEq (decodeWaitcntSimm16 (encodeWaitcntSimm16 65535 0 7)) (65535, 0, 7) "waitcnt lgkmcnt(0)"
+  assertEq (decodeWaitcntSimm16 (encodeWaitcntSimm16 62 14 6)) (62, 14, 6) "waitcnt max finite"
+  assertEq (decodeWaitcntSimm16 (encodeWaitcntSimm16 65535 65535 7)) (65535, 65535, 7) "waitcnt ignore"
+  match encodeBranchSimm16 0x100 0x114 with
+  | some rawFwd => assertEq (decodeBranchTarget 0x100 rawFwd) 0x114 "branch forward"
+  | none => throw (IO.userError "encodeBranchSimm16 failed on forward branch")
+  match encodeBranchSimm16 0x120 0x100 with
+  | some rawBwd => assertEq (decodeBranchTarget 0x120 rawBwd) 0x100 "branch backward"
+  | none => throw (IO.userError "encodeBranchSimm16 failed on backward branch")
+
+private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let syntheticProg : Cdna3Program := {
+    name := "synthetic_all_encodings"
+    arch := "gfx942"
+    vgprCount := 16
+    agprCount := 8
+    sgprCount := 32
+    ldsBytes := 4096
+    scratchBytes := 0
+    wavefrontSize := 64
+    maxFlatWorkgroupSize := 256
+    blocks := [
+      { id := 0
+        label := "BB_0_entry"
+        instrs := [
+          .bufferLoad .b32 (.v 4 1) 0 4 12,
+          .bufferLoad .b64 (.v 6 2) 0 4 12,
+          .bufferLoad .b128 (.v 8 4) 0 4 12,
+          .bufferLoadLds .b32 0 4 12 0,
+          .bufferLoadLds .b64 0 4 12 64,
+          .bufferLoadLds .b128 0 4 12 128,
+          .bufferStore .b32 (.v 4 1) 1 8 13,
+          .bufferStore .b64 (.v 6 2) 1 8 13,
+          .bufferStore .b128 (.v 8 4) 1 8 13,
+          .dsRead .b32 (.v 4 1) 2 0,
+          .dsRead .b64 (.v 6 2) 2 16,
+          .dsRead .b128 (.v 8 4) 2 32,
+          .dsWrite .b32 2 (.v 4 1) 0,
+          .dsWrite .b64 2 (.v 6 2) 16,
+          .dsWrite .b128 2 (.v 8 4) 32,
+          .vAlu .mov (.v 4 1) [.v 5 1],
+          .vAlu .add (.v 4 1) [.v 5 1, .v 6 1],
+          .vAlu .xor (.v 4 1) [.v 5 1, .v 6 1],
+          .vAlu .fma (.v 4 1) [.v 5 1, .v 6 1, .v 7 1],
+          .vAlu .exp (.v 4 1) [.v 5 1],
+          .vAlu .perm (.v 4 1) [.v 5 1, .v 6 1, .v 7 1],
+          .vMfma "v_mfma_f32_16x16x16_bf16" (.a 0 4) (.v 12 2) (.v 14 2) (.a 0 4),
+          .sMovB32 10 11,
+          .sAddU32 10 11 12,
+          .sAddImm1U32 10 10,
+          .sSubU32 10 11 12,
+          .sCmpLtU32 10 12,
+          .sCmpLgZeroU32 2,
+          .sWaitcnt 1 65535,
+          .sBarrier,
+          .sNop,
+          .sCbranchScc1 1,
+          .sBranch 1
+        ]
+        succs := [1] },
+      { id := 1
+        label := "BB_1_exit"
+        instrs := [.sCbranchScc0 0, .sEndpgm]
+        succs := [0] }
+    ]
+  }
+  IO.FS.withTempDir fun tmpDir => do
+    let outCo := tmpDir / "synthetic_all.co"
+    let rep ← emitAndVerifyCo syntheticProg isaPath outCo
+    assertEq rep.decodeRate 1.0 "synthetic decode rate 1.0"
+    assertTrue rep.mnemonicsMatch "synthetic mnemonics match"
+    assertEq rep.scratchBytes 0 "synthetic scratch=0"
+    assertEq rep.emittedInstrs 35 "synthetic emitted instr count"
+    assertEq rep.decodedInstrs 35 "synthetic decoded instr count"
+
+private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let repoBin := repoRoot / ".lake" / "build" / "bin" / "rooflean_emit"
+  let appSib? := (← IO.appPath).parent.map (· / "rooflean_emit")
+  let emitBin ← do
+    if (← repoBin.pathExists) then pure repoBin
+    else match appSib? with
+      | some sib => if (← sib.pathExists) then pure sib else pure repoBin
+      | none => pure repoBin
+  assertTrue (← emitBin.pathExists) s!"rooflean_emit binary exists at {emitBin}"
+  let rcList ← cliMain ["emit-co", "--list"] (some repoRoot)
+  assertEq rcList (0 : UInt32) "emit-co --list exit 0"
+  let dec ← loadCdna3XmlDecoder isaPath
+  IO.FS.withTempDir fun tmpDir => do
+    let coOutDir := tmpDir / "verified_co"
+    let out ← IO.Process.output {
+      cmd := emitBin.toString
+      args := #["--all", "--out", coOutDir.toString, "--isa", isaPath.toString]
+      cwd := some repoRoot
+    }
+    assertEq out.exitCode (0 : UInt32) s!"rooflean_emit --all exit 0: {out.stderr}"
+    for slug in ["swizzled_transpose", "tiled_mfma_gemm", "flash_attention", "all_reduce"] do
+      let coPath := coOutDir / s!"{slug}_verified.co"
+      assertTrue (← coPath.pathExists) s!"{coPath} exists"
+      let ks ← decodeAmdgpuCoWithDecoder dec coPath
+      assertTrue (ks.size ≥ 1) s!"{slug} decoded kernel count"
+      assertEq ks[0]!.decodeRate 1.0 s!"{slug} decodeRate"
+      assertTrue ks[0]!.undecodedPcs.isEmpty s!"{slug} undecoded empty"
+      assertEq ks[0]!.scratchBytes 0 s!"{slug} scratch=0"
+      let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) isaPath true false repoRoot
+      assertEq res.verdict "PROVED" s!"{slug} audit verdict: {res.leanOutput}"
+      assertTrue res.leanChecked s!"{slug} audit leanChecked"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -289,7 +403,10 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_decode_all_five_aiter_co_kernels", testDecodeAllFiveAiterCoKernels),
   ("test_aiter_real_co_cfg_live_lean", testAiterRealCoCfgLiveLean),
   ("test_cyclic_and_lds_fixtures_live_lean", testCyclicAndLdsFixturesLiveLean),
-  ("test_ncu_reconcile_and_bounds", testNcuReconcileAndBounds)
+  ("test_ncu_reconcile_and_bounds", testNcuReconcileAndBounds),
+  ("test_cdna3_encode_decode_codec", testCdna3EncodeDecodeCodec),
+  ("test_cdna3_official_xml_encoder_roundtrip", testCdna3OfficialXmlEncoderRoundtrip),
+  ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean)
 ]
 
 end RoofLeanTool.Tests

@@ -91,6 +91,7 @@ private def printUsage : IO Unit := do
   IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json] [--no-lean] [--check-relax]"
   IO.println "  reconcile-ncu --spec FILE [--from-csv FILE] [--max-hbm-overhead F] [--min-hbm-ratio F] [--json] [-- <cmd...>]"
   IO.println "  gen-cdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
+  IO.println "  emit-co (--list | --all [--out DIR] | <kernel> [--out FILE]) [--isa FILE]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
 
 private def eprintln (s : String) : IO Unit := do
@@ -308,6 +309,29 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       catch err =>
         eprintln s!"[gen-cdna3-isa] ERROR: {err}"
         return 2
+
+  | "emit-co" =>
+      let candidateRepo := repoRoot / ".lake" / "build" / "bin" / "rooflean_emit"
+      let appDir? := (← IO.appPath).parent
+      let emitBin ← do
+        if (← candidateRepo.pathExists) then pure candidateRepo
+        else
+          match appDir? with
+          | some d =>
+              let sib := d / "rooflean_emit"
+              if (← sib.pathExists) then pure sib else pure candidateRepo
+          | none => pure candidateRepo
+      if !(← emitBin.pathExists) then
+        eprintln s!"[emit-co] ERROR: proof-gated emitter binary not built ({emitBin}). Run `lake build rooflean_emit` first."
+        return 2
+      let out ← IO.Process.output {
+        cmd := emitBin.toString
+        args := rest.toArray
+        cwd := some repoRoot
+      }
+      if !out.stdout.isEmpty then IO.print out.stdout
+      if !out.stderr.isEmpty then (← IO.getStderr).putStr out.stderr
+      return out.exitCode
 
   | "bounds" =>
       let pa ← match parseCliArgs rest ["--kernel", "--M", "--N", "--K", "--B", "--d", "--Br", "--br", "--elem-bytes"] with

@@ -82,3 +82,25 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_nop
 #print axioms RoofLean.AMDGPU.decodeBranchTarget_backward_loop
 #print axioms RoofLean.AMDGPU.checkGranlundMontgomeryBool_sound
+
+-- v1.0 RoofLean.Lang DSL, certified CDNA3 codec & compiler soundness, and 4 VerifiedKernel examples:
+#print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_encode
+#print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_encode_vmOnly
+#print axioms RoofLean.AMDGPU.decodeWaitcntSimm16_encode_lgkmOnly
+#print axioms RoofLean.AMDGPU.decodeBranchTarget_encode_fwd
+#print axioms RoofLean.AMDGPU.decodeBranchTarget_encode_bwd
+#print axioms RoofLean.Lang.compileKernel_toSbCfg_safe
+#print axioms RoofLean.Lang.compileKernel_toSbCfg_regSafe
+#print axioms RoofLean.Lang.compileKernel_zero_spill
+#print axioms RoofLean.Lang.compileKernel_lds_within_mi300x
+#print axioms RoofLean.Lang.GSyncSplit.toTriple_predSplit
+#print axioms RoofLean.Lang.IsLittleO_nat.linear_vs_sq
+#print axioms RoofLean.Lang.potential_cost_bound
+#print axioms RoofLean.Examples.SwizzledTranspose.verified
+#print axioms RoofLean.Examples.SwizzledTranspose.compiled_cfgSafe
+#print axioms RoofLean.Examples.TiledMfmaGemm.verified
+#print axioms RoofLean.Examples.TiledMfmaGemm.compiled_cfgSafe
+#print axioms RoofLean.Examples.FlashAttentionKernel.verified
+#print axioms RoofLean.Examples.FlashAttentionKernel.compiled_cfgSafe
+#print axioms RoofLean.Examples.AllReduceKernel.verified
+#print axioms RoofLean.Examples.AllReduceKernel.compiled_cfgSafe

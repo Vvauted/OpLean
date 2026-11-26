@@ -1,0 +1,351 @@
+/-
+Copyright (c) 2026 RoofLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+module
+
+public import RoofLean.Lang.Core
+public import RoofLean.AMDGPU.Cdna3DecodeCore
+
+/-!
+# Structured CDNA3 (`gfx942`) Machine Instruction Set & Compositional CFG Compiler Core
+
+Zero-Mathlib executable lowering from `RoofLean.Lang.GKernel` to block-indexed CDNA3 machine
+programs (`Cdna3Program`), preserving an exact structural bijection between basic blocks,
+`ScoreboardCore.SbCfg`, and official-XML instruction encodings emitted by `AmdgpuCoEmitter`.
+-/
+
+@[expose] public section
+
+namespace RoofLean.Lang
+
+open RoofLean.AMDGPU
+
+/-- Target CDNA3 (`gfx942`) machine instruction AST lowered from `GStmt`. -/
+inductive Cdna3Instr where
+  | bufferLoad (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
+  | bufferLoadLds (width : GWidth) (vaddr srsrc soffset ldsOff : Nat)
+  | bufferStore (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
+  | dsRead (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
+  | dsWrite (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
+  | vMfma (mnemonic : String) (vdst srcA srcB accSrc : GRegSpan)
+  | vAlu (op : GValuOp) (dst : GRegSpan) (srcs : List GRegSpan)
+  | sMovB32 (dst src0 : Nat)
+  | sAddU32 (dst src0 src1 : Nat)
+  | sAddImm1U32 (dst src0 : Nat)
+  | sSubU32 (dst src0 src1 : Nat)
+  | sCmpLtU32 (src0 src1 : Nat)
+  | sCmpLgZeroU32 (src0 : Nat)
+  | sCbranchScc1 (targetBlock : Nat)
+  | sCbranchScc0 (targetBlock : Nat)
+  | sBranch (targetBlock : Nat)
+  | sWaitcnt (vm lgkm : Nat)
+  | sBarrier
+  | sEndpgm
+  | sNop
+  deriving Repr, DecidableEq, Inhabited
+
+namespace Cdna3Instr
+
+/-- Official GPUOpen CDNA3 instruction mnemonic. -/
+def mnemonic : Cdna3Instr → String
+  | .bufferLoad .b32 .. => "buffer_load_dword"
+  | .bufferLoad .b64 .. => "buffer_load_dwordx2"
+  | .bufferLoad .b128 .. => "buffer_load_dwordx4"
+  | .bufferLoadLds .b32 .. => "buffer_load_dword"
+  | .bufferLoadLds .b64 .. => "buffer_load_dwordx2"
+  | .bufferLoadLds .b128 .. => "buffer_load_dwordx4"
+  | .bufferStore .b32 .. => "buffer_store_dword"
+  | .bufferStore .b64 .. => "buffer_store_dwordx2"
+  | .bufferStore .b128 .. => "buffer_store_dwordx4"
+  | .dsRead .b32 .. => "ds_read_b32"
+  | .dsRead .b64 .. => "ds_read_b64"
+  | .dsRead .b128 .. => "ds_read_b128"
+  | .dsWrite .b32 .. => "ds_write_b32"
+  | .dsWrite .b64 .. => "ds_write_b64"
+  | .dsWrite .b128 .. => "ds_write_b128"
+  | .vMfma m .. => m
+  | .vAlu .mov .. => "v_mov_b32"
+  | .vAlu .add .. => "v_add_u32"
+  | .vAlu .xor .. => "v_xor_b32"
+  | .vAlu .fma .. => "v_fma_f32"
+  | .vAlu .exp .. => "v_exp_f32"
+  | .vAlu .perm .. => "v_perm_b32"
+  | .sMovB32 .. => "s_mov_b32"
+  | .sAddU32 .. => "s_add_u32"
+  | .sAddImm1U32 .. => "s_add_u32"
+  | .sSubU32 .. => "s_sub_u32"
+  | .sCmpLtU32 .. => "s_cmp_lt_u32"
+  | .sCmpLgZeroU32 .. => "s_cmp_lg_u32"
+  | .sCbranchScc1 _ => "s_cbranch_scc1"
+  | .sCbranchScc0 _ => "s_cbranch_scc0"
+  | .sBranch _ => "s_branch"
+  | .sWaitcnt .. => "s_waitcnt"
+  | .sBarrier => "s_barrier"
+  | .sEndpgm => "s_endpgm"
+  | .sNop => "s_nop"
+
+/-- Exact scoreboard semantics matching `RoofLean.AMDGPU.ScoreboardCore`. -/
+def toSbOp : Cdna3Instr → SbOp
+  | .bufferLoad _ vdata vaddr srsrc soffset =>
+      .issueVm (vaddr :: srsrcRegs srsrc ++ [2000 + soffset]) vdata.toSbRegs false
+  | .bufferLoadLds _ vaddr srsrc soffset _ =>
+      .issueVmLds (vaddr :: srsrcRegs srsrc ++ [2000 + soffset])
+  | .bufferStore _ vdata vaddr srsrc soffset =>
+      .issueVm (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true
+  | .dsRead _ vdst addr _ =>
+      .issueLgkm [addr] vdst.toSbRegs true false
+  | .dsWrite _ addr src _ =>
+      .issueLgkm (addr :: src.toSbRegs) [] false true
+  | .vMfma _ vdst srcA srcB accSrc =>
+      .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
+  | .vAlu _ dst srcs =>
+      .valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs
+  | .sMovB32 dst src0 => .valuOrMfma [2000 + src0] [2000 + dst]
+  | .sAddU32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
+  | .sAddImm1U32 dst src0 => .valuOrMfma [2000 + src0] [2000 + dst]
+  | .sSubU32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
+  | .sCmpLtU32 src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] []
+  | .sCmpLgZeroU32 src0 => .valuOrMfma [2000 + src0] []
+  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop => .valuOrMfma [] []
+  | .sWaitcnt vm lgkm => .waitcnt vm lgkm
+  | .sBarrier => .sBarrier
+
+end Cdna3Instr
+
+/-- Basic block of lowered CDNA3 machine instructions. -/
+structure Cdna3Block where
+  id : Nat
+  label : String
+  instrs : List Cdna3Instr
+  succs : List Nat
+  deriving Repr, DecidableEq, Inhabited
+
+def Cdna3Block.toBasicBlock (b : Cdna3Block) : BasicBlock where
+  ops := b.instrs.map Cdna3Instr.toSbOp
+  succs := b.succs
+
+/-- Complete lowered CDNA3 ELF-ready program. -/
+structure Cdna3Program where
+  name : String
+  arch : String
+  vgprCount : Nat
+  agprCount : Nat
+  sgprCount : Nat
+  ldsBytes : Nat
+  scratchBytes : Nat
+  wavefrontSize : Nat
+  maxFlatWorkgroupSize : Nat
+  blocks : List Cdna3Block
+  deriving Repr, DecidableEq, Inhabited
+
+def Cdna3Program.toSbCfg (p : Cdna3Program) : SbCfg :=
+  p.blocks.map Cdna3Block.toBasicBlock
+
+/-- Exact lower of an atomic `GStmt` into its single `Cdna3Instr` (whenever `atomicSbOp?` is `some`). -/
+def compileAtomicInstr? : GStmt → Option Cdna3Instr
+  | .letScalar dst .mov src0 _ => some (.sMovB32 dst src0)
+  | .letScalar dst .add src0 src1 => some (.sAddU32 dst src0 src1)
+  | .letScalar dst .sub src0 src1 => some (.sSubU32 dst src0 src1)
+  | .letScalar _ .cmpLt src0 src1 => some (.sCmpLtU32 src0 src1)
+  | .valu dst op srcs _ => some (.vAlu op dst srcs)
+  | .mfma accDst srcA srcB accSrc _ _ _ m => some (.vMfma m accDst srcA srcB accSrc)
+  | .hbmLoad dst addrVgpr srsrc soffset width _ _ =>
+      some (.bufferLoad width dst addrVgpr srsrc soffset)
+  | .hbmLoadToLds addrVgpr srsrc soffset ldsOff width _ _ =>
+      some (.bufferLoadLds width addrVgpr srsrc soffset ldsOff)
+  | .hbmStore src addrVgpr srsrc soffset width _ _ =>
+      some (.bufferStore width src addrVgpr srsrc soffset)
+  | .ldsRead dst addrVgpr offset width _ _ =>
+      some (.dsRead width dst addrVgpr offset)
+  | .ldsWrite addrVgpr src offset width _ _ =>
+      some (.dsWrite width addrVgpr src offset)
+  | .waitVm k => some (.sWaitcnt k 65535)
+  | .waitLgkm k => some (.sWaitcnt 65535 k)
+  | .waitBoth vm lgkm => some (.sWaitcnt vm lgkm)
+  | .barrier => some .sBarrier
+  | _ => none
+
+theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
+    (h : s.atomicSbOp? = some op) :
+    ∃ ins, compileAtomicInstr? s = some ins ∧ ins.toSbOp = op := by
+  cases s with
+  | letScalar dst sop src0 src1 =>
+      cases sop <;> simp [GStmt.atomicSbOp?] at h <;> subst h <;>
+        exact ⟨_, rfl, rfl⟩
+  | valu dst op srcs _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | mfma accDst srcA srcB accSrc _ _ _ m =>
+      simp [GStmt.atomicSbOp?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+  | hbmLoad dst addr sr src width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | hbmLoadToLds addr sr src _ width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | hbmStore src addr sr soff width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+  | ldsRead dst addr off width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | ldsWrite addr src off width _ _ =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | waitVm k =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | waitLgkm k =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | waitBoth vm lg =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | barrier =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | _ => simp [GStmt.atomicSbOp?] at h
+
+/-- Exact number of `Cdna3Block`s emitted for a `GStmt` (always `≥ 1`). -/
+def compileStmtLen : GStmt → Nat
+  | .seq s₁ s₂ => compileStmtLen s₁ + compileStmtLen s₂
+  | .ifScalar _ _ t e => 1 + compileStmtLen t + compileStmtLen e
+  | .predSplit _ _ t e => 1 + compileStmtLen t + compileStmtLen e
+  | .forRange _ _ _ _ body => 1 + compileStmtLen body + 1
+  | .pingPong _ _ _ _ prolog phase0 phase1 epilog =>
+      compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1 + 1 +
+        compileStmtLen epilog
+  | .ctaGrid _ _ _ body => compileStmtLen body
+  | .call _ body => compileStmtLen body
+  | _ => 1
+
+theorem compileStmtLen_pos (s : GStmt) : 0 < compileStmtLen s := by
+  induction s with
+  | seq _ _ ih1 _ => simp [compileStmtLen]; omega
+  | ifScalar _ _ _ _ _ _ => simp [compileStmtLen]; omega
+  | predSplit _ _ _ _ _ _ => simp [compileStmtLen]; omega
+  | forRange _ _ _ _ _ _ => simp [compileStmtLen]
+  | pingPong _ _ _ _ _ _ _ _ _ _ _ _ => simp [compileStmtLen]; omega
+  | ctaGrid _ _ _ _ ih => simpa [compileStmtLen] using ih
+  | call _ _ ih => simpa [compileStmtLen] using ih
+  | _ => simp [compileStmtLen]
+
+def branchEnd (exitId : Nat) : List Cdna3Instr :=
+  [.sBranch exitId]
+
+/-- Compositional block-indexed compiler from `GStmt` starting at block `base` and exiting to `exitId`. -/
+def compileStmtAux (base exitId : Nat) : GStmt → List Cdna3Block
+  | .skip =>
+      [{ id := base, label := s!"BB_{base}_skip", instrs := [.sNop, .sBranch exitId], succs := [exitId] }]
+  | .comment tag =>
+      [{ id := base, label := s!"BB_{base}_{tag}", instrs := [.sNop, .sBranch exitId], succs := [exitId] }]
+  | .seq s₁ s₂ =>
+      let mid := base + compileStmtLen s₁
+      compileStmtAux base mid s₁ ++ compileStmtAux mid exitId s₂
+  | .ifScalar tag cond t e =>
+      let thenId := base + 1
+      let elseId := thenId + compileStmtLen t
+      let hdr : Cdna3Block :=
+        { id := base
+          label := s!"BB_{base}_if_{tag}"
+          instrs := [.sCmpLgZeroU32 cond, .sCbranchScc1 thenId, .sBranch elseId]
+          succs := [thenId, elseId] }
+      hdr :: (compileStmtAux thenId exitId t ++ compileStmtAux elseId exitId e)
+  | .predSplit tag cond t e =>
+      let thenId := base + 1
+      let elseId := thenId + compileStmtLen t
+      let hdr : Cdna3Block :=
+        { id := base
+          label := s!"BB_{base}_split_{tag}"
+          instrs := [.sCmpLgZeroU32 cond, .sCbranchScc1 thenId, .sBranch elseId]
+          succs := [thenId, elseId] }
+      hdr :: (compileStmtAux thenId exitId t ++ compileStmtAux elseId exitId e)
+  | .forRange tag iter lim _ body =>
+      let bodyId := base + 1
+      let latchId := bodyId + compileStmtLen body
+      let hdr : Cdna3Block :=
+        { id := base
+          label := s!"BB_{base}_loop_{tag}"
+          instrs := [.sCmpLtU32 iter lim, .sCbranchScc1 bodyId, .sBranch exitId]
+          succs := [bodyId, exitId] }
+      let latch : Cdna3Block :=
+        { id := latchId
+          label := s!"BB_{latchId}_latch_{tag}"
+          instrs := [.sAddImm1U32 iter iter, .sBranch base]
+          succs := [base] }
+      hdr :: (compileStmtAux bodyId latchId body ++ [latch])
+  | .pingPong tag iter lim _ prolog phase0 phase1 epilog =>
+      let hdrId := base + compileStmtLen prolog
+      let p0Id := hdrId + 1
+      let p1Id := p0Id + compileStmtLen phase0
+      let latchId := p1Id + compileStmtLen phase1
+      let epiId := latchId + 1
+      let hdr : Cdna3Block :=
+        { id := hdrId
+          label := s!"BB_{hdrId}_pp_hdr_{tag}"
+          instrs := [.sCmpLtU32 iter lim, .sCbranchScc1 p0Id, .sBranch epiId]
+          succs := [p0Id, epiId] }
+      let latch : Cdna3Block :=
+        { id := latchId
+          label := s!"BB_{latchId}_pp_latch_{tag}"
+          instrs := [.sAddImm1U32 iter iter, .sBranch hdrId]
+          succs := [hdrId] }
+      compileStmtAux base hdrId prolog ++
+        [hdr] ++
+        compileStmtAux p0Id p1Id phase0 ++
+        compileStmtAux p1Id latchId phase1 ++
+        [latch] ++
+        compileStmtAux epiId exitId epilog
+  | .ctaGrid _ _ _ body => compileStmtAux base exitId body
+  | .call _ body => compileStmtAux base exitId body
+  | s =>
+      let ins := (compileAtomicInstr? s).getD .sNop
+      [{ id := base
+         label := s!"BB_{base}_{ins.mnemonic}"
+         instrs := ins :: branchEnd exitId
+         succs := [exitId] }]
+
+theorem compileStmtAux_length (s : GStmt) (base exitId : Nat) :
+    (compileStmtAux base exitId s).length = compileStmtLen s := by
+  induction s generalizing base exitId with
+  | seq s₁ s₂ ih1 ih2 =>
+      simp only [compileStmtAux, compileStmtLen, List.length_append, ih1, ih2]
+  | ifScalar _ _ t e ih1 ih2 =>
+      simp only [compileStmtAux, compileStmtLen, List.length_cons, List.length_append, ih1, ih2]
+      omega
+  | predSplit _ _ t e ih1 ih2 =>
+      simp only [compileStmtAux, compileStmtLen, List.length_cons, List.length_append, ih1, ih2]
+      omega
+  | forRange _ _ _ _ body ih =>
+      simp only [compileStmtAux, compileStmtLen, List.length_cons, List.length_append, List.length_nil, ih]
+      omega
+  | pingPong _ _ _ _ prolog p0 p1 epilog ihp ih0 ih1 ihe =>
+      simp only [compileStmtAux, compileStmtLen, List.length_append, List.length_cons, List.length_nil, ihp, ih0, ih1, ihe]
+  | ctaGrid _ _ _ body ih =>
+      simpa [compileStmtAux, compileStmtLen] using ih base exitId
+  | call _ body ih =>
+      simpa [compileStmtAux, compileStmtLen] using ih base exitId
+  | _ =>
+      simp [compileStmtAux, compileStmtLen]
+
+/-- Compile a structured `GKernel` into a complete block-indexed `Cdna3Program` terminating in `s_endpgm`. -/
+def compileKernel (k : GKernel) : Cdna3Program :=
+  let exitId := compileStmtLen k.body
+  let bodyBlocks := compileStmtAux 0 exitId k.body
+  let exitBlock : Cdna3Block :=
+    { id := exitId
+      label := s!"BB_{exitId}_endpgm"
+      instrs := [.sEndpgm]
+      succs := [] }
+  {
+    name := k.name
+    arch := k.arch
+    vgprCount := k.vgprCount
+    agprCount := k.agprCount
+    sgprCount := k.sgprCount
+    ldsBytes := k.ldsBytes
+    scratchBytes := k.scratchBytes
+    wavefrontSize := k.wavefrontSize
+    maxFlatWorkgroupSize := k.maxFlatWorkgroupSize
+    blocks := bodyBlocks ++ [exitBlock]
+  }
+
+theorem compileKernel_blocks_length (k : GKernel) :
+    (compileKernel k).blocks.length = compileStmtLen k.body + 1 := by
+  simp [compileKernel, compileStmtAux_length]
+
+end RoofLean.Lang
