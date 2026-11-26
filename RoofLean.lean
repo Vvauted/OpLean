@@ -18,3 +18,6 @@ public import RoofLean.Kernels.FlashAttentionExec
 public import RoofLean.Opt.ConstantOpt
 public import RoofLean.AMDGPU.Scoreboard
 public import RoofLean.AMDGPU.Cdna3
+public import RoofLean.AMDGPU.Cdna3IsaSpec
+public import RoofLean.AMDGPU.CfgScoreboard
+public import RoofLean.AMDGPU.LdsAudit

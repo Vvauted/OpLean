@@ -45,6 +45,7 @@ structure ScoreboardState where
 /-- Abstract scoreboard events lowered from `gfx942` native assembly. -/
 inductive SbOp where
   | issueVm (readRegs writeRegs : List ℕ) (writesHbm : Bool)
+  | issueVmLds (readRegs : List ℕ)
   | issueLgkm (readRegs writeRegs : List ℕ) (readsLds writesLds : Bool)
   | valuOrMfma (readRegs writeRegs : List ℕ)
   | waitcnt (vmcnt lgkmcnt : ℕ)
@@ -58,21 +59,33 @@ def anyRegPending (regs : List ℕ) (st : ScoreboardState) : Bool :=
   regs.any (fun r => regPendingIn r st.vmQueue || regPendingIn r st.lgkmQueue)
 
 def ldsWritePending (st : ScoreboardState) : Bool :=
-  st.lgkmQueue.any (fun op => op.writesLds)
+  st.lgkmQueue.any (fun op => op.writesLds) || st.vmQueue.any (fun op => op.writesLds)
 
-/-- Local hazard check: no RAW on read registers, no WAW on destination registers, no unread LDS
-writes consumed across an unawaited `ds_read`, and all LDS writes drained before `s_barrier`. -/
-def stepSafe (st : ScoreboardState) (op : SbOp) : Bool :=
+/-- Local register hazard check: no RAW on read registers and no WAW on destination registers. -/
+def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   match op with
   | .issueVm readRegs writeRegs _ =>
       !anyRegPending readRegs st && !anyRegPending writeRegs st
-  | .issueLgkm readRegs writeRegs readsLds _ =>
-      !anyRegPending readRegs st && !anyRegPending writeRegs st &&
-        !(readsLds && ldsWritePending st)
+  | .issueVmLds readRegs =>
+      !anyRegPending readRegs st
+  | .issueLgkm readRegs writeRegs _ _ =>
+      !anyRegPending readRegs st && !anyRegPending writeRegs st
   | .valuOrMfma readRegs writeRegs =>
       !anyRegPending readRegs st && !anyRegPending writeRegs st
   | .waitcnt _ _ => true
+  | .sBarrier => true
+
+/-- Local LDS ordering hazard check: no unread LDS writes (via `ds_write` or `buffer_load ... lds`)
+consumed across an unawaited `ds_read`, and all LDS writes drained before `s_barrier`. -/
+def stepLdsSafe (st : ScoreboardState) (op : SbOp) : Bool :=
+  match op with
+  | .issueLgkm _ _ readsLds _ => !(readsLds && ldsWritePending st)
   | .sBarrier => !ldsWritePending st
+  | _ => true
+
+/-- Combined local hazard check: register RAW/WAW freedom and LDS synchronization order. -/
+def stepSafe (st : ScoreboardState) (op : SbOp) : Bool :=
+  stepRegSafe st op && stepLdsSafe st op
 
 /-- Hardware FIFO queue transition on instruction issue or `s_waitcnt vmcnt(vm) lgkmcnt(lgkm)`. -/
 def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
@@ -80,6 +93,9 @@ def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
   | .issueVm _ writeRegs wHbm =>
       { st with
         vmQueue := st.vmQueue ++ [{ writtenRegs := writeRegs, writesLds := false, writesHbm := wHbm }] }
+  | .issueVmLds _ =>
+      { st with
+        vmQueue := st.vmQueue ++ [{ writtenRegs := [], writesLds := true, writesHbm := false }] }
   | .issueLgkm _ writeRegs _ wLds =>
       { st with
         lgkmQueue := st.lgkmQueue ++ [{ writtenRegs := writeRegs, writesLds := wLds, writesHbm := false }] }
@@ -98,6 +114,13 @@ def checkScoreboardAux (st : ScoreboardState) : List SbOp → Bool
 def checkScoreboard (prog : List SbOp) : Bool :=
   checkScoreboardAux ⟨[], []⟩ prog
 
+def checkScoreboardRegAux (st : ScoreboardState) : List SbOp → Bool
+  | [] => true
+  | op :: rest => stepRegSafe st op && checkScoreboardRegAux (stepNext st op) rest
+
+def checkScoreboardReg (prog : List SbOp) : Bool :=
+  checkScoreboardRegAux ⟨[], []⟩ prog
+
 /-- Inductive hazard-free execution trace over `ScoreboardState`. -/
 inductive SbTraceSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where
   | nil (st : ScoreboardState) : SbTraceSafe st [] st
@@ -105,6 +128,23 @@ inductive SbTraceSafe : ScoreboardState → List SbOp → ScoreboardState → Pr
       stepSafe st op = true →
       SbTraceSafe (stepNext st op) rest st' →
       SbTraceSafe st (op :: rest) st'
+
+/-- Inductive register RAW/WAW hazard-free execution trace over `ScoreboardState`. -/
+inductive SbTraceRegSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where
+  | nil (st : ScoreboardState) : SbTraceRegSafe st [] st
+  | cons {st st' : ScoreboardState} {op : SbOp} {rest : List SbOp} :
+      stepRegSafe st op = true →
+      SbTraceRegSafe (stepNext st op) rest st' →
+      SbTraceRegSafe st (op :: rest) st'
+
+theorem SbTraceSafe.to_regSafe {st st' : ScoreboardState} {prog : List SbOp}
+    (h : SbTraceSafe st prog st') : SbTraceRegSafe st prog st' := by
+  induction h with
+  | nil st0 => exact SbTraceRegSafe.nil st0
+  | cons hs _ ih =>
+      unfold stepSafe at hs
+      rw [Bool.and_eq_true] at hs
+      exact SbTraceRegSafe.cons hs.1 ih
 
 lemma checkScoreboardAux_append (st : ScoreboardState) (xs ys : List SbOp)
     (h1 : checkScoreboardAux st xs = true)
@@ -148,6 +188,37 @@ theorem checkScoreboard_complete (prog : List SbOp)
     checkScoreboard prog = true :=
   (checkScoreboardAux_iff ⟨[], []⟩ prog).mpr h
 
+theorem checkScoreboardRegAux_iff (st : ScoreboardState) (prog : List SbOp) :
+    checkScoreboardRegAux st prog = true ↔ ∃ stFinal, SbTraceRegSafe st prog stFinal := by
+  induction prog generalizing st with
+  | nil =>
+      constructor
+      · intro _; exact ⟨st, SbTraceRegSafe.nil st⟩
+      · intro _; rfl
+  | cons op rest ih =>
+      constructor
+      · intro h
+        unfold checkScoreboardRegAux at h
+        simp only [Bool.and_eq_true] at h
+        obtain ⟨stFinal, hrest⟩ := (ih (stepNext st op)).mp h.2
+        exact ⟨stFinal, SbTraceRegSafe.cons h.1 hrest⟩
+      · rintro ⟨stFinal, htr⟩
+        cases htr with
+        | cons hs hrest =>
+            unfold checkScoreboardRegAux
+            simp only [Bool.and_eq_true]
+            exact ⟨hs, (ih (stepNext st op)).mpr ⟨stFinal, hrest⟩⟩
+
+theorem checkScoreboardReg_sound (prog : List SbOp)
+    (h : checkScoreboardReg prog = true) :
+    ∃ stFinal, SbTraceRegSafe ⟨[], []⟩ prog stFinal :=
+  (checkScoreboardRegAux_iff ⟨[], []⟩ prog).mp h
+
+theorem checkScoreboardReg_complete (prog : List SbOp)
+    (h : ∃ stFinal, SbTraceRegSafe ⟨[], []⟩ prog stFinal) :
+    checkScoreboardReg prog = true :=
+  (checkScoreboardRegAux_iff ⟨[], []⟩ prog).mpr h
+
 /-! ## Parametric Double-Buffered `s_waitcnt vmcnt(1)` Pipelining Certification -/
 
 def cdna3Bank0 : List ℕ := [0, 1, 2, 3]
@@ -180,10 +251,10 @@ private lemma check_doubleBufTail (k n : ℕ) :
   | zero =>
       unfold cdna3DoubleBufTail
       rcases Nat.mod_two_eq_zero_or_one k with hk | hk
-      · simp [cdna3Bank, hk, cdna3Bank0, cdna3AccumRegs, checkScoreboardAux, stepSafe, stepNext,
-          anyRegPending, regPendingIn]
-      · simp [cdna3Bank, hk, cdna3Bank1, cdna3AccumRegs, checkScoreboardAux, stepSafe, stepNext,
-          anyRegPending, regPendingIn]
+      · simp [cdna3Bank, hk, cdna3Bank0, cdna3AccumRegs, checkScoreboardAux, stepSafe, stepRegSafe,
+          stepLdsSafe, stepNext, anyRegPending, regPendingIn]
+      · simp [cdna3Bank, hk, cdna3Bank1, cdna3AccumRegs, checkScoreboardAux, stepSafe, stepRegSafe,
+          stepLdsSafe, stepNext, anyRegPending, regPendingIn]
   | succ m ih =>
       unfold cdna3DoubleBufTail
       let st0 : ScoreboardState :=

@@ -12,9 +12,11 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from frontend.amdgpu_co_decoder import DEFAULT_ISA_TABLE, decode_amdgpu_co  # noqa: E402
 from frontend.ptx_parser import parse_ptx_file  # noqa: E402
 from frontend.ptx_to_simt import parse_ptx_to_simt  # noqa: E402
 from frontend.rooflean_cli import (  # noqa: E402
+    audit_amdgpu,
     certify_kernel,
     lower_ptx,
     main as cli_main,
@@ -27,6 +29,7 @@ from scripts.ncu_reconcile import parse_ncu_csv, reconcile  # noqa: E402
 
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
+CORPUS_AITER = REPO_ROOT / "tests" / "corpus" / "aiter_gfx942"
 
 
 class TestPtxParser(unittest.TestCase):
@@ -207,6 +210,100 @@ class TestLiveLeanCertificates(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc_bad_div, 1)
+
+
+class TestAmdgpuV04Whitebox(unittest.TestCase):
+    def test_official_cdna3_isa_table_provenance(self) -> None:
+        table = json.loads(DEFAULT_ISA_TABLE.read_text(encoding="utf-8"))
+        prov = table["provenance"]
+        self.assertEqual(prov["architecture_name"], "AMD CDNA 3")
+        self.assertEqual(prov["instruction_count"], 1150)
+        self.assertEqual(prov["encoding_count"], 32)
+        self.assertIn("global_load_dwordx4", table["instructions"])
+        self.assertEqual(table["instructions"]["ds_permute_b32"]["reads_lds"], False)
+        self.assertEqual(table["instructions"]["ds_permute_b32"]["writes_lds"], False)
+
+    def test_decode_all_five_aiter_co_kernels(self) -> None:
+        co_files = sorted(CORPUS_AITER.glob("*.co"))
+        self.assertEqual(len(co_files), 5)
+        for co_path in co_files:
+            kernels = decode_amdgpu_co(co_path)
+            self.assertGreaterEqual(len(kernels), 1)
+            k = kernels[0]
+            self.assertEqual(k.decode_rate, 1.0, co_path.name)
+            self.assertEqual(k.undecoded_pcs, [], co_path.name)
+            self.assertEqual(k.scratch_bytes, 0, co_path.name)
+
+    def test_aiter_real_co_cfg_live_lean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            for name, expected_instrs in (
+                ("bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co", 1159),
+                ("flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co", 1375),
+            ):
+                res = audit_amdgpu(
+                    CORPUS_AITER / name,
+                    tmp_dir,
+                    run_lean=True,
+                    check_relax=False,
+                    repo_root=REPO_ROOT,
+                )
+                self.assertEqual(res["verdict"], "PROVED", res["lean_output"])
+                self.assertEqual(res["proof_target"], "CfgRegSafe")
+                self.assertEqual(res["instr_count"], expected_instrs)
+                self.assertGreaterEqual(len(res["loop_headers"]), 1)
+                self.assertTrue(res["lean_checked"])
+
+    def test_cyclic_and_lds_fixtures_live_lean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            ok_loop = audit_amdgpu(
+                FIXTURES / "mi300x_cfg_gemm_loop_ok.s",
+                tmp_dir,
+                run_lean=True,
+                check_relax=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(ok_loop["verdict"], "PROVED", ok_loop["lean_output"])
+            self.assertEqual(ok_loop["proof_target"], "CfgSafe")
+            self.assertGreaterEqual(len(ok_loop["loop_headers"]), 1)
+
+            bug_loop = audit_amdgpu(
+                FIXTURES / "mi300x_cfg_loop_waitcnt_bug.s",
+                tmp_dir,
+                run_lean=True,
+                check_relax=False,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(bug_loop["verdict"], "FAIL")
+            self.assertIn("AMDGPU_WAITCNT_HAZARD", {iss["code"] for iss in bug_loop["issues"]})
+
+            rc_bug = cli_main(["audit-amdgpu", str(FIXTURES / "mi300x_cfg_loop_waitcnt_bug.s"), "--out", str(tmp_dir), "--no-lean", "--json"])
+            self.assertEqual(rc_bug, 1)
+
+            opt_loop = audit_amdgpu(
+                FIXTURES / "mi300x_cfg_redundant_waitcnt.s",
+                tmp_dir,
+                run_lean=True,
+                check_relax=True,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(opt_loop["verdict"], "PROVED", opt_loop["lean_output"])
+            self.assertTrue(opt_loop["relaxed_lean_proved"])
+            kinds = {wf["kind"] for wf in opt_loop["waitcnt_findings"]}
+            self.assertIn("DEAD_WAITCNT", kinds)
+            self.assertIn("RELAXABLE_WAITCNT", kinds)
+
+            lds_bug = audit_amdgpu(
+                FIXTURES / "mi300x_lds_conflict_bug.s",
+                tmp_dir,
+                run_lean=True,
+                check_relax=False,
+                repo_root=REPO_ROOT,
+            )
+            self.assertEqual(lds_bug["verdict"], "FAIL")
+            self.assertEqual(lds_bug["lds_audit"]["conflicts"][0]["conflict_ways"], 8)
 
 
 class TestNcuReconciliation(unittest.TestCase):

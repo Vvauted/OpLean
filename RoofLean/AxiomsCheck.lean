@@ -61,3 +61,17 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.AMDGPU.Cdna3ProgExec.zero_spills_sound
 #print axioms RoofLean.AMDGPU.cdna3_fastDiv32_certified
 #print axioms RoofLean.AMDGPU.cdna3_global_load_dwordx4_certified
+
+-- v0.4 Official AMD XML ISA spec, cyclic CFG scoreboard verification, and multi-width LDS audit:
+#print axioms RoofLean.AMDGPU.cdna3_meta_to_sb_preserves_scratch
+#print axioms RoofLean.AMDGPU.lookup_global_load_dwordx4_vmcnt
+#print axioms RoofLean.AMDGPU.checkCfgInvariant_sound
+#print axioms RoofLean.AMDGPU.checkCfgRegInvariant_sound
+#print axioms RoofLean.AMDGPU.cdna3_cfg_doublebuf_loop_safe
+#print axioms RoofLean.AMDGPU.cdna3_cfg_dma_pingpong_reg_safe
+#print axioms RoofLean.AMDGPU.cdna3_cfg_dma_lds_bug_not_safe
+#print axioms RoofLean.AMDGPU.cdna3_cfg_waitcnt_relax_certified
+#print axioms RoofLean.AMDGPU.cdna3_lds_b128_swizzle_conflict_free
+#print axioms RoofLean.AMDGPU.cdna3_lds_b64_swizzle_conflict_free
+#print axioms RoofLean.AMDGPU.cdna3_lds_padded_b32_conflict_free
+#print axioms RoofLean.AMDGPU.cdna3_lds_b128_naive_stride32_conflict

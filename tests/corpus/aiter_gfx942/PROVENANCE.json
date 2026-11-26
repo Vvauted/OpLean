@@ -1,0 +1,44 @@
+{
+  "repository": "ROCm/aiter",
+  "upstream_repo_url": "https://github.com/ROCm/aiter",
+  "license": "MIT",
+  "architecture": "CDNA3 (gfx942 / Instinct MI300X)",
+  "fetched_at": "2026-11-26T18:39:30+08:00",
+  "artifacts": [
+    {
+      "filename": "all_reduce.co",
+      "upstream_url": "https://raw.githubusercontent.com/ROCm/aiter/main/hsa/gfx942/all_reduce.co",
+      "size_bytes": 10720,
+      "sha256": "11c4ef9a18cb4d92ddb0fac50f8f8be7134d6c32a371fb18933fa210b5834d97",
+      "elf_magic_ok": true
+    },
+    {
+      "filename": "flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co",
+      "upstream_url": "https://raw.githubusercontent.com/ROCm/aiter/main/hsa/gfx942/flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co",
+      "size_bytes": 12200,
+      "sha256": "380bfbd6b41293ef5defe07bff2024c518c1789dd3de01b7d00f576127ce518a",
+      "elf_magic_ok": true
+    },
+    {
+      "filename": "bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co",
+      "upstream_url": "https://raw.githubusercontent.com/ROCm/aiter/main/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co",
+      "size_bytes": 15280,
+      "sha256": "f77a9286e3e967389bf0a68f51d2034dee072dfd85abd0cd90cf0714182be242",
+      "elf_magic_ok": true
+    },
+    {
+      "filename": "allreduce_rmsnorm_N8192.co",
+      "upstream_url": "https://raw.githubusercontent.com/ROCm/aiter/main/hsa/gfx942/allreduce_rmsnorm_N8192.co",
+      "size_bytes": 17008,
+      "sha256": "b3e602b04b18c9a9e7506f5775f6880495d595075b34cd06a161c1f3806fab34",
+      "elf_magic_ok": true
+    },
+    {
+      "filename": "fwd_hd128_bf16_causal_rtz.co",
+      "upstream_url": "https://raw.githubusercontent.com/ROCm/aiter/main/hsa/gfx942/fmha_v3_fwd/MI300/fwd_hd128_bf16_causal_rtz.co",
+      "size_bytes": 26008,
+      "sha256": "958a8ba75fab9df1094f567c0284769e36d22ef75bdb3fc72dd4c1cb62462ccb",
+      "elf_magic_ok": true
+    }
+  ]
+}
