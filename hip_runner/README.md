@@ -16,13 +16,19 @@ This writes:
 - `/tmp/rooflean_verified_co/swizzled_transpose_rdna3_verified.co` (`SwizzledTransposeRdna3`, 24-byte kernarg ABI, 4096B LDS)
 - `/tmp/rooflean_verified_co/wmma_gemm_rdna3_verified.co` (`WmmaGemmRdna3`, 24-byte kernarg ABI, `v_wmma_f32_16x16x16_bf16`)
 
-## 2. Build the Host Runner (ROCm 6.x)
+## 2. Build the Host Runner
 
-Using `hipcc` + `Makefile`:
+On Linux with ROCm 6.x (`hipcc` + `Makefile`):
 
 ```bash
 cd hip_runner
 make
+```
+
+Or on Windows / WSL2 without ROCm headers installed inside Linux, cross-compile a standalone binary that dynamically loads `amdhip64_6.dll` (`ROCm` Windows HIP driver runtime):
+
+```powershell
+x86_64-w64-mingw32-g++ -O2 -std=c++17 -Wall -Wextra -Wpedantic -static -DROOFLEAN_WIN_DLOPEN_HIP hip_runner\run_verified_co.cpp -o run_verified_co.exe
 ```
 
 Or using CMake (`-DCMAKE_PREFIX_PATH=/opt/rocm`):
@@ -33,6 +39,8 @@ cmake --build hip_runner/build
 ```
 
 ## 3. Run & Verify on RX 7900 XT (`gfx1100`)
+
+The runner automatically selects the first detected `gfx1100` / `RX 7900` GPU (override with `--device <id>`).
 
 Verify all three RDNA3 kernels against CPU golden references:
 

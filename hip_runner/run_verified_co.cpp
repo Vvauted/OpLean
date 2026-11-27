@@ -1,8 +1,16 @@
 // Copyright (c) 2026 RoofLean contributors. All rights reserved.
 // Released under Apache 2.0 license.
 
+#ifdef ROOFLEAN_WIN_DLOPEN_HIP
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <hip/hip_runtime.h>
+#endif
 
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -13,6 +21,139 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+
+#ifdef ROOFLEAN_WIN_DLOPEN_HIP
+namespace {
+
+using hipError_t = int;
+constexpr hipError_t hipSuccess = 0;
+using hipMemcpyKind = int;
+constexpr hipMemcpyKind hipMemcpyHostToDevice = 1;
+constexpr hipMemcpyKind hipMemcpyDeviceToHost = 2;
+using hipModule_t = void*;
+using hipFunction_t = void*;
+using hipStream_t = void*;
+using hipEvent_t = void*;
+
+#define HIP_LAUNCH_PARAM_BUFFER_POINTER (reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x01)))
+#define HIP_LAUNCH_PARAM_BUFFER_SIZE (reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x02)))
+#define HIP_LAUNCH_PARAM_END (reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x03)))
+
+struct WinHipDispatch {
+  HMODULE dll = nullptr;
+  const char* (*getErrorString)(hipError_t) = nullptr;
+  hipError_t (*getDeviceCount)(int*) = nullptr;
+  hipError_t (*setDevice)(int) = nullptr;
+  hipError_t (*deviceGetName)(char*, int, int) = nullptr;
+  hipError_t (*getDevicePropertiesR0600)(void*, int) = nullptr;
+  hipError_t (*runtimeGetVersion)(int*) = nullptr;
+  hipError_t (*mallocFn)(void**, std::size_t) = nullptr;
+  hipError_t (*freeFn)(void*) = nullptr;
+  hipError_t (*memcpyFn)(void*, const void*, std::size_t, hipMemcpyKind) = nullptr;
+  hipError_t (*memsetFn)(void*, int, std::size_t) = nullptr;
+  hipError_t (*deviceSynchronize)() = nullptr;
+  hipError_t (*moduleLoad)(hipModule_t*, const char*) = nullptr;
+  hipError_t (*moduleUnload)(hipModule_t) = nullptr;
+  hipError_t (*moduleGetFunction)(hipFunction_t*, hipModule_t, const char*) = nullptr;
+  hipError_t (*moduleLaunchKernel)(hipFunction_t, unsigned, unsigned, unsigned,
+                                   unsigned, unsigned, unsigned, unsigned,
+                                   hipStream_t, void**, void**) = nullptr;
+  hipError_t (*eventCreate)(hipEvent_t*) = nullptr;
+  hipError_t (*eventDestroy)(hipEvent_t) = nullptr;
+  hipError_t (*eventRecord)(hipEvent_t, hipStream_t) = nullptr;
+  hipError_t (*eventSynchronize)(hipEvent_t) = nullptr;
+  hipError_t (*eventElapsedTime)(float*, hipEvent_t, hipEvent_t) = nullptr;
+};
+
+template <typename Fn>
+Fn loadHipSym(HMODULE dll, const char* name) {
+  FARPROC raw = GetProcAddress(dll, name);
+  if (!raw) {
+    std::cerr << "[run_verified_co] Missing HIP symbol in DLL: " << name << "\n";
+    std::exit(1);
+  }
+  static_assert(sizeof(Fn) == sizeof(raw), "Function pointer size mismatch");
+  Fn fn = nullptr;
+  std::memcpy(&fn, &raw, sizeof(fn));
+  return fn;
+}
+
+const WinHipDispatch& winHip() {
+  static WinHipDispatch d = []() {
+    WinHipDispatch w;
+    w.dll = LoadLibraryA("amdhip64_6.dll");
+    if (!w.dll) {
+      w.dll = LoadLibraryA("amdhip64.dll");
+    }
+    if (!w.dll) {
+      std::cerr << "[run_verified_co] Failed to load amdhip64_6.dll / amdhip64.dll\n";
+      std::exit(1);
+    }
+    w.getErrorString = loadHipSym<decltype(w.getErrorString)>(w.dll, "hipGetErrorString");
+    w.getDeviceCount = loadHipSym<decltype(w.getDeviceCount)>(w.dll, "hipGetDeviceCount");
+    w.setDevice = loadHipSym<decltype(w.setDevice)>(w.dll, "hipSetDevice");
+    w.deviceGetName = loadHipSym<decltype(w.deviceGetName)>(w.dll, "hipDeviceGetName");
+    w.getDevicePropertiesR0600 =
+        loadHipSym<decltype(w.getDevicePropertiesR0600)>(w.dll, "hipGetDevicePropertiesR0600");
+    w.runtimeGetVersion = loadHipSym<decltype(w.runtimeGetVersion)>(w.dll, "hipRuntimeGetVersion");
+    w.mallocFn = loadHipSym<decltype(w.mallocFn)>(w.dll, "hipMalloc");
+    w.freeFn = loadHipSym<decltype(w.freeFn)>(w.dll, "hipFree");
+    w.memcpyFn = loadHipSym<decltype(w.memcpyFn)>(w.dll, "hipMemcpy");
+    w.memsetFn = loadHipSym<decltype(w.memsetFn)>(w.dll, "hipMemset");
+    w.deviceSynchronize = loadHipSym<decltype(w.deviceSynchronize)>(w.dll, "hipDeviceSynchronize");
+    w.moduleLoad = loadHipSym<decltype(w.moduleLoad)>(w.dll, "hipModuleLoad");
+    w.moduleUnload = loadHipSym<decltype(w.moduleUnload)>(w.dll, "hipModuleUnload");
+    w.moduleGetFunction =
+        loadHipSym<decltype(w.moduleGetFunction)>(w.dll, "hipModuleGetFunction");
+    w.moduleLaunchKernel =
+        loadHipSym<decltype(w.moduleLaunchKernel)>(w.dll, "hipModuleLaunchKernel");
+    w.eventCreate = loadHipSym<decltype(w.eventCreate)>(w.dll, "hipEventCreate");
+    w.eventDestroy = loadHipSym<decltype(w.eventDestroy)>(w.dll, "hipEventDestroy");
+    w.eventRecord = loadHipSym<decltype(w.eventRecord)>(w.dll, "hipEventRecord");
+    w.eventSynchronize = loadHipSym<decltype(w.eventSynchronize)>(w.dll, "hipEventSynchronize");
+    w.eventElapsedTime = loadHipSym<decltype(w.eventElapsedTime)>(w.dll, "hipEventElapsedTime");
+    return w;
+  }();
+  return d;
+}
+
+inline const char* hipGetErrorString(hipError_t e) { return winHip().getErrorString(e); }
+inline hipError_t hipGetDeviceCount(int* c) { return winHip().getDeviceCount(c); }
+inline hipError_t hipSetDevice(int d) { return winHip().setDevice(d); }
+inline hipError_t hipDeviceGetName(char* n, int l, int d) { return winHip().deviceGetName(n, l, d); }
+inline hipError_t hipGetDevicePropertiesR0600(void* p, int d) {
+  return winHip().getDevicePropertiesR0600(p, d);
+}
+inline hipError_t hipRuntimeGetVersion(int* v) { return winHip().runtimeGetVersion(v); }
+inline hipError_t hipMalloc(void** p, std::size_t s) { return winHip().mallocFn(p, s); }
+inline hipError_t hipFree(void* p) { return winHip().freeFn(p); }
+inline hipError_t hipMemcpy(void* dst, const void* src, std::size_t s, hipMemcpyKind k) {
+  return winHip().memcpyFn(dst, src, s, k);
+}
+inline hipError_t hipMemset(void* dst, int v, std::size_t s) { return winHip().memsetFn(dst, v, s); }
+inline hipError_t hipDeviceSynchronize() { return winHip().deviceSynchronize(); }
+inline hipError_t hipModuleLoad(hipModule_t* m, const char* p) { return winHip().moduleLoad(m, p); }
+inline hipError_t hipModuleUnload(hipModule_t m) { return winHip().moduleUnload(m); }
+inline hipError_t hipModuleGetFunction(hipFunction_t* f, hipModule_t m, const char* s) {
+  return winHip().moduleGetFunction(f, m, s);
+}
+inline hipError_t hipModuleLaunchKernel(hipFunction_t f, unsigned gx, unsigned gy, unsigned gz,
+                                        unsigned bx, unsigned by, unsigned bz, unsigned smem,
+                                        hipStream_t st, void** kp, void** extra) {
+  return winHip().moduleLaunchKernel(f, gx, gy, gz, bx, by, bz, smem, st, kp, extra);
+}
+inline hipError_t hipEventCreate(hipEvent_t* ev) { return winHip().eventCreate(ev); }
+inline hipError_t hipEventDestroy(hipEvent_t ev) { return winHip().eventDestroy(ev); }
+inline hipError_t hipEventRecord(hipEvent_t ev, hipStream_t st) {
+  return winHip().eventRecord(ev, st);
+}
+inline hipError_t hipEventSynchronize(hipEvent_t ev) { return winHip().eventSynchronize(ev); }
+inline hipError_t hipEventElapsedTime(float* ms, hipEvent_t a, hipEvent_t b) {
+  return winHip().eventElapsedTime(ms, a, b);
+}
+
+}  // namespace
+#endif
 
 #define HIP_CHECK(expr)                                                               \
   do {                                                                                \
@@ -114,6 +255,11 @@ bool verifyAllReduceRdna3(const std::string& coPath) {
   hipModule_t mod = nullptr;
   hipFunction_t fn = loadKernelFunction(coPath, "AllReduceRdna3", &mod);
 
+  hipEvent_t evStart = nullptr, evStop = nullptr;
+  HIP_CHECK(hipEventCreate(&evStart));
+  HIP_CHECK(hipEventCreate(&evStop));
+  float totalMs = 0.0f;
+
   for (std::uint32_t mode : {1u, 0u}) {
     HIP_CHECK(hipMemset(dOut, 0, bytes));
     AllReduceRdna3Args args{dX, dY, dScale, dOut, mode, N};
@@ -126,9 +272,14 @@ bool verifyAllReduceRdna3(const std::string& coPath) {
         HIP_LAUNCH_PARAM_END,
     };
 
+    HIP_CHECK(hipEventRecord(evStart, nullptr));
     HIP_CHECK(hipModuleLaunchKernel(fn, N / 32u, 1u, 1u, 32u, 1u, 1u,
                                     0u, nullptr, nullptr, config));
-    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipEventRecord(evStop, nullptr));
+    HIP_CHECK(hipEventSynchronize(evStop));
+    float ms = 0.0f;
+    HIP_CHECK(hipEventElapsedTime(&ms, evStart, evStop));
+    totalMs += ms;
     HIP_CHECK(hipMemcpy(hOut.data(), dOut, bytes, hipMemcpyDeviceToHost));
 
     for (std::uint32_t i = 0; i < N; ++i) {
@@ -137,6 +288,8 @@ bool verifyAllReduceRdna3(const std::string& coPath) {
       if (hOut[i] != expected) {
         std::cerr << "[FAIL] AllReduceRdna3 mode=" << mode << " idx=" << i
                   << " got=" << hOut[i] << " expected=" << expected << "\n";
+        HIP_CHECK(hipEventDestroy(evStart));
+        HIP_CHECK(hipEventDestroy(evStop));
         HIP_CHECK(hipModuleUnload(mod));
         HIP_CHECK(hipFree(dX));
         HIP_CHECK(hipFree(dY));
@@ -147,13 +300,16 @@ bool verifyAllReduceRdna3(const std::string& coPath) {
     }
   }
 
+  HIP_CHECK(hipEventDestroy(evStart));
+  HIP_CHECK(hipEventDestroy(evStop));
   HIP_CHECK(hipModuleUnload(mod));
   HIP_CHECK(hipFree(dX));
   HIP_CHECK(hipFree(dY));
   HIP_CHECK(hipFree(dScale));
   HIP_CHECK(hipFree(dOut));
   std::cout << "[PASS] AllReduceRdna3 (N=" << N
-            << ", Wave32, mode=1 & mode=0) verified against Lean spec\n";
+            << ", Wave32, mode=1 & mode=0, elapsed=" << totalMs
+            << " ms) verified against Lean spec\n";
   return true;
 }
 
@@ -182,6 +338,10 @@ bool verifySwizzledTransposeRdna3(const std::string& coPath) {
   hipModule_t mod = nullptr;
   hipFunction_t fn = loadKernelFunction(coPath, "SwizzledTransposeRdna3", &mod);
 
+  hipEvent_t evStart = nullptr, evStop = nullptr;
+  HIP_CHECK(hipEventCreate(&evStart));
+  HIP_CHECK(hipEventCreate(&evStop));
+
   SwizzledTransposeRdna3Args args{dIn, dOut, M, N};
   std::size_t argSize = sizeof(args);
   void* config[] = {
@@ -193,9 +353,13 @@ bool verifySwizzledTransposeRdna3(const std::string& coPath) {
   };
 
   // wg_id_x iterates tile columns (N / 32), wg_id_y iterates tile rows (M / 32)
+  HIP_CHECK(hipEventRecord(evStart, nullptr));
   HIP_CHECK(hipModuleLaunchKernel(fn, N / 32u, M / 32u, 1u, 32u, 1u, 1u,
                                   0u, nullptr, nullptr, config));
-  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipEventRecord(evStop, nullptr));
+  HIP_CHECK(hipEventSynchronize(evStop));
+  float ms = 0.0f;
+  HIP_CHECK(hipEventElapsedTime(&ms, evStart, evStop));
   HIP_CHECK(hipMemcpy(hOut.data(), dOut, bytes, hipMemcpyDeviceToHost));
 
   for (std::uint32_t r = 0; r < M; ++r) {
@@ -206,6 +370,8 @@ bool verifySwizzledTransposeRdna3(const std::string& coPath) {
         std::cerr << "[FAIL] SwizzledTransposeRdna3 (" << r << "," << c
                   << ") got=0x" << std::hex << got << " expected=0x"
                   << expected << std::dec << "\n";
+        HIP_CHECK(hipEventDestroy(evStart));
+        HIP_CHECK(hipEventDestroy(evStop));
         HIP_CHECK(hipModuleUnload(mod));
         HIP_CHECK(hipFree(dIn));
         HIP_CHECK(hipFree(dOut));
@@ -214,11 +380,14 @@ bool verifySwizzledTransposeRdna3(const std::string& coPath) {
     }
   }
 
+  HIP_CHECK(hipEventDestroy(evStart));
+  HIP_CHECK(hipEventDestroy(evStop));
   HIP_CHECK(hipModuleUnload(mod));
   HIP_CHECK(hipFree(dIn));
   HIP_CHECK(hipFree(dOut));
   std::cout << "[PASS] SwizzledTransposeRdna3 (" << M << "x" << N
-            << ", Wave32, 32x32 XOR swizzle) verified against Lean spec\n";
+            << ", Wave32, 32x32 XOR swizzle, elapsed=" << ms
+            << " ms) verified against Lean spec\n";
   return true;
 }
 
@@ -265,6 +434,10 @@ bool verifyWmmaGemmRdna3(const std::string& coPath) {
   hipModule_t mod = nullptr;
   hipFunction_t fn = loadKernelFunction(coPath, "WmmaGemmRdna3", &mod);
 
+  hipEvent_t evStart = nullptr, evStop = nullptr;
+  HIP_CHECK(hipEventCreate(&evStart));
+  HIP_CHECK(hipEventCreate(&evStop));
+
   WmmaGemmRdna3Args args{dA, dB, dD};
   std::size_t argSize = sizeof(args);
   void* config[] = {
@@ -275,9 +448,13 @@ bool verifyWmmaGemmRdna3(const std::string& coPath) {
       HIP_LAUNCH_PARAM_END,
   };
 
+  HIP_CHECK(hipEventRecord(evStart, nullptr));
   HIP_CHECK(hipModuleLaunchKernel(fn, 1u, 1u, 1u, 32u, 1u, 1u,
                                   0u, nullptr, nullptr, config));
-  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipEventRecord(evStop, nullptr));
+  HIP_CHECK(hipEventSynchronize(evStop));
+  float ms = 0.0f;
+  HIP_CHECK(hipEventElapsedTime(&ms, evStart, evStop));
   HIP_CHECK(hipMemcpy(hD.data(), dD, dBytes, hipMemcpyDeviceToHost));
 
   for (std::uint32_t r = 0; r < M; ++r) {
@@ -292,6 +469,8 @@ bool verifyWmmaGemmRdna3(const std::string& coPath) {
         std::cerr << "[FAIL] WmmaGemmRdna3 (" << r << "," << c
                   << ") got=" << hD[r * N + c] << " (0x" << std::hex << gotBits
                   << ") expected=" << acc << " (0x" << expBits << ")" << std::dec << "\n";
+        HIP_CHECK(hipEventDestroy(evStart));
+        HIP_CHECK(hipEventDestroy(evStop));
         HIP_CHECK(hipModuleUnload(mod));
         HIP_CHECK(hipFree(dA));
         HIP_CHECK(hipFree(dB));
@@ -301,20 +480,58 @@ bool verifyWmmaGemmRdna3(const std::string& coPath) {
     }
   }
 
+  HIP_CHECK(hipEventDestroy(evStart));
+  HIP_CHECK(hipEventDestroy(evStop));
   HIP_CHECK(hipModuleUnload(mod));
   HIP_CHECK(hipFree(dA));
   HIP_CHECK(hipFree(dB));
   HIP_CHECK(hipFree(dD));
-  std::cout << "[PASS] WmmaGemmRdna3 (16x16x16 IEEE-754 BF16->FP32, Wave32)"
-               " bit-exact match\n";
+  std::cout << "[PASS] WmmaGemmRdna3 (16x16x16 IEEE-754 BF16->FP32, Wave32, elapsed="
+            << ms << " ms) bit-exact match\n";
   return true;
+}
+
+bool detectDeviceInfo(int dev, std::string& outName, std::string& outArch) {
+  outName.clear();
+  outArch.clear();
+#ifdef ROOFLEAN_WIN_DLOPEN_HIP
+  char nameBuf[256] = {};
+  if (hipDeviceGetName(nameBuf, static_cast<int>(sizeof(nameBuf)), dev) != hipSuccess) {
+    return false;
+  }
+  outName = nameBuf;
+  std::vector<char> raw(4096, '\0');
+  if (hipGetDevicePropertiesR0600(raw.data(), dev) != hipSuccess) {
+    return false;
+  }
+  for (std::size_t i = 0; i + 4 < raw.size(); ++i) {
+    if (raw[i] == 'g' && raw[i + 1] == 'f' && raw[i + 2] == 'x' &&
+        std::isdigit(static_cast<unsigned char>(raw[i + 3]))) {
+      std::size_t j = i;
+      while (j < raw.size() && raw[j] != '\0') {
+        ++j;
+      }
+      outArch.assign(raw.data() + i, j - i);
+      break;
+    }
+  }
+  return true;
+#else
+  hipDeviceProp_t prop{};
+  if (hipGetDeviceProperties(&prop, dev) != hipSuccess) {
+    return false;
+  }
+  outName = prop.name;
+  outArch = prop.gcnArchName;
+  return true;
+#endif
 }
 
 void printUsage(const char* argv0) {
   std::cerr << "Usage:\n"
-            << "  " << argv0 << " --all-dir <dir>\n"
+            << "  " << argv0 << " [--device <id>] --all-dir <dir>\n"
             << "  " << argv0
-            << " --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3> --co <path>\n";
+            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3> --co <path>\n";
 }
 
 }  // namespace
@@ -323,6 +540,7 @@ int main(int argc, char** argv) {
   std::string kernelName;
   std::string coPath;
   std::string allDir;
+  int requestedDevice = -1;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -332,6 +550,8 @@ int main(int argc, char** argv) {
       coPath = argv[++i];
     } else if (arg == "--all-dir" && i + 1 < argc) {
       allDir = argv[++i];
+    } else if (arg == "--device" && i + 1 < argc) {
+      requestedDevice = std::atoi(argv[++i]);
     } else if (arg == "--help" || arg == "-h") {
       printUsage(argv[0]);
       return 0;
@@ -353,16 +573,48 @@ int main(int argc, char** argv) {
     std::cerr << "[run_verified_co] No HIP GPU device detected.\n";
     return 1;
   }
-  HIP_CHECK(hipSetDevice(0));
 
-  hipDeviceProp_t prop{};
-  HIP_CHECK(hipGetDeviceProperties(&prop, 0));
-  std::cout << "[run_verified_co] Device 0: " << prop.name
-            << " (gcnArchName=" << prop.gcnArchName
-            << ", warpSize=" << prop.warpSize << ")\n";
-  if (std::string(prop.gcnArchName).find("gfx1100") == std::string::npos) {
+  int runtimeVer = 0;
+  if (hipRuntimeGetVersion(&runtimeVer) == hipSuccess) {
+    std::cout << "[run_verified_co] HIP runtime version: " << runtimeVer << "\n";
+  }
+
+  int chosenDev = requestedDevice;
+  std::string chosenName, chosenArch;
+  for (int d = 0; d < deviceCount; ++d) {
+    std::string name, arch;
+    if (detectDeviceInfo(d, name, arch)) {
+      std::cout << "[run_verified_co] Detected device " << d << ": " << name
+                << " (gcnArchName=" << (arch.empty() ? "unknown" : arch) << ")\n";
+      if (requestedDevice < 0 && chosenDev < 0 &&
+          (arch.find("gfx1100") != std::string::npos ||
+           name.find("7900") != std::string::npos)) {
+        chosenDev = d;
+        chosenName = name;
+        chosenArch = arch;
+      }
+      if (d == chosenDev) {
+        chosenName = name;
+        chosenArch = arch;
+      }
+    }
+  }
+  if (chosenDev < 0) {
+    chosenDev = 0;
+    detectDeviceInfo(0, chosenName, chosenArch);
+  }
+  if (chosenDev >= deviceCount) {
+    std::cerr << "[run_verified_co] Invalid --device " << chosenDev
+              << " (deviceCount=" << deviceCount << ")\n";
+    return 2;
+  }
+
+  HIP_CHECK(hipSetDevice(chosenDev));
+  std::cout << "[run_verified_co] Selected device " << chosenDev << ": " << chosenName
+            << " (gcnArchName=" << (chosenArch.empty() ? "unknown" : chosenArch) << ")\n";
+  if (chosenArch.find("gfx1100") == std::string::npos) {
     std::cerr << "[run_verified_co] WARNING: kernels target gfx1100 (RX 7900 XT), "
-              << "detected " << prop.gcnArchName << "\n";
+              << "detected " << (chosenArch.empty() ? "unknown" : chosenArch) << "\n";
   }
 
   bool ok = true;
