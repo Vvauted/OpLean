@@ -8,6 +8,7 @@ module
 public meta import Lean.Elab.Tactic
 public import RoofLean.Lang.SymbolicExec.Init
 public import RoofLean.Lang.SymbolicExec.Frame
+public import RoofLean.Lang.SymbolicExec.Word
 public import RoofLean.Lang.BitVecMachineSem
 
 /-!
@@ -2054,13 +2055,6 @@ syntax (name := roofBvSimp) "roof_bv_simp" (Lean.Parser.Tactic.discharger)?
 syntax (name := roofBvExec) "roof_bv_exec" Lean.Parser.Tactic.optConfig (Lean.Parser.Tactic.discharger)?
   (" [" (Lean.Parser.Tactic.simpStar <|> Lean.Parser.Tactic.simpErase <|>
     Lean.Parser.Tactic.simpLemma),* "]")? : tactic
-
-syntax "roof_bv_frame" : tactic
-syntax "roof_bv_struct" : tactic
-
-macro_rules
-  | `(tactic| roof_bv_frame) => `(tactic| roof_frame)
-  | `(tactic| roof_bv_struct) => `(tactic| roof_struct)
 
 elab_rules : tactic
   | `(tactic| roof_bv_simp $[$d?:discharger]? $[[$args,*]]? $[$loc?:location]?) => do

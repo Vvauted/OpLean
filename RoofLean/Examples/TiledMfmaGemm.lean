@@ -187,21 +187,10 @@ theorem cost_bound (env : String → ℕ) :
   all_goals exact le_of_eq (by ring)
 
 /-- Host-side ABI kernarg buffer construction (`A_ptr`, `B_ptr`, `C_ptr`, `N`, `K`, `k_half`). -/
-def mkKernarg (aPtr bPtr cPtr N K kHalf : ℕ) : ℕ → ℕ :=
-  let aPtr64 := splitPtr64 aPtr
-  let bPtr64 := splitPtr64 bPtr
-  let cPtr64 := splitPtr64 cPtr
-  fun kaOff =>
-    if kaOff == 0 then aPtr64.1
-    else if kaOff == 4 then aPtr64.2
-    else if kaOff == 8 then bPtr64.1
-    else if kaOff == 12 then bPtr64.2
-    else if kaOff == 16 then cPtr64.1
-    else if kaOff == 20 then cPtr64.2
-    else if kaOff == 24 then N
-    else if kaOff == 28 then K
-    else if kaOff == 32 then kHalf
-    else 0
+@[roof_simps, inline] def mkKernarg (aPtr bPtr cPtr N K kHalf : ℕ) (kaOff : ℕ) : ℕ :=
+  packNatKernarg
+    [(0, .u64 aPtr), (8, .u64 bPtr), (16, .u64 cPtr),
+     (24, .u32 N), (28, .u32 K), (32, .u32 kHalf)] kaOff
 
 /-- Conflict-free 8×8 XOR-swizzled LDS byte offset (`< 256`) for Wave64 lanes. -/
 def swizzled8x8 (l : Fin 64) : ℕ :=
@@ -327,9 +316,9 @@ theorem gemm_machine_refines_hbm
   have hMain : ∃ stF, Cdna3CfgExec TiledMfmaGemm.compiled st₀ stF ∧ Post stF := by
     dsimp only [st₀, ka, Post]
     apply RoofWP.to_cfgExec TiledMfmaGemm.kernel
-    roof_exec [mkKernarg]
+    roof_exec
     refine RoofWP.pingPong (GemmInv aPtr bPtr cPtr N K kHalf wgX wgY hbmInit) kHalf ?_ ?_ ?_ ?_
-    · roof_exec [mkKernarg]
+    · roof_exec
       roof_struct
       · simp only [swizzled8x8]; ring
       · congr 2; ring

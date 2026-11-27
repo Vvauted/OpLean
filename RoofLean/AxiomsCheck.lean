@@ -137,3 +137,13 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Lang.wmmaDot16Bf16F32_nat
 #print axioms RoofLean.Examples.AllReduceKernel.abi_valid
 #print axioms RoofLean.Examples.AllReduceKernel.allReduce_machine_refines_hbm
+
+-- Word, ABI packing, and MemRep automation lemmas:
+#print axioms RoofLean.Lang.bv64_add_cancel_eq_iff
+#print axioms RoofLean.Lang.bv32_and_mask_ofNat
+#print axioms RoofLean.Lang.tile_cell_lt_2p32
+#print axioms RoofLean.Lang.packBvKernarg_u64_hi
+#print axioms RoofLean.Lang.packNatKernarg_u64_hi
+#print axioms RoofLean.Lang.bvWriteLanes_frame_of_sub
+#print axioms RoofLean.Lang.Tile2DRep.store_row_step
+#print axioms RoofLean.Lang.wmmaDot_of_bf16Tiles

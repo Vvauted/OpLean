@@ -142,63 +142,11 @@ theorem cost_bound (env : String → Nat) :
     exact le_of_eq (by ring)
 
 /-- Host-side AMDHSA kernarg buffer (`x_ptr`, `y_ptr`, `scale_ptr`, `out_ptr`, `mode`, `n`). -/
-def mkKernarg (xPtr yPtr scalePtr outPtr : BitVec 64) (mode n : BitVec 32) : Nat → BitVec 32 :=
-  let xP := bvSplitPtr64 xPtr
-  let yP := bvSplitPtr64 yPtr
-  let sP := bvSplitPtr64 scalePtr
-  let oP := bvSplitPtr64 outPtr
-  fun kaOff =>
-    if kaOff == 0 then xP.1
-    else if kaOff == 4 then xP.2
-    else if kaOff == 8 then yP.1
-    else if kaOff == 12 then yP.2
-    else if kaOff == 16 then sP.1
-    else if kaOff == 20 then sP.2
-    else if kaOff == 24 then oP.1
-    else if kaOff == 28 then oP.2
-    else if kaOff == 32 then mode
-    else if kaOff == 36 then n
-    else 0#32
-
-@[roof_simps, simp] private lemma mkKernarg_0 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 0 = (bvSplitPtr64 xPtr).1 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_4 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 4 = (bvSplitPtr64 xPtr).2 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_8 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 8 = (bvSplitPtr64 yPtr).1 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_12 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 12 = (bvSplitPtr64 yPtr).2 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_16 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 16 = (bvSplitPtr64 sPtr).1 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_20 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 20 = (bvSplitPtr64 sPtr).2 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_24 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 24 = (bvSplitPtr64 oPtr).1 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_28 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 28 = (bvSplitPtr64 oPtr).2 := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_32 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 32 = mode := by
-  simp [mkKernarg]
-
-@[roof_simps, simp] private lemma mkKernarg_36 (xPtr yPtr sPtr oPtr : BitVec 64) (mode n : BitVec 32) :
-    mkKernarg xPtr yPtr sPtr oPtr mode n 36 = n := by
-  simp [mkKernarg]
+@[roof_simps, inline] def mkKernarg (xPtr yPtr scalePtr outPtr : BitVec 64)
+    (mode n : BitVec 32) : Nat → BitVec 32 :=
+  packBvKernarg
+    [ (0, .u64 xPtr), (8, .u64 yPtr), (16, .u64 scalePtr), (24, .u64 outPtr)
+    , (32, .u32 mode), (36, .u32 n) ]
 
 /-- Byte address for lane `l : Fin 32` in workgroup `wgX` relative to 64-bit base pointer. -/
 @[inline] def laneByteAddr (basePtr : BitVec 64) (wgX : Nat) (l : Fin 32) : BitVec 64 :=
@@ -207,45 +155,16 @@ def mkKernarg (xPtr yPtr scalePtr outPtr : BitVec 64) (mode n : BitVec 32) : Nat
 private lemma laneOffset_bv32_to_64 {wgX : Nat} (hwg : wgX < 2 ^ 25) (l : Fin 32) :
     ((BitVec.ofNat 32 wgX <<< 5 + BitVec.ofNat 32 l.val) <<< ((2#32).toNat % 32)).zeroExtend 64 =
       BitVec.ofNat 64 (4 * (wgX * 32 + l.val)) := by
-  apply BitVec.eq_of_toNat_eq
-  have hl : l.val < 32 := l.isLt
-  have h2 : (2#32).toNat % 32 = 2 := by decide
-  rw [h2]
-  simp only [BitVec.zeroExtend, BitVec.toNat_setWidth, BitVec.toNat_shiftLeft, BitVec.toNat_add,
-    BitVec.toNat_ofNat]
-  rw [Nat.mod_eq_of_lt (by omega : wgX < 2 ^ 32), Nat.mod_eq_of_lt (by omega : l.val < 2 ^ 32)]
-  rw [Nat.shiftLeft_eq wgX 5, Nat.mod_eq_of_lt (by omega : wgX * 2 ^ 5 < 2 ^ 32)]
-  rw [Nat.mod_eq_of_lt (by omega : wgX * 2 ^ 5 + l.val < 2 ^ 32)]
-  rw [Nat.shiftLeft_eq _ 2, Nat.mod_eq_of_lt (by omega : (wgX * 2 ^ 5 + l.val) * 2 ^ 2 < 2 ^ 32)]
-  rw [Nat.mod_eq_of_lt (by omega : (wgX * 2 ^ 5 + l.val) * 2 ^ 2 < 2 ^ 64)]
-  rw [Nat.mod_eq_of_lt (by omega : 4 * (wgX * 32 + l.val) < 2 ^ 64)]
-  omega
-
-private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b = c := by
-  apply BitVec.eq_of_toNat_eq
-  have ht := congrArg BitVec.toNat h
-  simp only [BitVec.toNat_add] at ht
-  omega
+  have hl := l.isLt
+  roof_bv_word
 
 private lemma laneByteAddr_inj (basePtr : BitVec 64) (wgX : Nat) :
     ∀ l₁ l₂ : Fin 32,
       laneByteAddr basePtr wgX l₁ = laneByteAddr basePtr wgX l₂ → l₁ = l₂ := by
   intro l₁ l₂ h
-  have h1 : BitVec.ofNat 64 (4 * (wgX * 32 + l₁.val)) =
-      BitVec.ofNat 64 (4 * (wgX * 32 + l₂.val)) := bv64_add_left_cancel h
-  have hsplit : ∀ k : Nat, BitVec.ofNat 64 (4 * (wgX * 32 + k)) =
-      BitVec.ofNat 64 (4 * (wgX * 32)) + BitVec.ofNat 64 (4 * k) := by
-    intro k
-    rw [← BitVec.ofNat_add]
-    congr 1
-    omega
-  rw [hsplit l₁.val, hsplit l₂.val] at h1
-  have h2 := bv64_add_left_cancel h1
-  have h3 := congrArg BitVec.toNat h2
-  have hl1 : 4 * l₁.val < 2 ^ 64 := by have := l₁.isLt; omega
-  have hl2 : 4 * l₂.val < 2 ^ 64 := by have := l₂.isLt; omega
-  simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hl1, Nat.mod_eq_of_lt hl2] at h3
-  exact Fin.ext (by omega)
+  have hl1 := l₁.isLt; have hl2 := l₂.isLt
+  simp only [laneByteAddr] at h
+  roof_bv_word at h
 
 /--
 **Machine-Code-to-HBM `BitVec 32/64` Refinement (`AllReduceRdna3`, `gfx1100` Wave32)**:
@@ -283,25 +202,16 @@ theorem allReduce_rdna3_bv_refines_hbm
       laneByteAddr_inj outPtr wgX
     constructor
     · intro l
-      have hloc : outPtr + ((BitVec.ofNat 32 wgX <<< 5 + BitVec.ofNat 32 l.val) <<<
-          ((2#32).toNat % 32)).zeroExtend 64 = laneByteAddr outPtr wgX l := by
+      have hloc : laneByteAddr outPtr wgX l =
+          outPtr + ((BitVec.ofNat 32 wgX <<< 5 + BitVec.ofNat 32 l.val) <<<
+            ((2#32).toNat % 32)).zeroExtend 64 := by
         simp only [laneByteAddr, hv2]
-      have houtInj : ∀ l₁ l₂ : Fin 32,
-          outPtr + ((BitVec.ofNat 32 wgX <<< 5 + BitVec.ofNat 32 l₁.val) <<<
-            ((2#32).toNat % 32)).zeroExtend 64 =
-          outPtr + ((BitVec.ofNat 32 wgX <<< 5 + BitVec.ofNat 32 l₂.val) <<<
-            ((2#32).toNat % 32)).zeroExtend 64 → l₁ = l₂ := by
-        intro l₁ l₂ heq
-        simp only [hv2] at heq
-        exact hinj l₁ l₂ heq
-      rw [← hloc, bvWriteLanes_eq_of_inj _ _ _ houtInj l]
-      simp only [laneByteAddr, hv2, hc]
-      simp
+      rw [hloc]
+      roof_mem_peel [hv2, laneByteAddr, hinj, hc]
     · intro memAddr hne
-      apply bvWriteLanes_outside
-      intro l heq
-      rw [hv2 l] at heq
-      exact hne l heq.symm
+      have hne' : ∀ l : Fin 32, outPtr + BitVec.ofNat 64 (4 * (wgX * 32 + l.val)) ≠ memAddr :=
+        fun l h => hne l h.symm
+      roof_mem_frame [hv2, hne']
 
 /-- Proof-carrying `VerifiedKernel` record consumed by `rooflean_emit` (`gfx1100` Wave32). -/
 def verified : VerifiedKernel where

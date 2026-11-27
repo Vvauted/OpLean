@@ -8,6 +8,9 @@ module
 public meta import Lean.Elab.Tactic
 public import RoofLean.Lang.Verified
 public import RoofLean.Lang.SymbolicExec.Frame
+public import RoofLean.Lang.SymbolicExec.Word
+public import RoofLean.Lang.SymbolicExec.BvFrame
+public import RoofLean.Lang.SymbolicExec.MemRep
 public import RoofLean.Lang.SymbolicExec.BitVec
 
 /-!

@@ -39,6 +39,9 @@ public import RoofLean.Lang.BitVecMachineSem
 public import RoofLean.Lang.CompileSemSound
 public import RoofLean.Lang.Verified
 public import RoofLean.Lang.Syntax
+public import RoofLean.Lang.SymbolicExec.Word
+public import RoofLean.Lang.SymbolicExec.BvFrame
+public import RoofLean.Lang.SymbolicExec.MemRep
 public import RoofLean.Lang.Tactic
 public import RoofLean.Examples.SwizzledTranspose
 public import RoofLean.Examples.TiledMfmaGemm

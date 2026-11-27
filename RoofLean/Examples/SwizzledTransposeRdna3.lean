@@ -142,30 +142,9 @@ theorem cost_bound (env : String → Nat) :
   roof_cost using [SwizzledTransposeRdna3.body]
 
 /-- Host-side AMDHSA kernarg buffer (`in_ptr`, `out_ptr`, `M`, `N`). -/
-def mkKernarg (inPtr outPtr : BitVec 64) (m n : BitVec 32) : Nat → BitVec 32 :=
-  let inP := bvSplitPtr64 inPtr
-  let outP := bvSplitPtr64 outPtr
-  fun kaOff =>
-    if kaOff == 0 then inP.1
-    else if kaOff == 4 then inP.2
-    else if kaOff == 8 then outP.1
-    else if kaOff == 12 then outP.2
-    else if kaOff == 16 then m
-    else if kaOff == 20 then n
-    else 0#32
-
-@[roof_simps, simp] private lemma mkKernarg_0 (i o : BitVec 64) (m n : BitVec 32) :
-    mkKernarg i o m n 0 = (bvSplitPtr64 i).1 := by simp [mkKernarg]
-@[roof_simps, simp] private lemma mkKernarg_4 (i o : BitVec 64) (m n : BitVec 32) :
-    mkKernarg i o m n 4 = (bvSplitPtr64 i).2 := by simp [mkKernarg]
-@[roof_simps, simp] private lemma mkKernarg_8 (i o : BitVec 64) (m n : BitVec 32) :
-    mkKernarg i o m n 8 = (bvSplitPtr64 o).1 := by simp [mkKernarg]
-@[roof_simps, simp] private lemma mkKernarg_12 (i o : BitVec 64) (m n : BitVec 32) :
-    mkKernarg i o m n 12 = (bvSplitPtr64 o).2 := by simp [mkKernarg]
-@[roof_simps, simp] private lemma mkKernarg_16 (i o : BitVec 64) (m n : BitVec 32) :
-    mkKernarg i o m n 16 = m := by simp [mkKernarg]
-@[roof_simps, simp] private lemma mkKernarg_20 (i o : BitVec 64) (m n : BitVec 32) :
-    mkKernarg i o m n 20 = n := by simp [mkKernarg]
+@[roof_simps, inline] def mkKernarg (inPtr outPtr : BitVec 64) (m n : BitVec 32) :
+    Nat → BitVec 32 :=
+  packBvKernarg [(0, .u64 inPtr), (8, .u64 outPtr), (16, .u32 m), (20, .u32 n)]
 
 /-- XOR-swizzled 32×32 LDS dword offset (`< 1024`). -/
 @[inline] def swizzled32 (r c : Nat) : Nat :=
@@ -210,94 +189,29 @@ theorem rdna3_swizzle_conflict_free (r c : Fin 32) :
     rw [hfn]
     exact ldsConflictFree32_swizzled_col c
 
-private lemma bv32_ofNat_eq_all (a : Nat) :
-    BitVec.ofNat 32 a + BitVec.ofNat 32 0 = BitVec.ofNat 32 a := by simp
-
-private lemma bv32_add_ofNat (a b : Nat) :
-    BitVec.ofNat 32 a + BitVec.ofNat 32 b = BitVec.ofNat 32 (a + b) := by
-  apply BitVec.eq_of_toNat_eq
-  simp [Nat.add_mod]
-
-private lemma bv32_mul_ofNat (a b : Nat) :
-    BitVec.ofNat 32 a * BitVec.ofNat 32 b = BitVec.ofNat 32 (a * b) := by
-  apply BitVec.eq_of_toNat_eq
-  simp [Nat.mul_mod]
-
-private lemma bv32_shl5_ofNat (a : Nat) :
-    BitVec.ofNat 32 a <<< 5 = BitVec.ofNat 32 (a * 32) := by
-  apply BitVec.eq_of_toNat_eq
-  simp [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
-
 private lemma bv32_tile_off_to64 (rowBase rowOff stride colBase colOff : Nat)
     (hbound : 4 * ((rowBase + rowOff) * stride + colBase + colOff) < 2 ^ 32) :
     ((((BitVec.ofNat 32 rowBase + BitVec.ofNat 32 rowOff) * BitVec.ofNat 32 stride +
         BitVec.ofNat 32 colBase) + BitVec.ofNat 32 colOff) <<< ((2#32).toNat % 32)).zeroExtend 64 =
       BitVec.ofNat 64 (4 * ((rowBase + rowOff) * stride + (colBase + colOff))) := by
-  rw [bv32_add_ofNat rowBase rowOff, bv32_mul_ofNat, bv32_add_ofNat, bv32_add_ofNat]
-  apply BitVec.eq_of_toNat_eq
-  have h2 : (2#32).toNat % 32 = 2 := by decide
-  rw [h2]
-  have hbytes32 : ((rowBase + rowOff) * stride + colBase + colOff) * 4 < 2 ^ 32 := by omega
-  have hbytes64 : 4 * ((rowBase + rowOff) * stride + (colBase + colOff)) < 2 ^ 64 := by omega
-  simp only [BitVec.zeroExtend, BitVec.toNat_setWidth, BitVec.toNat_shiftLeft, BitVec.toNat_ofNat]
-  rw [Nat.shiftLeft_eq _ 2]
-  have hm32 : (((rowBase + rowOff) * stride + colBase + colOff) % 2 ^ 32 * 2 ^ 2) % 2 ^ 32 =
-      ((rowBase + rowOff) * stride + colBase + colOff) * 4 := by
-    rw [Nat.mod_eq_of_lt (by omega : (rowBase + rowOff) * stride + colBase + colOff < 2 ^ 32)]
-    rw [show (2 ^ 2 : Nat) = 4 by decide, Nat.mod_eq_of_lt hbytes32]
-  rw [hm32, Nat.mod_eq_of_lt (by omega : ((rowBase + rowOff) * stride + colBase + colOff) * 4 < 2 ^ 64),
-    Nat.mod_eq_of_lt hbytes64]
-  omega
-
-private lemma tile_cell_lt_2p32 (rows cols rowTile colTile r c : Nat)
-    (hrTile : rowTile < rows) (hcTile : colTile < cols)
-    (hr : r < 32) (hc : c < 32) (hdim : rows * cols < 2 ^ 20) :
-    4 * ((rowTile * 32 + r) * (32 * cols) + colTile * 32 + c) < 2 ^ 32 := by
-  have h1 : rowTile * 32 + r + 1 ≤ 32 * rows := by omega
-  have h2 : colTile * 32 + c < 32 * cols := by omega
-  have hmul : (rowTile * 32 + r + 1) * (32 * cols) ≤ (32 * rows) * (32 * cols) :=
-    Nat.mul_le_mul_right _ h1
-  have hstep : (rowTile * 32 + r) * (32 * cols) + (32 * cols) =
-      (rowTile * 32 + r + 1) * (32 * cols) := by ring
-  have hprod : (32 * rows) * (32 * cols) = 1024 * (rows * cols) := by ring
-  omega
+  roof_bv_word
 
 private lemma bv32_swizzled_lds_row_eq {k : Nat} (hk : k < 32) (l : Fin 32) :
     ((BitVec.ofNat 32 k <<< ((5#32).toNat % 32) + (BitVec.ofNat 32 k ^^^ BitVec.ofNat 32 l.val)) <<<
       ((2#32).toNat % 32)).toNat = 4 * swizzled32 k l.val := by
   have hl := l.isLt
   have hxor_lt : k ^^^ l.val < 32 := xor_lt_32 hk hl
-  have hxor_eq : BitVec.ofNat 32 k ^^^ BitVec.ofNat 32 l.val = BitVec.ofNat 32 (k ^^^ l.val) := by
-    apply BitVec.eq_of_toNat_eq
-    simp [BitVec.toNat_xor, BitVec.toNat_ofNat]
-  have h5 : (5#32).toNat % 32 = 5 := by decide
-  have h2 : (2#32).toNat % 32 = 2 := by decide
-  rw [h5, h2, hxor_eq, bv32_shl5_ofNat, bv32_add_ofNat]
-  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
-  rw [Nat.mod_eq_of_lt (by omega : k * 32 + (k ^^^ l.val) < 2 ^ 32)]
-  rw [Nat.mod_eq_of_lt (by omega : (k * 32 + (k ^^^ l.val)) * 2 ^ 2 < 2 ^ 32)]
-  simp only [swizzled32]
-  omega
+  roof_bv_word [swizzled32]
 
 private lemma bv32_swizzled_lds_col_eq {k : Nat} (hk : k < 32) (l : Fin 32) :
     ((BitVec.ofNat 32 l.val <<< ((5#32).toNat % 32) + (BitVec.ofNat 32 k ^^^ BitVec.ofNat 32 l.val)) <<<
       ((2#32).toNat % 32)).toNat = 4 * swizzled32 l.val k := by
   have hl := l.isLt
   have hxor_lt : l.val ^^^ k < 32 := xor_lt_32 hl hk
-  have hxor_eq : BitVec.ofNat 32 k ^^^ BitVec.ofNat 32 l.val = BitVec.ofNat 32 (l.val ^^^ k) := by
-    apply BitVec.eq_of_toNat_eq
-    simp only [BitVec.toNat_xor, BitVec.toNat_ofNat]
-    rw [Nat.mod_eq_of_lt (by omega : k < 2 ^ 32),
-      Nat.mod_eq_of_lt (by omega : l.val < 2 ^ 32),
-      Nat.mod_eq_of_lt (by omega : (l.val ^^^ k) < 2 ^ 32), Nat.xor_comm]
-  have h5 : (5#32).toNat % 32 = 5 := by decide
-  have h2 : (2#32).toNat % 32 = 2 := by decide
-  rw [h5, h2, hxor_eq, bv32_shl5_ofNat, bv32_add_ofNat]
-  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
-  rw [Nat.mod_eq_of_lt (by omega : l.val * 32 + (l.val ^^^ k) < 2 ^ 32)]
-  rw [Nat.mod_eq_of_lt (by omega : (l.val * 32 + (l.val ^^^ k)) * 2 ^ 2 < 2 ^ 32)]
-  simp only [swizzled32]
-  omega
+  rw [show BitVec.ofNat 32 k ^^^ BitVec.ofNat 32 l.val = BitVec.ofNat 32 (l.val ^^^ k) by
+    roof_bv_word
+    rw [Nat.xor_comm, Nat.mod_eq_of_lt (by omega)]]
+  roof_bv_word [swizzled32]
 
 private lemma lds_row_inj {k : Nat} (_hk : k < 32) :
     ∀ l₁ l₂ : Fin 32, 4 * swizzled32 k l₁.val = 4 * swizzled32 k l₂.val → l₁ = l₂ := by
@@ -306,29 +220,13 @@ private lemma lds_row_inj {k : Nat} (_hk : k < 32) :
   have h1 : k ^^^ l₁.val = k ^^^ l₂.val := by omega
   exact Fin.ext (xor_cancel_left h1)
 
-private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b = c := by
-  apply BitVec.eq_of_toNat_eq
-  have ht := congrArg BitVec.toNat h
-  simp only [BitVec.toNat_add] at ht
-  omega
-
 private lemma outCellAddr64_inj (outPtr : BitVec 64) (bm ti tj r : Nat) :
     ∀ c₁ c₂ : Fin 32,
       outCellAddr64 outPtr bm ti tj r c₁.val = outCellAddr64 outPtr bm ti tj r c₂.val → c₁ = c₂ := by
   intro c₁ c₂ heq
-  have h1 := bv64_add_left_cancel heq
-  have hsplit : ∀ c : Nat, BitVec.ofNat 64 (4 * ((tj * 32 + r) * (32 * bm) + (ti * 32 + c))) =
-      BitVec.ofNat 64 (4 * ((tj * 32 + r) * (32 * bm) + ti * 32)) + BitVec.ofNat 64 (4 * c) := by
-    intro c
-    rw [← BitVec.ofNat_add]
-    congr 1
-    omega
-  rw [hsplit c₁.val, hsplit c₂.val] at h1
-  have h2 := congrArg BitVec.toNat (bv64_add_left_cancel h1)
-  have hc1 : 4 * c₁.val < 2 ^ 64 := by have := c₁.isLt; omega
-  have hc2 : 4 * c₂.val < 2 ^ 64 := by have := c₂.isLt; omega
-  simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hc1, Nat.mod_eq_of_lt hc2] at h2
-  exact Fin.ext (by omega)
+  have hc1 := c₁.isLt; have hc2 := c₂.isLt
+  simp only [outCellAddr64] at heq
+  roof_bv_word at heq
 
 /-- Loop 1 (`load_32x32`) invariant across 32 Wave32 iterations (`r = k = 0..31`). -/
 structure LoadInv (bm bn : Nat) (inPtr outPtr : BitVec 64) (ti tj : Nat)
@@ -395,15 +293,9 @@ theorem swizzledTranspose_rdna3_bv_refines_hbm
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · roof_bv_exec
     refine roofBvWP_forRange (LoadInv bm bn inPtr outPtr ti tj hbmInit) 32 ?_ ?_ ?_
-    · refine ⟨by roof_bv_simp, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, by roof_bv_simp, by roof_bv_simp,
-        fun _ => by roof_bv_simp, fun _ _ hr => by omega⟩
-      all_goals (roof_bv_simp; first | done | rw [bv32_shl5_ofNat])
+    · roof_bv_struct
     · intro k hk stI hInv
-      refine ⟨by
-        rw [hInv.s14, hInv.s15, BitVec.lt_def]
-        simp only [BitVec.toNat_ofNat]
-        rw [Nat.mod_eq_of_lt (by omega : k < 2 ^ 32)]
-        exact hk, ?_⟩
+      refine ⟨by roof_bv_word [hInv.s14, hInv.s15], ?_⟩
       roof_bv_exec [hInv.hbm_eq, hInv.s4, hInv.s5, hInv.s6, hInv.s7,
         hInv.s8, hInv.s9, hInv.s10, hInv.s11, hInv.s14, hInv.s15, hInv.v0]
       have hinBound : ∀ l : Fin 32,
@@ -418,21 +310,8 @@ theorem swizzledTranspose_rdna3_bv_refines_hbm
           ((BitVec.ofNat 32 k <<< ((5#32).toNat % 32) + (BitVec.ofNat 32 k ^^^ BitVec.ofNat 32 l.val)) <<<
             ((2#32).toNat % 32)).toNat = 4 * swizzled32 k l.val :=
         fun l => bv32_swizzled_lds_row_eq hk l
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · roof_bv_simp [hInv.hbm_eq]
-      · roof_bv_simp [hInv.s4]
-      · roof_bv_simp [hInv.s5]
-      · roof_bv_simp [hInv.s6]
-      · roof_bv_simp [hInv.s7]
-      · roof_bv_simp [hInv.s8]
-      · roof_bv_simp [hInv.s9]
-      · roof_bv_simp [hInv.s10]
-      · roof_bv_simp [hInv.s11]
-      · roof_bv_simp [hInv.s14, bv32_add_ofNat]
-      · roof_bv_simp [hInv.s15]
-      · intro l; roof_bv_simp [hInv.v0]
-      · intro r c hrc
-        roof_bv_simp
+      roof_bv_frame hInv
+      · intro hrc
         by_cases hrk : r = k
         · subst hrk
           have hloc : ((BitVec.ofNat 32 r <<< ((5#32).toNat % 32) +
@@ -449,39 +328,23 @@ theorem swizzledTranspose_rdna3_bv_refines_hbm
           rw [← hloc, bvWriteLanesNat_eq_of_inj _ _ _ hInj c]
           simp only [inCellAddr64, hinOff c]
         · rw [bvWriteLanesNat_outside]
-          · exact hInv.lds_rows r c (by omega)
+          · exact hprev (by omega)
           · intro l heq
             rw [hldsOff l] at heq
             have hlt : r < 32 := by omega
             have hl := l.isLt
             simp only [swizzled32] at heq
-            have hr_div : (r * 32 + (r ^^^ c.val)) / 32 = r := by
-              have : r ^^^ c.val < 32 := xor_lt_32 hlt c.isLt
-              omega
-            have hl_div : (k * 32 + (k ^^^ l.val)) / 32 = k := by
-              have : k ^^^ l.val < 32 := xor_lt_32 hk hl
-              omega
+            have : r ^^^ c.val < 32 := xor_lt_32 hlt c.isLt
+            have : k ^^^ l.val < 32 := xor_lt_32 hk hl
             omega
     · intro stN hLInv
       refine ⟨by rw [hLInv.s14, hLInv.s15]; decide, ?_⟩
       roof_bv_exec
       refine roofBvWP_forRange (StoreInv bm bn inPtr outPtr ti tj hbmInit stN.lds) 32 ?_ ?_ ?_
-      · refine ⟨by roof_bv_simp, ?_, ?_, ?_, ?_, ?_, by roof_bv_simp, ?_, fun l => ?_,
-          fun _ _ hr => by omega, fun a _ => ?_⟩
-        · roof_bv_simp [hLInv.s6]
-        · roof_bv_simp [hLInv.s7]
-        · roof_bv_simp [hLInv.s8]
-        · roof_bv_simp [hLInv.s10]
-        · roof_bv_simp [hLInv.s11]
-        · roof_bv_simp [hLInv.s15]
-        · roof_bv_simp [hLInv.v0]
-        · roof_bv_simp [hLInv.hbm_eq]
+      · roof_bv_struct using [hLInv.s6, hLInv.s7, hLInv.s8, hLInv.s10,
+          hLInv.s11, hLInv.s15, hLInv.v0, hLInv.hbm_eq]
       · intro k hk stI hInv
-        refine ⟨by
-          rw [hInv.s14, hInv.s15, BitVec.lt_def]
-          simp only [BitVec.toNat_ofNat]
-          rw [Nat.mod_eq_of_lt (by omega : k < 2 ^ 32)]
-          exact hk, ?_⟩
+        refine ⟨by roof_bv_word [hInv.s14, hInv.s15], ?_⟩
         roof_bv_exec [hInv.lds_eq, hInv.s6, hInv.s7, hInv.s8, hInv.s10, hInv.s11, hInv.s14, hInv.s15, hInv.v0]
         have houtBound : ∀ l : Fin 32,
             4 * ((tj * 32 + k) * (32 * bm) + ti * 32 + l.val) < 2 ^ 32 :=
@@ -505,18 +368,8 @@ theorem swizzledTranspose_rdna3_bv_refines_hbm
           intro l₁ l₂ heq
           rw [houtOff l₁, houtOff l₂] at heq
           exact outCellAddr64_inj outPtr bm ti tj k l₁ l₂ heq
-        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-        · roof_bv_simp [hInv.lds_eq]
-        · roof_bv_simp [hInv.s6]
-        · roof_bv_simp [hInv.s7]
-        · roof_bv_simp [hInv.s8]
-        · roof_bv_simp [hInv.s10]
-        · roof_bv_simp [hInv.s11]
-        · roof_bv_simp [hInv.s14, bv32_add_ofNat]
-        · roof_bv_simp [hInv.s15]
-        · intro l; roof_bv_simp [hInv.v0]
-        · intro r c hrc
-          roof_bv_simp
+        roof_bv_frame hInv
+        · intro hrc
           by_cases hrk : r = k
           · subst hrk
             have hloc : outCellAddr64 outPtr bm ti tj r c.val =
@@ -526,36 +379,26 @@ theorem swizzledTranspose_rdna3_bv_refines_hbm
             rw [hloc, bvWriteLanes_eq_of_inj _ _ _ hOutInj c]
             rw [hldsReadOff c, hLInv.lds_rows c.val ⟨r, hk⟩ c.isLt]
           · rw [bvWriteLanes_outside]
-            · exact hInv.hbm_rows r c (by omega)
+            · exact hprev (by omega)
             · intro l heq
               rw [houtOff l] at heq
-              change outCellAddr64 outPtr bm ti tj k l.val = outCellAddr64 outPtr bm ti tj r c.val at heq
-              have h1 := bv64_add_left_cancel heq
-              have h2 := congrArg BitVec.toNat h1
-              have hb1 : 4 * ((tj * 32 + k) * (32 * bm) + (ti * 32 + l.val)) < 2 ^ 64 := by
-                have := houtBound l; omega
-              have hb2 : 4 * ((tj * 32 + r) * (32 * bm) + (ti * 32 + c.val)) < 2 ^ 64 := by
-                have := tile_cell_lt_2p32 bn bm tj ti r c.val htj hti (by omega : r < 32) c.isLt
-                  (by rw [Nat.mul_comm]; exact hdim)
-                omega
-              simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb1, Nat.mod_eq_of_lt hb2] at h2
-              have hdiv : ∀ x y : Nat, y < 32 * bm → (x * (32 * bm) + y) / (32 * bm) = x := by
-                intro x y hy
-                rw [Nat.mul_comm x (32 * bm), Nat.mul_add_div (by omega : 0 < 32 * bm),
-                  Nat.div_eq_of_lt hy, Nat.add_zero]
-              have hk_row := congrArg (· / (32 * bm)) (by omega :
-                (tj * 32 + k) * (32 * bm) + (ti * 32 + l.val) =
-                (tj * 32 + r) * (32 * bm) + (ti * 32 + c.val))
-              rw [hdiv (tj * 32 + k) (ti * 32 + l.val) (by have := l.isLt; omega),
-                  hdiv (tj * 32 + r) (ti * 32 + c.val) (by have := c.isLt; omega)] at hk_row
-              exact hrk (by omega)
-        · intro a ha
-          roof_bv_simp
-          rw [bvWriteLanes_outside]
-          · exact hInv.hbm_frame a (fun r c hr => ha r c (by omega))
-          · intro l heq
-            rw [houtOff l] at heq
+              have hr_lt : r < 32 := by omega
+              have ht : Tile2DRep 32 32 (32 * bm) (tj * 32) (ti * 32) outPtr := ⟨by omega, by
+                have h2p32 : 4 * (32 * bn * (32 * bm)) ≤ 2 ^ 64 := by
+                  rw [show 4 * (32 * bn * (32 * bm)) = 4096 * (bm * bn) by ring]
+                  omega
+                calc 4 * ((tj * 32 + 32) * (32 * bm))
+                    ≤ 4 * ((bn * 32) * (32 * bm)) := Nat.mul_le_mul_left 4 (Nat.mul_le_mul_right _ (by omega))
+                  _ = 4 * (32 * bn * (32 * bm)) := by ring_nf
+                  _ ≤ 2 ^ 64 := h2p32⟩
+              exact hrk ((ht.cell_eq_iff hk l.isLt hr_lt c.isLt).mp (by
+                simpa [outCellAddr64, tile2DAddr64] using heq)).1.symm
+        · intro ha
+          have ha' : ∀ l : Fin 32,
+              outPtr + BitVec.ofNat 64 (4 * ((tj * 32 + k) * (32 * bm) + (ti * 32 + l.val))) ≠ a := by
+            intro l heq
             exact ha k l (by omega) heq.symm
+          roof_mem_frame [houtOff, ha', hprev (fun r c hr => ha r c (by omega))]
       · intro stF hFInv
         refine ⟨by rw [hFInv.s14, hFInv.s15]; decide, ?_⟩
         roof_bv_simp
