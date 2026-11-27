@@ -8,6 +8,7 @@ module
 public import RoofLean.Lang.Core
 public import RoofLean.Layout.Swizzle
 public import RoofLean.AMDGPU.Cdna3
+public import RoofLean.AMDGPU.Rdna3DecodeCore
 public import RoofLean.AMDGPU.LdsAudit
 
 /-!
@@ -48,7 +49,7 @@ def valuSrcSgprCount (xs : List GValuSrc) : Nat :=
 
 /-- Static well-formedness & zero-bank-conflict LDS / coalesced HBM layout predicate over `GStmt`. -/
 def GLayoutSafe : GStmt → Prop
-  | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => True
+  | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => True
   | .letScalar dst op src0 src1 =>
       dst ≤ 101 ∧
       (match op with
@@ -79,6 +80,11 @@ def GLayoutSafe : GStmt → Prop
            3 ≤ srcs.length ∧ valuSrcSgprCount (srcs.take 3) ≤ 1)
   | .mfma accDst srcA srcB accSrc m n k _ =>
       accDst.count = 4 ∧ srcA.count = 2 ∧ srcB.count = 2 ∧ accSrc.count = 4 ∧
+      0 < m ∧ 0 < n ∧ 0 < k
+  | .wmma dst srcA srcB accSrc m n k _ =>
+      dst.kind = .vgpr ∧ srcA.kind = .vgpr ∧ srcB.kind = .vgpr ∧ accSrc.kind = .vgpr ∧
+      dst.count = 8 ∧ srcA.count = 8 ∧ srcB.count = 8 ∧ accSrc.count = 8 ∧
+      dst.base + 8 ≤ 256 ∧ srcA.base + 8 ≤ 256 ∧ srcB.base + 8 ≤ 256 ∧ accSrc.base + 8 ≤ 256 ∧
       0 < m ∧ 0 < n ∧ 0 < k
   | .hbmLoad dst addrVgpr srsrc soffset width tx elems =>
       0 < tx ∧ 0 < elems ∧ dst.kind ≠ .sgpr ∧ dst.count = width.dwords ∧
@@ -134,8 +140,10 @@ def GAbiValid (k : GKernel) : Prop :=
     k.maxFlatWorkgroupSize ∧
   allKernArgsValid k.abi.kernargBytes k.abi.args
 
-/-- MI300X CDNA3 wave64 hardware realizability: zero scratch spills, LDS fit, register limits,
-and minimum wave64 SIMD occupancy `minWaves`. -/
+theorem gfx942_beq_gfx1100_false : (("gfx942" : String) == "gfx1100") = false := by decide
+
+/-- Multi-arch (`gfx942` CDNA3 Wave64 and `gfx1100` RDNA3 Wave32) hardware realizability:
+zero scratch spills, LDS fit, register limits, and minimum SIMD occupancy `minWaves`. -/
 def GRealizable (k : GKernel) (minWaves : ℕ := 1) : Prop :=
   k.scratchBytes = 0 ∧
   k.ldsBytes ≤ cdna3LdsBytesMax ∧
@@ -143,10 +151,15 @@ def GRealizable (k : GKernel) (minWaves : ℕ := 1) : Prop :=
   k.usedAgprs ≤ k.agprCount ∧
   k.usedSgprs ≤ k.sgprCount ∧
   k.vgprCount ≤ 256 ∧
-  k.agprCount ≤ 256 ∧
-  k.vgprCount + k.agprCount ≤ cdna3TotalVecRegsPerSimd ∧
-  k.sgprCount ≤ cdna3MaxSgprs ∧
-  minWaves ≤ cdna3WavesPerSimd k.vgprCount k.agprCount k.sgprCount
+  if k.arch == "gfx1100" then
+    k.agprCount = 0 ∧
+    k.sgprCount ≤ rdna3MaxSgprs ∧
+    minWaves ≤ rdna3WavesPerSimd k.vgprCount k.wavefrontSize
+  else
+    k.agprCount ≤ 256 ∧
+    k.vgprCount + k.agprCount ≤ cdna3TotalVecRegsPerSimd ∧
+    k.sgprCount ≤ cdna3MaxSgprs ∧
+    minWaves ≤ cdna3WavesPerSimd k.vgprCount k.agprCount k.sgprCount
 
 /-- Standard MI300X conflict-free 8×8 `b128` XOR swizzle theorem imported from `LdsAudit`. -/
 theorem layout_b128_xor_conflict_free :

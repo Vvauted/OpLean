@@ -98,6 +98,8 @@ theorem writeLanes_outside {W : Nat} (mem : Nat → Nat) (addr val : Fin W → N
     simp [hout l]
   rw [hnone]
 
+attribute [irreducible] writeLanes
+
 /-- Multi-dword (`b32` / `b64` / `b128`) multi-lane write to byte-addressed word memory. -/
 def writeLanesWidth {W : Nat} (w : GWidth) (mem : Nat → Nat) (baseAddr : Fin W → Nat)
     (readVal : Fin W → Nat → Nat) : Nat → Nat :=
@@ -273,6 +275,9 @@ def execCdna3Instr {W : Nat} (ins : Cdna3Instr) (st : Cdna3WaveState W) : Cdna3W
   | .vMfma _ vdst srcA srcB accSrc =>
       writeSpanDwords st vdst 1 (fun l _ =>
         readSpanDword st accSrc l 0 + readSpanDword st srcA l 0 * readSpanDword st srcB l 0)
+  | .vWmma _ vdst srcA srcB accSrc =>
+      writeSpanDwords st vdst 1 (fun l _ =>
+        readSpanDword st accSrc l 0 + readSpanDword st srcA l 0 * readSpanDword st srcB l 0)
   | .globalLoad width vdst vaddr saddr offset =>
       let basePtr := addr64 (st.sgprs saddr) (st.sgprs (saddr + 1)) + offset
       writeSpanDwords st vdst width.dwords (fun l d =>
@@ -307,7 +312,7 @@ def execCdna3Instr {W : Nat} (ins : Cdna3Instr) (st : Cdna3WaveState W) : Cdna3W
         (fun l => st.vgprs l addr + offset)
         (fun l d => readSpanDword st src l d)
       { st with lds := nextLds }
-  | .sWaitcnt .. | .sBarrier | .sNop | .sEndpgm
+  | .sWaitcnt .. | .sWaitcntVscnt _ | .sBarrier | .sNop | .sEndpgm
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => st
 
 /-- Execute one `Cdna3Block`'s instruction sequence, returning updated state and optional branch target block ID. -/

@@ -216,6 +216,8 @@ inductive GStmt where
   | valuOp (dst : GRegSpan) (op : GValuOp) (srcs : List GValuSrc) (flopsPerLane : Nat := 1)
   | mfma (accDst srcA srcB accSrc : GRegSpan) (m n k : Nat)
       (mnemonic : String := "v_mfma_f32_16x16x16_bf16")
+  | wmma (dst srcA srcB accSrc : GRegSpan) (m n k : Nat)
+      (mnemonic : String := "v_wmma_f32_16x16x16_bf16")
   | hbmLoad (dst : GRegSpan) (addrVgpr srsrc soffset : Nat) (width : GWidth)
       (coalescedTx elems : Nat)
   | hbmLoadToLds (addrVgpr srsrc soffset ldsOff : Nat) (width : GWidth)
@@ -233,6 +235,7 @@ inductive GStmt where
   | waitVm (k : Nat)
   | waitLgkm (k : Nat)
   | waitBoth (vm lgkm : Nat)
+  | waitVs (k : Nat)
   | barrier
   | ifScalar (tag : String) (condSgpr : Nat) (thenBr elseBr : GStmt)
   | predSplit (tag : String) (condSgpr : Nat) (thenCont elseCont : GStmt)
@@ -281,6 +284,8 @@ def atomicSbOp? : GStmt → Option SbOp
   | .valuOp dst _ srcs _ => some (.valuOrMfma (srcs.flatMap GValuSrc.toSbRegs) dst.toSbRegs)
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       some (.valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) accDst.toSbRegs)
+  | .wmma dst srcA srcB accSrc _ _ _ _ =>
+      some (.valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) dst.toSbRegs)
   | .hbmLoad dst addrVgpr srsrc soffset _ _ _ =>
       some (.issueVm (addrVgpr :: srsrcRegs srsrc ++ [2000 + soffset]) dst.toSbRegs false)
   | .hbmLoadToLds addrVgpr srsrc soffset _ _ _ _ =>
@@ -298,6 +303,7 @@ def atomicSbOp? : GStmt → Option SbOp
   | .waitVm k => some (.waitcnt k 65535)
   | .waitLgkm k => some (.waitcnt 65535 k)
   | .waitBoth vm lgkm => some (.waitcnt vm lgkm)
+  | .waitVs _ => some (.valuOrMfma [] [])
   | .barrier => some .sBarrier
   | _ => none
 
@@ -306,12 +312,15 @@ def maxList (xs : List Nat) : Nat :=
 
 /-- 1-based VGPR watermark touched by any instruction in the statement. -/
 def maxVgprUsed : GStmt → Nat
-  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
+  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => 0
   | .seq s₁ s₂ => Nat.max s₁.maxVgprUsed s₂.maxVgprUsed
   | .valu dst _ srcs _ => Nat.max dst.maxVgprEnd (maxList (srcs.map GRegSpan.maxVgprEnd))
   | .valuOp dst _ srcs _ => Nat.max dst.maxVgprEnd (maxList (srcs.map GValuSrc.maxVgprEnd))
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       Nat.max accDst.maxVgprEnd
+        (Nat.max srcA.maxVgprEnd (Nat.max srcB.maxVgprEnd accSrc.maxVgprEnd))
+  | .wmma dst srcA srcB accSrc _ _ _ _ =>
+      Nat.max dst.maxVgprEnd
         (Nat.max srcA.maxVgprEnd (Nat.max srcB.maxVgprEnd accSrc.maxVgprEnd))
   | .hbmLoad dst addrVgpr .. => Nat.max dst.maxVgprEnd (addrVgpr + 1)
   | .hbmLoadToLds addrVgpr .. => addrVgpr + 1
@@ -330,12 +339,15 @@ def maxVgprUsed : GStmt → Nat
 
 /-- 1-based AGPR watermark touched by any instruction in the statement. -/
 def maxAgprUsed : GStmt → Nat
-  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
+  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => 0
   | .seq s₁ s₂ => Nat.max s₁.maxAgprUsed s₂.maxAgprUsed
   | .valu dst _ srcs _ => Nat.max dst.maxAgprEnd (maxList (srcs.map GRegSpan.maxAgprEnd))
   | .valuOp dst _ srcs _ => Nat.max dst.maxAgprEnd (maxList (srcs.map GValuSrc.maxAgprEnd))
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       Nat.max accDst.maxAgprEnd
+        (Nat.max srcA.maxAgprEnd (Nat.max srcB.maxAgprEnd accSrc.maxAgprEnd))
+  | .wmma dst srcA srcB accSrc _ _ _ _ =>
+      Nat.max dst.maxAgprEnd
         (Nat.max srcA.maxAgprEnd (Nat.max srcB.maxAgprEnd accSrc.maxAgprEnd))
   | .hbmLoad dst .. => dst.maxAgprEnd
   | .hbmLoadToLds .. => 0
@@ -354,7 +366,7 @@ def maxAgprUsed : GStmt → Nat
 
 /-- 1-based SGPR watermark touched by any instruction or loop/branch header in the statement. -/
 def maxSgprUsed : GStmt → Nat
-  | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .barrier => 0
+  | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => 0
   | .seq s₁ s₂ => Nat.max s₁.maxSgprUsed s₂.maxSgprUsed
   | .letScalar dst .mov src0 _ => Nat.max (dst + 1) (src0 + 1)
   | .letScalar dst .add src0 src1 => Nat.max (dst + 1) (Nat.max (src0 + 1) (src1 + 1))
@@ -369,6 +381,9 @@ def maxSgprUsed : GStmt → Nat
   | .valuOp dst _ srcs _ => Nat.max dst.maxSgprEnd (maxList (srcs.map GValuSrc.maxSgprEnd))
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       Nat.max accDst.maxSgprEnd
+        (Nat.max srcA.maxSgprEnd (Nat.max srcB.maxSgprEnd accSrc.maxSgprEnd))
+  | .wmma dst srcA srcB accSrc _ _ _ _ =>
+      Nat.max dst.maxSgprEnd
         (Nat.max srcA.maxSgprEnd (Nat.max srcB.maxSgprEnd accSrc.maxSgprEnd))
   | .hbmLoad _ _ srsrc soffset .. => Nat.max (srsrc + 4) (soffset + 1)
   | .hbmLoadToLds _ srsrc soffset .. => Nat.max (srsrc + 4) (soffset + 1)

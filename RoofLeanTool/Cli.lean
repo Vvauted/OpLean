@@ -91,6 +91,7 @@ private def printUsage : IO Unit := do
   IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json] [--no-lean] [--check-relax]"
   IO.println "  reconcile-ncu --spec FILE [--from-csv FILE] [--max-hbm-overhead F] [--min-hbm-ratio F] [--json] [-- <cmd...>]"
   IO.println "  gen-cdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
+  IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  emit-co (--list | --all [--out DIR] | <kernel> [--out FILE]) [--isa FILE]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
 
@@ -227,7 +228,18 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       if pa.pos.size != 1 then eprintln "audit-amdgpu requires <target_file>"; return 2
       let targetFile := System.FilePath.mk pa.pos[0]!
       let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOut.toString)
-      let isaTable := System.FilePath.mk (pa.getOpt "--isa" |>.getD defaultIsa.toString)
+      let isaTable ←
+        match pa.getOpt "--isa" with
+        | some p => pure (System.FilePath.mk p)
+        | none =>
+            if (targetFile.extension.getD "").toLower == "co" then
+              let arch ← peekAmdgpuElfArch targetFile
+              if arch == "gfx1100" then
+                pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
+              else
+                pure defaultIsa
+            else
+              pure defaultIsa
       let res ← auditAmdgpu targetFile outDir isaTable (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot
       if pa.hasFlag "--json" then
         IO.println res.toJson.pretty
@@ -308,6 +320,22 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         return 0
       catch err =>
         eprintln s!"[gen-cdna3-isa] ERROR: {err}"
+        return 2
+
+  | "gen-rdna3-isa" =>
+      let pa ← match parseCliArgs rest ["--xml", "--zip", "--out-json", "--out-lean"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      let xml? := (pa.getOpt "--xml").map System.FilePath.mk
+      let zip? := (pa.getOpt "--zip").map System.FilePath.mk
+      let defaultRdna3Isa := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+      let outJson := System.FilePath.mk (pa.getOpt "--out-json" |>.getD defaultRdna3Isa.toString)
+      let outLean := System.FilePath.mk (pa.getOpt "--out-lean" |>.getD (repoRoot / "RoofLean" / "AMDGPU" / "Rdna3IsaSpec.lean").toString)
+      try
+        let (cnt, encs, sha) ← runGenRdna3Isa xml? zip? outJson outLean
+        IO.println s!"Generated {outJson} and {outLean}; {cnt} instructions, {encs} encodings, sha256={sha}."
+        return 0
+      catch err =>
+        eprintln s!"[gen-rdna3-isa] ERROR: {err}"
         return 2
 
   | "emit-co" =>

@@ -7,6 +7,10 @@ import RoofLean.Examples.SwizzledTranspose
 import RoofLean.Examples.TiledMfmaGemm
 import RoofLean.Examples.FlashAttentionKernel
 import RoofLean.Examples.AllReduceKernel
+import RoofLean.Lang.BitVecMachineSem
+import RoofLean.Examples.AllReduceRdna3
+import RoofLean.Examples.SwizzledTransposeRdna3
+import RoofLean.Examples.WmmaGemmRdna3
 import RoofLeanTool.Common
 import RoofLeanTool.AmdgpuCoEmitter
 
@@ -33,6 +37,9 @@ def verifiedCatalog : List (String × VerifiedKernel) :=
   , ("tiled_mfma_gemm", RoofLean.Examples.TiledMfmaGemm.verified)
   , ("flash_attention", RoofLean.Examples.FlashAttentionKernel.verified)
   , ("all_reduce", RoofLean.Examples.AllReduceKernel.verified)
+  , ("all_reduce_rdna3", RoofLean.Examples.AllReduceRdna3.verified)
+  , ("swizzled_transpose_rdna3", RoofLean.Examples.SwizzledTransposeRdna3.verified)
+  , ("wmma_gemm_rdna3", RoofLean.Examples.WmmaGemmRdna3.verified)
   ]
 
 /-- Proof-gated emission: consumes a `VerifiedKernel`, anchors its machine-checked proofs,
@@ -144,6 +151,94 @@ def runSelfTests : IO Unit := do
   expectEq (stF_0.hbm 0xDEAD0) (aHbm 0xDEAD0) "AllReduce mode=0 sentinel frame"
   IO.println "[rooflean_emit] self-test all_reduce (mode=1 and mode=0 across 64 lanes) ... ok"
 
+  -- 5. AllReduceRdna3 (gfx1100 Wave32, 64-bit pointer arithmetic, mode=1 and mode=0)
+  let arXPtr : BitVec 64 := 0x100001000#64
+  let arYPtr : BitVec 64 := 0x100002000#64
+  let arSPtr : BitVec 64 := 0x100003000#64
+  let arOPtr : BitVec 64 := 0x100004000#64
+  let arWgX : Nat := 1
+  let arHbm : BitVec 64 → BitVec 32 := fun a => BitVec.ofNat 32 (((a.toNat / 4) % 23) + 1)
+  let arKa1 := RoofLean.Examples.AllReduceRdna3.mkKernarg arXPtr arYPtr arSPtr arOPtr 1#32 64#32
+  let arSt0_1 := abiInitBvWaveState 32 RoofLean.Examples.AllReduceRdna3.kernel.abi arHbm arKa1
+    (BitVec.ofNat 32 arWgX) 0#32 0#32
+  let some arStF_1 := runBvProgram RoofLean.Examples.AllReduceRdna3.compiled 200 arSt0_1
+    | throw (IO.userError "AllReduceRdna3 mode=1 runBvProgram timed out")
+  for l in List.finRange 32 do
+    let byteOff := BitVec.ofNat 64 (4 * (arWgX * 32 + l.val))
+    let expVal := (arHbm (arXPtr + byteOff) + arHbm (arYPtr + byteOff)) * arHbm (arSPtr + byteOff)
+    expectEq (arStF_1.hbm (arOPtr + byteOff)).toNat expVal.toNat s!"AllReduceRdna3 mode=1 lane {l.val}"
+  expectEq (arStF_1.hbm 0x1000DEAD0#64).toNat (arHbm 0x1000DEAD0#64).toNat "AllReduceRdna3 mode=1 sentinel frame"
+  let arKa0 := RoofLean.Examples.AllReduceRdna3.mkKernarg arXPtr arYPtr arSPtr arOPtr 0#32 64#32
+  let arSt0_0 := abiInitBvWaveState 32 RoofLean.Examples.AllReduceRdna3.kernel.abi arHbm arKa0
+    (BitVec.ofNat 32 arWgX) 0#32 0#32
+  let some arStF_0 := runBvProgram RoofLean.Examples.AllReduceRdna3.compiled 200 arSt0_0
+    | throw (IO.userError "AllReduceRdna3 mode=0 runBvProgram timed out")
+  for l in List.finRange 32 do
+    let byteOff := BitVec.ofNat 64 (4 * (arWgX * 32 + l.val))
+    let expVal := arHbm (arXPtr + byteOff) + arHbm (arYPtr + byteOff)
+    expectEq (arStF_0.hbm (arOPtr + byteOff)).toNat expVal.toNat s!"AllReduceRdna3 mode=0 lane {l.val}"
+  expectEq (arStF_0.hbm 0x1000DEAD0#64).toNat (arHbm 0x1000DEAD0#64).toNat "AllReduceRdna3 mode=0 sentinel frame"
+  IO.println "[rooflean_emit] self-test all_reduce_rdna3 (mode=1 and mode=0 across 32 lanes) ... ok"
+
+  -- 6. SwizzledTransposeRdna3 (gfx1100 Wave32, 32x32 XOR-swizzled tile at wgX=1, wgY=0 of 64x64)
+  let trRInPtr : BitVec 64 := 0x200001000#64
+  let trROutPtr : BitVec 64 := 0x200020000#64
+  let trRM := 64
+  let trRN := 64
+  let trRWgX := 1
+  let trRWgY := 0
+  let trRHbm : BitVec 64 → BitVec 32 := fun a => BitVec.ofNat 32 (((a.toNat / 4) % 997) + 3)
+  let trRKa := RoofLean.Examples.SwizzledTransposeRdna3.mkKernarg trRInPtr trROutPtr
+    (BitVec.ofNat 32 trRM) (BitVec.ofNat 32 trRN)
+  let trRSt0 := abiInitBvWaveState 32 RoofLean.Examples.SwizzledTransposeRdna3.kernel.abi trRHbm trRKa
+    (BitVec.ofNat 32 trRWgX) (BitVec.ofNat 32 trRWgY) 0#32
+  let some trRStF := runBvProgram RoofLean.Examples.SwizzledTransposeRdna3.compiled 5000 trRSt0
+    | throw (IO.userError "SwizzledTransposeRdna3 runBvProgram timed out")
+  for r in List.range 32 do
+    for c in List.range 32 do
+      let gr := trRWgY * 32 + r
+      let gc := trRWgX * 32 + c
+      expectEq
+        (trRStF.hbm (trROutPtr + BitVec.ofNat 64 (4 * (gc * trRM + gr)))).toNat
+        (trRHbm (trRInPtr + BitVec.ofNat 64 (4 * (gr * trRN + gc)))).toNat
+        s!"SwizzledTransposeRdna3 ({r},{c})"
+  expectEq (trRStF.hbm 0x2000DEAD0#64).toNat (trRHbm 0x2000DEAD0#64).toNat "SwizzledTransposeRdna3 sentinel frame"
+  IO.println "[rooflean_emit] self-test swizzled_transpose_rdna3 (32x32=1024 dwords) ... ok"
+
+  -- 7. WmmaGemmRdna3 (gfx1100 Wave32, 16x16x16 IEEE-754 BF16->FP32 WMMA)
+  let wAPtr : BitVec 64 := 0x300001000#64
+  let wBPtr : BitVec 64 := 0x300002000#64
+  let wDPtr : BitVec 64 := 0x300003000#64
+  let wA (r k : Nat) : Nat := (r + k) % 7 + 1
+  let wB (k c : Nat) : Nat := (2 * k + c) % 5 + 1
+  let wHbm : BitVec 64 → BitVec 32 := fun a =>
+    let an := a.toNat
+    if wAPtr.toNat ≤ an && an < wAPtr.toNat + 512 && (an - wAPtr.toNat) % 4 == 0 then
+      let idx := (an - wAPtr.toNat) / 4
+      let r := idx / 8
+      let p := idx % 8
+      packBf16Pair (natToBf16Bits (wA r (2 * p))) (natToBf16Bits (wA r (2 * p + 1)))
+    else if wBPtr.toNat ≤ an && an < wBPtr.toNat + 512 && (an - wBPtr.toNat) % 4 == 0 then
+      let idx := (an - wBPtr.toNat) / 4
+      let c := idx / 8
+      let p := idx % 8
+      packBf16Pair (natToBf16Bits (wB (2 * p) c)) (natToBf16Bits (wB (2 * p + 1) c))
+    else
+      BitVec.ofNat 32 (((an / 4) % 31) + 1)
+  let wKa := RoofLean.Examples.WmmaGemmRdna3.mkKernarg wAPtr wBPtr wDPtr
+  let wSt0 := abiInitBvWaveState 32 RoofLean.Examples.WmmaGemmRdna3.kernel.abi wHbm wKa 0#32 0#32 0#32
+  let some wStF := runBvProgram RoofLean.Examples.WmmaGemmRdna3.compiled 200 wSt0
+    | throw (IO.userError "WmmaGemmRdna3 runBvProgram timed out")
+  for r in List.range 16 do
+    for c in List.range 16 do
+      let expSum := (List.range 16).foldl (fun acc k => acc + wA r k * wB k c) 0
+      expectEq
+        (wStF.hbm (wDPtr + BitVec.ofNat 64 (4 * (r * 16 + c)))).toNat
+        (natToF32Bits expSum).toNat
+        s!"WmmaGemmRdna3 ({r},{c})"
+  expectEq (wStF.hbm 0x3000DEAD0#64).toNat (wHbm 0x3000DEAD0#64).toNat "WmmaGemmRdna3 sentinel frame"
+  IO.println "[rooflean_emit] self-test wmma_gemm_rdna3 (16x16x16 BF16->FP32 WMMA=256 elems) ... ok"
+
 private def printUsage : IO Unit := do
   IO.println "RoofLean Proof-Gated Verified CDNA3 .co Binary Emitter"
   IO.println ""
@@ -219,13 +314,19 @@ def main (args : List String) : IO UInt32 := do
       IO.println s!"{slug}\t{vk.kernel.name}\tvgpr={vk.kernel.vgprCount}\tagpr={vk.kernel.agprCount}\tsgpr={vk.kernel.sgprCount}\tlds={vk.kernel.ldsBytes}B\tkargs={vk.kernel.abi.args.length}\tmin_waves={vk.minWaves}"
     return 0
   let repoRoot ← RoofLeanTool.discoverRepoRoot
-  let isaPath := System.FilePath.mk
-    (isaOpt.getD (repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json").toString)
+  let isaFor (vk : RoofLean.Lang.VerifiedKernel) : System.FilePath :=
+    match isaOpt with
+    | some p => System.FilePath.mk p
+    | none =>
+        if vk.kernel.arch == "gfx1100" then
+          repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+        else
+          repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
   if allFlag then
     let outDir := System.FilePath.mk (outOpt.getD "/tmp/rooflean_verified_co")
     for (slug, vk) in RoofLean.EmitVerified.verifiedCatalog do
       let outPath := outDir / s!"{slug}_verified.co"
-      let rep ← RoofLean.EmitVerified.emitVerifiedKernel vk isaPath outPath
+      let rep ← RoofLean.EmitVerified.emitVerifiedKernel vk (isaFor vk) outPath
       RoofLean.EmitVerified.printReport slug vk rep
     return 0
   match nameOpt with
@@ -244,6 +345,6 @@ def main (args : List String) : IO UInt32 := do
       | some (slug, vk) =>
           let defaultOut := System.FilePath.mk s!"/tmp/rooflean_verified_co/{slug}_verified.co"
           let outPath := System.FilePath.mk (outOpt.getD defaultOut.toString)
-          let rep ← RoofLean.EmitVerified.emitVerifiedKernel vk isaPath outPath
+          let rep ← RoofLean.EmitVerified.emitVerifiedKernel vk (isaFor vk) outPath
           RoofLean.EmitVerified.printReport slug vk rep
           return 0

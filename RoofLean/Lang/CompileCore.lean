@@ -33,6 +33,7 @@ inductive Cdna3Instr where
   | dsRead (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
   | dsWrite (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
   | vMfma (mnemonic : String) (vdst srcA srcB accSrc : GRegSpan)
+  | vWmma (mnemonic : String) (vdst srcA srcB accSrc : GRegSpan)
   | vAlu (op : GValuOp) (dst : GRegSpan) (srcs : List GRegSpan)
   | vAluOp (op : GValuOp) (dst : GRegSpan) (srcs : List GValuSrc)
   | sMovB32 (dst src0 : Nat)
@@ -49,6 +50,7 @@ inductive Cdna3Instr where
   | sCbranchScc0 (targetBlock : Nat)
   | sBranch (targetBlock : Nat)
   | sWaitcnt (vm lgkm : Nat)
+  | sWaitcntVscnt (vscnt : Nat)
   | sBarrier
   | sEndpgm
   | sNop
@@ -97,6 +99,7 @@ def mnemonic : Cdna3Instr → String
   | .dsWrite .b64 .. => "ds_write_b64"
   | .dsWrite .b128 .. => "ds_write_b128"
   | .vMfma m .. => m
+  | .vWmma m .. => m
   | .vAlu op .. => valuMnemonic op
   | .vAluOp op .. => valuMnemonic op
   | .sMovB32 .. => "s_mov_b32"
@@ -113,9 +116,35 @@ def mnemonic : Cdna3Instr → String
   | .sCbranchScc0 _ => "s_cbranch_scc0"
   | .sBranch _ => "s_branch"
   | .sWaitcnt .. => "s_waitcnt"
+  | .sWaitcntVscnt _ => "s_waitcnt_vscnt"
   | .sBarrier => "s_barrier"
   | .sEndpgm => "s_endpgm"
   | .sNop => "s_nop"
+
+/-- Target-architecture official XML mnemonic (`gfx1100` RDNA3 vs `gfx942` CDNA3). -/
+def mnemonicFor (arch : String) (ins : Cdna3Instr) : String :=
+  if arch == "gfx1100" then
+    match ins with
+    | .sLoad 1 .. => "s_load_b32"
+    | .sLoad 2 .. => "s_load_b64"
+    | .sLoad _ .. => "s_load_b128"
+    | .globalLoad .b32 .. => "global_load_b32"
+    | .globalLoad .b64 .. => "global_load_b64"
+    | .globalLoad .b128 .. => "global_load_b128"
+    | .globalStore .b32 .. => "global_store_b32"
+    | .globalStore .b64 .. => "global_store_b64"
+    | .globalStore .b128 .. => "global_store_b128"
+    | .dsRead .b32 .. => "ds_load_b32"
+    | .dsRead .b64 .. => "ds_load_b64"
+    | .dsRead .b128 .. => "ds_load_b128"
+    | .dsWrite .b32 .. => "ds_store_b32"
+    | .dsWrite .b64 .. => "ds_store_b64"
+    | .dsWrite .b128 .. => "ds_store_b128"
+    | .vAlu .add .. => "v_add_nc_u32"
+    | .vAluOp .add .. => "v_add_nc_u32"
+    | _ => ins.mnemonic
+  else
+    ins.mnemonic
 
 /-- Exact scoreboard semantics matching `RoofLean.AMDGPU.ScoreboardCore`. -/
 def toSbOp : Cdna3Instr → SbOp
@@ -138,6 +167,8 @@ def toSbOp : Cdna3Instr → SbOp
       .issueLgkm (addr :: src.toSbRegs) [] false true
   | .vMfma _ vdst srcA srcB accSrc =>
       .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
+  | .vWmma _ vdst srcA srcB accSrc =>
+      .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
   | .vAlu _ dst srcs =>
       .valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs
   | .vAluOp _ dst srcs =>
@@ -152,7 +183,7 @@ def toSbOp : Cdna3Instr → SbOp
   | .sLshlB32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
   | .sCmpLtU32 src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] []
   | .sCmpLgZeroU32 src0 => .valuOrMfma [2000 + src0] []
-  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop => .valuOrMfma [] []
+  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sWaitcntVscnt _ | .sEndpgm | .sNop => .valuOrMfma [] []
   | .sWaitcnt vm lgkm => .waitcnt vm lgkm
   | .sBarrier => .sBarrier
 
@@ -202,6 +233,7 @@ def compileAtomicInstr? : GStmt → Option Cdna3Instr
   | .valu dst op srcs _ => some (.vAlu op dst srcs)
   | .valuOp dst op srcs _ => some (.vAluOp op dst srcs)
   | .mfma accDst srcA srcB accSrc _ _ _ m => some (.vMfma m accDst srcA srcB accSrc)
+  | .wmma dst srcA srcB accSrc _ _ _ m => some (.vWmma m dst srcA srcB accSrc)
   | .hbmLoad dst addrVgpr srsrc soffset width _ _ =>
       some (.bufferLoad width dst addrVgpr srsrc soffset)
   | .hbmLoadToLds addrVgpr srsrc soffset ldsOff width _ _ =>
@@ -219,6 +251,7 @@ def compileAtomicInstr? : GStmt → Option Cdna3Instr
   | .waitVm k => some (.sWaitcnt k 65535)
   | .waitLgkm k => some (.sWaitcnt 65535 k)
   | .waitBoth vm lgkm => some (.sWaitcnt vm lgkm)
+  | .waitVs k => some (.sWaitcntVscnt k)
   | .barrier => some .sBarrier
   | _ => none
 
@@ -236,6 +269,9 @@ theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
   | valuOp dst op srcs _ =>
       simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | mfma accDst srcA srcB accSrc _ _ _ m =>
+      simp [GStmt.atomicSbOp?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+  | wmma dst srcA srcB accSrc _ _ _ m =>
       simp [GStmt.atomicSbOp?] at h; subst h
       exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
   | hbmLoad dst addr sr src width _ _ =>
@@ -259,6 +295,8 @@ theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
   | waitLgkm k =>
       simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | waitBoth vm lg =>
+      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | waitVs k =>
       simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | barrier =>
       simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩

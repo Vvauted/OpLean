@@ -13,12 +13,13 @@ namespace RoofLeanTool
 def officialIsaSourceUrl : String :=
   "https://gpuopen.com/download/machine-readable-isa/latest/"
 
-private def loadXmlBytes (xmlPath? zipPath? : Option System.FilePath) :
+private def loadXmlBytes (xmlPath? zipPath? : Option System.FilePath)
+    (archNeedle : String := "cdna3") :
     IO (ByteArray × String × String × String) := do
   if let some xp := xmlPath? then
     if (← xp.pathExists) then
       let data ← IO.FS.readBinFile xp
-      let xmlFname := xp.fileName.getD "amdgpu_isa_cdna3.xml"
+      let xmlFname := xp.fileName.getD s!"amdgpu_isa_{archNeedle}.xml"
       let mut archName := "AMD_GPU_MR_ISA_XML.zip"
       let mut archSha := ""
       if let some zp := zipPath? then
@@ -37,9 +38,9 @@ private def loadXmlBytes (xmlPath? zipPath? : Option System.FilePath) :
       let entries := listOut.stdout.splitOn "\n" |>.map trimStr |>.filter (!·.isEmpty)
       let matchEntry? := entries.find? fun n =>
         let nl := n.toLower
-        (nl.contains "cdna3") && nl.endsWith ".xml"
+        (nl.contains archNeedle) && nl.endsWith ".xml"
       match matchEntry? with
-      | none => throw (IO.userError s!"No CDNA3 XML found in {zp}")
+      | none => throw (IO.userError s!"No {archNeedle.toUpper} XML found in {zp}")
       | some ent =>
           let xmlBytes ← IO.FS.withTempDir fun tmpDir => do
             let exOut ← IO.Process.output {
@@ -52,7 +53,7 @@ private def loadXmlBytes (xmlPath? zipPath? : Option System.FilePath) :
             IO.FS.readBinFile (tmpDir / base)
           let baseName := (System.FilePath.mk ent).fileName.getD ent
           return (xmlBytes, baseName, archName, archSha)
-  throw (IO.userError "Pass --xml <amdgpu_isa_cdna3.xml> or --zip <AMD_GPU_MR_ISA_XML.zip>.")
+  throw (IO.userError s!"Pass --xml <amdgpu_isa_{archNeedle}.xml> or --zip <AMD_GPU_MR_ISA_XML.zip>.")
 
 private partial def astNodeToJson (node : XmlNode) : Lean.Json :=
   match node with
@@ -146,12 +147,16 @@ private def classifyInstruction (mnemonic fg : String) (subgroups encNames : Arr
   let hasEnc (s : String) := encNames.any (· == s)
   let isWaitcnt := m == "s_waitcnt"
   let isBarrier := m == "s_barrier"
-  let isMfma := hasSg "MFMA" || hasSg "WMMA" || hasEnc "VOP3P_MFMA" || m.startsWith "v_mfma_"
+  let isMfma := hasSg "MFMA" || hasSg "WMMA" || hasEnc "VOP3P_MFMA" ||
+    m.startsWith "v_mfma_" || m.startsWith "v_wmma_"
   let isScratch := m.startsWith "scratch_" || hasEnc "ENC_FLAT_SCRATCH"
 
   if isWaitcnt then
     { cdna3Group := "salu", counter := "waitcnt", readsLds := false, writesLds := false,
       writesHbm := false, isScratch, isMfma, isWaitcnt, isBarrier }
+  else if m == "s_waitcnt_vscnt" then
+    { cdna3Group := "salu", counter := "none", readsLds := false, writesLds := false,
+      writesHbm := false, isScratch, isMfma, isWaitcnt := false, isBarrier }
   else if isBarrier then
     { cdna3Group := "salu", counter := "barrier", readsLds := false, writesLds := false,
       writesHbm := false, isScratch, isMfma, isWaitcnt, isBarrier }
@@ -241,10 +246,10 @@ private def parseCdna3Xml (xmlBytes : ByteArray) (xmlFilename archName archSha :
 
   -- Encodings
   let encNodes := isa.findAllPath ["Encodings", "Encoding"]
-  let mut encItems : Array (Nat × Lean.Json) := #[]
+  let mut encItems : Array (Int × Lean.Json) := #[]
   for enc in encNodes do
     let name := trimStr ((enc.findText? "EncodingName").getD "")
-    let order := ((enc.getAttr? "Order").bind (trimStr · |>.toNat?)).getD 0
+    let order : Int := ((enc.getAttr? "Order").bind (parseIntLit? ∘ trimStr)).getD 0
     let bitCount := ((enc.findText? "BitCount").bind (trimStr · |>.toNat?)).getD 32
     let maskStr := trimStr ((enc.findText? "EncodingIdentifierMask").getD "0")
     let maskVal := (parseBinNat? maskStr).getD 0
@@ -741,15 +746,296 @@ private def renderLeanIsaSpec (prov : ProvenanceInfo) (instrs : Array GenInstr)
   ]
   return String.intercalate "\n" lines.toList
 
+private def renderLeanRdna3IsaSpec (prov : ProvenanceInfo) (instrs : Array GenInstr)
+    (aliases : Array (String × String)) : String := Id.run do
+  let priorityKeys : List String := [
+    "global_load_b128",
+    "global_load_b32",
+    "global_store_b32",
+    "ds_load_b128",
+    "ds_store_b128",
+    "s_load_b128",
+    "scratch_load_b32",
+    "v_wmma_f32_16x16x16_bf16",
+    "s_waitcnt",
+    "s_waitcnt_vscnt",
+    "s_barrier",
+    "s_cbranch_scc1"
+  ]
+  let byName := instrs.foldl (fun (acc : List (String × GenInstr)) ins => (ins.name, ins) :: acc) []
+  let sortedInstrs := instrs.qsort (fun a b => a.name < b.name)
+  let prioInstrs : Array GenInstr := (priorityKeys.filterMap fun k =>
+    (byName.find? (·.1 == k)).map (·.2)).toArray
+  let restInstrs := sortedInstrs.filter fun ins => !(priorityKeys.contains ins.name)
+  let ordered := prioInstrs ++ restInstrs
+  let chunks := chunkArray ordered 32
+
+  let sortedAliases := (aliases.qsort (fun a b => a.1 < b.1))
+  let aliasChunks := chunkArray sortedAliases 32
+
+  let rdna3GroupName (g : String) : String :=
+    if g == "mfma" then "wmma" else g
+
+  let mut lines : Array String := #[
+    "/-",
+    "Copyright (c) 2026 RoofLean contributors. All rights reserved.",
+    "Released under Apache 2.0 license.",
+    "-/",
+    "",
+    "module",
+    "",
+    "public import RoofLean.AMDGPU.ScoreboardCore",
+    "public import RoofLean.AMDGPU.Cdna3IsaSpec",
+    "",
+    "/-!",
+    "# Auto-Generated Official AMD RDNA3 (`gfx1100`) Machine-Readable ISA Specification",
+    "",
+    "Generated mechanically by `RoofLeanTool/GenCdna3Isa.lean` (`lake exe rooflean gen-rdna3-isa`) from AMD's official GPUOpen XML",
+    s!"({prov.xmlFilename}, release {prov.releaseDate}, schema {prov.schemaVersion},",
+    s!"license {prov.license}, SHA-256 `{prov.xmlSha256}`).",
+    "-/",
+    "",
+    "@[expose] public section",
+    "",
+    "namespace RoofLean.AMDGPU",
+    "",
+    s!"def rdna3SpecArch : String := {leanStr prov.archName}",
+    s!"def rdna3SpecReleaseDate : String := {leanStr prov.releaseDate}",
+    s!"def rdna3SpecSchemaVersion : String := {leanStr prov.schemaVersion}",
+    s!"def rdna3SpecXmlSha256 : String := {leanStr prov.xmlSha256}",
+    s!"def rdna3OfficialInstrCount : Nat := {prov.instrCount}",
+    "",
+    "/-- Hardware functional group derived from official RDNA3 XML `<FunctionalGroup>` and `<Subgroup>`. -/",
+    "inductive Rdna3FuncGroup where",
+    "  | salu",
+    "  | smem",
+    "  | valu",
+    "  | wmma",
+    "  | vmem",
+    "  | lds",
+    "  | scratch",
+    "  | branch",
+    "  | other",
+    "  deriving Repr, DecidableEq",
+    "",
+    "/-- Machine-readable per-instruction hazard and counter metadata for RDNA3 (`gfx1100`). -/",
+    "structure Rdna3InstrMeta where",
+    "  mnemonic : String",
+    "  group : Rdna3FuncGroup",
+    "  counter : WaitCounterKind",
+    "  readsLds : Bool",
+    "  writesLds : Bool",
+    "  writesHbm : Bool",
+    "  isScratch : Bool",
+    "  isBranch : Bool",
+    "  isTerminator : Bool",
+    "  isWmma : Bool",
+    "  deriving Repr, DecidableEq",
+    "",
+    "def mkRdna3Entry (m : String) (g : Rdna3FuncGroup) (c : WaitCounterKind)",
+    "    (rl wl wh sc br term wm : Bool) : Rdna3InstrMeta :=",
+    "  ⟨m, g, c, rl, wl, wh, sc, br, term, wm⟩",
+    "",
+    "def rdna3ScratchInv (info : Rdna3InstrMeta) : Bool :=",
+    "  !info.isScratch || (info.group == .scratch && info.counter == .vmcnt)",
+    "",
+    "def rdna3FindInChunk (m : String) : List Rdna3InstrMeta → Option Rdna3InstrMeta",
+    "  | [] => Option.none",
+    "  | e :: es => if e.mnemonic == m then some e else rdna3FindInChunk m es",
+    "",
+    "def rdna3FindInChunks (m : String) : List (List Rdna3InstrMeta) → Option Rdna3InstrMeta",
+    "  | [] => Option.none",
+    "  | c :: cs =>",
+    "      match rdna3FindInChunk m c with",
+    "      | some e => some e",
+    "      | Option.none => rdna3FindInChunks m cs",
+    "",
+    "theorem rdna3FindInChunk_scratchInv (c : List Rdna3InstrMeta)",
+    "    (hall : c.all rdna3ScratchInv = true) (m : String) (info : Rdna3InstrMeta)",
+    "    (h : rdna3FindInChunk m c = some info) :",
+    "    info.isScratch = true → info.group = .scratch ∧ info.counter = .vmcnt := by",
+    "  induction c with",
+    "  | nil => simp [rdna3FindInChunk] at h",
+    "  | cons e es ih =>",
+    "      simp only [List.all_cons, Bool.and_eq_true] at hall",
+    "      unfold rdna3FindInChunk at h",
+    "      by_cases heq : (e.mnemonic == m) = true",
+    "      · simp [heq] at h",
+    "        cases h",
+    "        intro hsc",
+    "        have hok := hall.1",
+    "        unfold rdna3ScratchInv at hok",
+    "        simp [hsc] at hok",
+    "        exact hok",
+    "      · simp [heq] at h",
+    "        exact ih hall.2 h",
+    "",
+    "theorem rdna3FindInChunks_scratchInv (cs : List (List Rdna3InstrMeta))",
+    "    (hall : cs.all (fun c => c.all rdna3ScratchInv) = true) (m : String) (info : Rdna3InstrMeta)",
+    "    (h : rdna3FindInChunks m cs = some info) :",
+    "    info.isScratch = true → info.group = .scratch ∧ info.counter = .vmcnt := by",
+    "  induction cs with",
+    "  | nil => simp [rdna3FindInChunks] at h",
+    "  | cons c cs' ih =>",
+    "      simp only [List.all_cons, Bool.and_eq_true] at hall",
+    "      unfold rdna3FindInChunks at h",
+    "      cases hfind : rdna3FindInChunk m c with",
+    "      | some e =>",
+    "          rw [hfind] at h",
+    "          cases h",
+    "          exact rdna3FindInChunk_scratchInv c hall.1 m info hfind",
+    "      | none =>",
+    "          rw [hfind] at h",
+    "          exact ih hall.2 h",
+    ""
+  ]
+
+  for cidx in List.range chunks.size do
+    let chunk := chunks[cidx]!
+    lines := lines.push s!"def rdna3Chunk_{cidx} : List Rdna3InstrMeta := ["
+    for i in List.range chunk.size do
+      let info := chunk[i]!
+      let grp := rdna3GroupName info.cls.cdna3Group
+      let recLine := s!"mkRdna3Entry {leanStr info.name} .{grp} .{info.cls.counter} " ++
+        s!"{leanBool info.cls.readsLds} {leanBool info.cls.writesLds} " ++
+        s!"{leanBool info.cls.writesHbm} {leanBool info.cls.isScratch} " ++
+        s!"{leanBool info.isBranch} {leanBool info.isTerminator} " ++
+        s!"{leanBool info.cls.isMfma}"
+      let comma := if i + 1 < chunk.size then "," else ""
+      lines := lines.push s!"  {recLine}{comma}"
+    lines := lines.push "]"
+    lines := lines.push s!"theorem rdna3Chunk_{cidx}_scratchInv : rdna3Chunk_{cidx}.all rdna3ScratchInv = true := by decide"
+    lines := lines.push ""
+
+  lines := lines.push "def rdna3AllChunks : List (List Rdna3InstrMeta) := ["
+  for cidx in List.range chunks.size do
+    let comma := if cidx + 1 < chunks.size then "," else ""
+    lines := lines.push s!"  rdna3Chunk_{cidx}{comma}"
+  lines := lines.push "]"
+  lines := lines.push ""
+  lines := lines.push "theorem rdna3AllChunks_scratchInv : rdna3AllChunks.all (fun c => c.all rdna3ScratchInv) = true := by"
+  lines := lines.push "  simp only [rdna3AllChunks, List.all_cons, List.all_nil, Bool.and_true]"
+  let chunkProofs := String.intercalate ", " ((List.range chunks.size).map fun i => s!"rdna3Chunk_{i}_scratchInv")
+  lines := lines.push s!"  simp only [{chunkProofs}, Bool.true_and]"
+  lines := lines.push ""
+
+  for aidx in List.range aliasChunks.size do
+    let achunk := aliasChunks[aidx]!
+    lines := lines.push s!"def rdna3AliasChunk_{aidx} : List (String × String) := ["
+    for i in List.range achunk.size do
+      let (al, canon) := achunk[i]!
+      let comma := if i + 1 < achunk.size then "," else ""
+      lines := lines.push s!"  ({leanStr al}, {leanStr canon}){comma}"
+    lines := lines.push "]"
+
+  lines := lines.push "def rdna3AliasChunks : List (List (String × String)) := ["
+  for aidx in List.range aliasChunks.size do
+    let comma := if aidx + 1 < aliasChunks.size then "," else ""
+    lines := lines.push s!"  rdna3AliasChunk_{aidx}{comma}"
+  lines := lines.push "]"
+
+  lines := lines ++ #[
+    "",
+    "def rdna3FindAliasInChunk (m : String) : List (String × String) → Option String",
+    "  | [] => Option.none",
+    "  | (al, ca) :: rest => if al == m then some ca else rdna3FindAliasInChunk m rest",
+    "",
+    "def rdna3FindAliasInChunks (m : String) : List (List (String × String)) → Option String",
+    "  | [] => Option.none",
+    "  | c :: cs =>",
+    "      match rdna3FindAliasInChunk m c with",
+    "      | some ca => some ca",
+    "      | Option.none => rdna3FindAliasInChunks m cs",
+    "",
+    "def rdna3CanonicalMnemonic (m : String) : String :=",
+    "  match rdna3FindAliasInChunks m rdna3AliasChunks with",
+    "  | some ca => ca",
+    "  | Option.none => m",
+    "",
+    "/-- Look up official AMD RDNA3 (`gfx1100`) instruction metadata by assembly mnemonic. -/",
+    "def lookupRdna3Spec (mnemonic : String) : Option Rdna3InstrMeta :=",
+    "  rdna3FindInChunks (rdna3CanonicalMnemonic mnemonic) rdna3AllChunks",
+    "",
+    s!"/-- Universal consistency across all {prov.instrCount} official RDNA3 XML instructions: any scratch",
+    "memory instruction belongs to group `.scratch` and retires on hardware `vmcnt`. -/",
+    "theorem rdna3_meta_to_sb_preserves_scratch (mnemonic : String) (info : Rdna3InstrMeta)",
+    "    (h : lookupRdna3Spec mnemonic = some info) (hsc : info.isScratch = true) :",
+    "    info.group = .scratch ∧ info.counter = .vmcnt := by",
+    "  unfold lookupRdna3Spec at h",
+    "  exact rdna3FindInChunks_scratchInv rdna3AllChunks rdna3AllChunks_scratchInv",
+    "    (rdna3CanonicalMnemonic mnemonic) info h hsc",
+    "",
+    "/-- Official-spec counter classification theorems verified against GPUOpen RDNA3 XML. -/",
+    "theorem lookup_global_load_b128_vmcnt :",
+    "    (lookupRdna3Spec \"global_load_b128\").map (·.counter) = some .vmcnt := by decide",
+    "",
+    "theorem lookup_global_load_b32_vmcnt :",
+    "    (lookupRdna3Spec \"global_load_b32\").map (·.counter) = some .vmcnt := by decide",
+    "",
+    "theorem lookup_global_store_b32_vmcnt :",
+    "    (lookupRdna3Spec \"global_store_b32\").map (fun x => (x.counter, x.writesHbm)) =",
+    "      some (.vmcnt, true) := by decide",
+    "",
+    "theorem lookup_ds_load_b128_lgkmcnt :",
+    "    (lookupRdna3Spec \"ds_load_b128\").map (fun x => (x.counter, x.readsLds, x.writesLds)) =",
+    "      some (.lgkmcnt, true, false) := by decide",
+    "",
+    "theorem lookup_ds_store_b128_lgkmcnt :",
+    "    (lookupRdna3Spec \"ds_store_b128\").map (fun x => (x.counter, x.readsLds, x.writesLds)) =",
+    "      some (.lgkmcnt, false, true) := by decide",
+    "",
+    "theorem lookup_s_load_b128_lgkmcnt :",
+    "    (lookupRdna3Spec \"s_load_b128\").map (·.counter) = some .lgkmcnt := by decide",
+    "",
+    "theorem lookup_scratch_load_b32_scratch :",
+    "    (lookupRdna3Spec \"scratch_load_b32\").map (fun x => (x.group, x.counter, x.isScratch)) =",
+    "      some (.scratch, .vmcnt, true) := by decide",
+    "",
+    "theorem lookup_v_wmma_f32_16x16x16_bf16 :",
+    "    (lookupRdna3Spec \"v_wmma_f32_16x16x16_bf16\").map (fun x => (x.group, x.isWmma, x.counter)) =",
+    "      some (.wmma, true, .none) := by decide",
+    "",
+    "theorem lookup_s_waitcnt_rdna3 :",
+    "    (lookupRdna3Spec \"s_waitcnt\").map (·.counter) = some .waitcnt := by decide",
+    "",
+    "theorem lookup_s_waitcnt_vscnt :",
+    "    (lookupRdna3Spec \"s_waitcnt_vscnt\").map (fun x => (x.group, x.counter)) =",
+    "      some (.salu, .none) := by decide",
+    "",
+    "theorem lookup_s_barrier_rdna3 :",
+    "    (lookupRdna3Spec \"s_barrier\").map (·.counter) = some .barrier := by decide",
+    "",
+    "theorem lookup_s_cbranch_scc1_rdna3 :",
+    "    (lookupRdna3Spec \"s_cbranch_scc1\").map (fun x => (x.group, x.isBranch)) =",
+    "      some (.branch, true) := by decide",
+    "",
+    "end RoofLean.AMDGPU",
+    ""
+  ]
+  return String.intercalate "\n" lines.toList
+
 def runGenCdna3Isa (xmlPath? zipPath? : Option System.FilePath)
     (outJson outLean : System.FilePath) : IO (Nat × Nat × String) := do
-  let (xmlBytes, xmlFname, archName, archSha) ← loadXmlBytes xmlPath? zipPath?
+  let (xmlBytes, xmlFname, archName, archSha) ← loadXmlBytes xmlPath? zipPath? "cdna3"
   match parseCdna3Xml xmlBytes xmlFname archName archSha with
   | .error e => throw (IO.userError e)
   | .ok (prov, topJson, instrs, aliases, _) =>
       if let some p := outJson.parent then IO.FS.createDirAll p
       IO.FS.writeFile outJson (topJson.pretty ++ "\n")
       let leanText := renderLeanIsaSpec prov instrs aliases
+      if let some p := outLean.parent then IO.FS.createDirAll p
+      IO.FS.writeFile outLean leanText
+      return (prov.instrCount, prov.encCount, prov.xmlSha256)
+
+def runGenRdna3Isa (xmlPath? zipPath? : Option System.FilePath)
+    (outJson outLean : System.FilePath) : IO (Nat × Nat × String) := do
+  let (xmlBytes, xmlFname, archName, archSha) ← loadXmlBytes xmlPath? zipPath? "rdna3"
+  match parseCdna3Xml xmlBytes xmlFname archName archSha with
+  | .error e => throw (IO.userError e)
+  | .ok (prov, topJson, instrs, aliases, _) =>
+      if let some p := outJson.parent then IO.FS.createDirAll p
+      IO.FS.writeFile outJson (topJson.pretty ++ "\n")
+      let leanText := renderLeanRdna3IsaSpec prov instrs aliases
       if let some p := outLean.parent then IO.FS.createDirAll p
       IO.FS.writeFile outLean leanText
       return (prov.instrCount, prov.encCount, prov.xmlSha256)

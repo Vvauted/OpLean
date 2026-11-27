@@ -18,9 +18,11 @@ public import RoofLean.Kernels.FlashAttentionExec
 public import RoofLean.Opt.ConstantOpt
 public import RoofLean.AMDGPU.ScoreboardCore
 public import RoofLean.AMDGPU.Cdna3DecodeCore
+public import RoofLean.AMDGPU.Rdna3DecodeCore
 public import RoofLean.AMDGPU.Scoreboard
 public import RoofLean.AMDGPU.Cdna3
 public import RoofLean.AMDGPU.Cdna3IsaSpec
+public import RoofLean.AMDGPU.Rdna3IsaSpec
 public import RoofLean.AMDGPU.CfgScoreboard
 public import RoofLean.AMDGPU.LdsAudit
 public import RoofLean.Lang.Core
@@ -33,6 +35,7 @@ public import RoofLean.Lang.Layout
 public import RoofLean.Lang.CompileSound
 public import RoofLean.Lang.MachineSemCore
 public import RoofLean.Lang.MachineSem
+public import RoofLean.Lang.BitVecMachineSem
 public import RoofLean.Lang.CompileSemSound
 public import RoofLean.Lang.Verified
 public import RoofLean.Lang.Syntax
@@ -41,3 +44,6 @@ public import RoofLean.Examples.SwizzledTranspose
 public import RoofLean.Examples.TiledMfmaGemm
 public import RoofLean.Examples.FlashAttentionKernel
 public import RoofLean.Examples.AllReduceKernel
+public import RoofLean.Examples.AllReduceRdna3
+public import RoofLean.Examples.SwizzledTransposeRdna3
+public import RoofLean.Examples.WmmaGemmRdna3

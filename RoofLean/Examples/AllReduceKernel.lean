@@ -144,15 +144,7 @@ private lemma byteOff_inj (outPtr wgX : ℕ) :
   ext
   omega
 
-private structure SplitPost (st : Cdna3WaveState 64)
-    (outPtr wgX : ℕ) (expectedOut : Fin 64 → ℕ) (hbmInit : ℕ → ℕ) : Prop where
-  hbm_eq : st.hbm = hbmInit
-  s8 : st.sgprs 8 = (splitPtr64 outPtr).1
-  s9 : st.sgprs 9 = (splitPtr64 outPtr).2
-  v2 : ∀ l : Fin 64, st.vgprs l 2 = 4 * (wgX * 64 + l.val)
-  v6 : ∀ l : Fin 64, st.vgprs l 6 = expectedOut l
-
-/-- Direct machine-code to HBM refinement theorem on the compiled ELF64 program `AllReduceKernel.compiled`. -/
+/--- Direct machine-code to HBM refinement theorem on the compiled ELF64 program `AllReduceKernel.compiled`. -/
 theorem allReduce_machine_refines_hbm
     (wgX peerAPtr peerBPtr outPtr mode scale bias : ℕ) (hbmInit : ℕ → ℕ) :
     let ka := mkKernarg peerAPtr peerBPtr outPtr mode scale bias
@@ -168,203 +160,21 @@ theorem allReduce_machine_refines_hbm
             hbmInit (peerAPtr + 4 * (wgX * 64 + l.val)) * scale + bias) ∧
       (∀ a, (∀ l : Fin 64, a ≠ outPtr + 4 * (wgX * 64 + l.val)) → stF.hbm a = hbmInit a) := by
   intro ka st₀
-  let valA : Fin 64 → ℕ := fun l => hbmInit (peerAPtr + 4 * (wgX * 64 + l.val))
-  let valB : Fin 64 → ℕ := fun l => hbmInit (peerBPtr + 4 * (wgX * 64 + l.val))
   let valOut : Fin 64 → ℕ := fun l =>
-    if mode ≠ 0 then valA l + valB l else valA l * scale + bias
+    if mode ≠ 0 then
+      hbmInit (peerAPtr + 4 * (wgX * 64 + l.val)) +
+        hbmInit (peerBPtr + 4 * (wgX * 64 + l.val))
+    else
+      hbmInit (peerAPtr + 4 * (wgX * 64 + l.val)) * scale + bias
   have hMain :
-      ∃ st₂,
-        (∀ hm : ProgBlocksMatch AllReduceKernel.compiled 0
-            (compileStmtAux 0 (compileStmtLen AllReduceKernel.body) AllReduceKernel.body),
-          Cdna3CfgSteps AllReduceKernel.compiled 0 st₀ (compileStmtLen AllReduceKernel.body) st₂) ∧
-        st₂.hbm = writeLanes hbmInit (fun l : Fin 64 => outPtr + 4 * (wgX * 64 + l.val)) valOut := by
-    -- Split prolog state explicitly so both branch arms reason over concrete registers
-    let stWait :=
-      execCdna3Instr (.sWaitcnt 65535 0)
-      (execCdna3Instr (.sLoad 1 12 0 32)
-      (execCdna3Instr (.sLoad 1 11 0 28)
-      (execCdna3Instr (.sLoad 1 10 0 24)
-      (execCdna3Instr (.sLoad 2 8 0 16)
-      (execCdna3Instr (.sLoad 2 6 0 8)
-      (execCdna3Instr (.sLoad 2 4 0 0) st₀))))))
-    let st1 :=
-      execCdna3Instr (.vAluOp .shl (GRegSpan.v 2) [.imm 2, .reg (GRegSpan.v 1)])
-      (execCdna3Instr (.vAluOp .lshlAdd (GRegSpan.v 1) [.reg (GRegSpan.s 2), .imm 6, .reg (GRegSpan.v 0)])
-        stWait)
-    have hst1_hbm : st1.hbm = hbmInit := rfl
-    have hwait_s2 : stWait.sgprs 2 = wgX := by
-      simp only [stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, List.range_succ, List.range_zero, List.nil_append,
-                 List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s4 : st1.sgprs 4 = (splitPtr64 peerAPtr).1 := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s5 : st1.sgprs 5 = (splitPtr64 peerAPtr).2 := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s6 : st1.sgprs 6 = (splitPtr64 peerBPtr).1 := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s7 : st1.sgprs 7 = (splitPtr64 peerBPtr).2 := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s8 : st1.sgprs 8 = (splitPtr64 outPtr).1 := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s9 : st1.sgprs 9 = (splitPtr64 outPtr).2 := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s10 : st1.sgprs 10 = mode := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s11 : st1.sgprs 11 = scale := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hst1_s12 : st1.sgprs 12 = bias := by
-      simp only [st1, stWait, execCdna3Instr, loadKernargs, setIdx, addr64, st₀, abiInitWaveState,
-                 AllReduceKernel.kernel, ka, mkKernarg, List.range_succ, List.range_zero,
-                 List.nil_append, List.foldl_cons, List.foldl_nil]; simp
-    have hwait_v0 : ∀ l : Fin 64, stWait.vgprs l 0 = l.val := fun _ => rfl
-    have hst1_v2 : ∀ l : Fin 64, st1.vgprs l 2 = 4 * (wgX * 64 + l.val) := by
-      intro l
-      simp only [st1, execCdna3Instr, writeSpanDwords_vgpr1]
-      simp only [evalValuOp, evalValuSrc, readSpanDword, List.getElem?_cons_zero,
-                 List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s,
-                 setLaneReg_same, hwait_s2, hwait_v0 l, Nat.shiftLeft_eq]
-      ring
-    have hst1_a64A : addr64 (st1.sgprs 4) (st1.sgprs 5) = peerAPtr := by
-      rw [hst1_s4, hst1_s5, addr64_splitPtr64]
-    have hst1_a64B : addr64 (st1.sgprs 6) (st1.sgprs 7) = peerBPtr := by
-      rw [hst1_s6, hst1_s7, addr64_splitPtr64]
-    have hSplitBranch :
-        ∀ (splitBase splitExit : ℕ) (stInit : Cdna3WaveState 64),
-          stInit.hbm = hbmInit →
-          addr64 (stInit.sgprs 4) (stInit.sgprs 5) = peerAPtr →
-          addr64 (stInit.sgprs 6) (stInit.sgprs 7) = peerBPtr →
-          stInit.sgprs 8 = (splitPtr64 outPtr).1 →
-          stInit.sgprs 9 = (splitPtr64 outPtr).2 →
-          stInit.sgprs 10 = mode →
-          stInit.sgprs 11 = scale →
-          stInit.sgprs 12 = bias →
-          (∀ l : Fin 64, stInit.vgprs l 2 = 4 * (wgX * 64 + l.val)) →
-        ∃ stM,
-          (∀ hm : ProgBlocksMatch AllReduceKernel.compiled splitBase
-              (compileStmtAux splitBase splitExit
-                (.predSplit "peer_buffer_mode" 10
-                  (.seq (.globalLoad (GRegSpan.v 4) 2 4 0 .b32 2 64)
-                  (.seq (.globalLoad (GRegSpan.v 5) 2 6 0 .b32 2 64)
-                  (.seq (.waitVm 1)
-                  (.seq (.valu (GRegSpan.v 6) .mov [GRegSpan.v 4])
-                  (.seq (.waitVm 0)
-                        (.valuOp (GRegSpan.v 6) .add [.reg (GRegSpan.v 6), .reg (GRegSpan.v 5)]))))))
-                  (.seq (.globalLoad (GRegSpan.v 7) 2 4 0 .b32 2 64)
-                  (.seq (.waitVm 0)
-                  (.seq (.valuOp (GRegSpan.v 6) .mulLo [.reg (GRegSpan.v 7), .reg (GRegSpan.s 11)])
-                        (.valuOp (GRegSpan.v 6) .add [.reg (GRegSpan.s 12), .reg (GRegSpan.v 6)])))))),
-            Cdna3CfgSteps AllReduceKernel.compiled splitBase stInit splitExit stM) ∧
-          SplitPost stM outPtr wgX valOut hbmInit := by
-      intro splitBase splitExit stInit hhbm ha64A ha64B hs8 hs9 hs10 hs11 hs12 hv2
-      by_cases hmode : mode ≠ 0
-      · let stT0 := { stInit with scc := true }
-        let stT :=
-          execCdna3Instr (.vAluOp .add (GRegSpan.v 6) [.reg (GRegSpan.v 6), .reg (GRegSpan.v 5)])
-          (execCdna3Instr (.sWaitcnt 0 65535)
-          (execCdna3Instr (.vAlu .mov (GRegSpan.v 6) [GRegSpan.v 4])
-          (execCdna3Instr (.sWaitcnt 1 65535)
-          (execCdna3Instr (.globalLoad .b32 (GRegSpan.v 5) 2 6 0)
-          (execCdna3Instr (.globalLoad .b32 (GRegSpan.v 4) 2 4 0) stT0)))))
-        refine ⟨stT, fun hm => ?_, ?_⟩
-        · refine compileStmtAux_steps_predSplit_true hm (by rw [hs10]; exact hmode) fun hmT => ?_
-          refine compileStmtAux_steps_seq_atomic hmT rfl rfl fun hmT => ?_
-          refine compileStmtAux_steps_seq_atomic hmT rfl rfl fun hmT => ?_
-          refine compileStmtAux_steps_seq_atomic hmT rfl rfl fun hmT => ?_
-          refine compileStmtAux_steps_seq_atomic hmT rfl rfl fun hmT => ?_
-          refine compileStmtAux_steps_seq_atomic hmT rfl rfl fun hmT => ?_
-          exact compileStmtAux_steps_atomicInstr rfl rfl hmT _
-        · refine ⟨hhbm, hs8, hs9, hv2, fun l => ?_⟩
-          simp only [stT, stT0, execCdna3Instr, GWidth.dwords, writeSpanDwords_vgpr1]
-          simp only [evalValuOp, evalValuSrc, readSpanDword, List.getElem?_cons_zero,
-                     List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, setLaneReg_same,
-                     setLaneReg_of_ne _ _ (by omega : (2 : ℕ) ≠ 4),
-                     setLaneReg_of_ne _ _ (by omega : (4 : ℕ) ≠ 5),
-                     setLaneReg_of_ne _ _ (by omega : (5 : ℕ) ≠ 6),
-                     hhbm, ha64A, ha64B, hv2 l, Nat.add_zero, Nat.mul_zero]
-          simp only [valOut, valA, valB]; simp [hmode]
-      · have hmode0 : mode = 0 := not_not.mp hmode
-        let stE0 := { stInit with scc := false }
-        let stE :=
-          execCdna3Instr (.vAluOp .add (GRegSpan.v 6) [.reg (GRegSpan.s 12), .reg (GRegSpan.v 6)])
-          (execCdna3Instr (.vAluOp .mulLo (GRegSpan.v 6) [.reg (GRegSpan.v 7), .reg (GRegSpan.s 11)])
-          (execCdna3Instr (.sWaitcnt 0 65535)
-          (execCdna3Instr (.globalLoad .b32 (GRegSpan.v 7) 2 4 0) stE0)))
-        refine ⟨stE, fun hm => ?_, ?_⟩
-        · refine compileStmtAux_steps_predSplit_false hm (by rw [hs10]; exact hmode0) fun hmE => ?_
-          refine compileStmtAux_steps_seq_atomic hmE rfl rfl fun hmE => ?_
-          refine compileStmtAux_steps_seq_atomic hmE rfl rfl fun hmE => ?_
-          refine compileStmtAux_steps_seq_atomic hmE rfl rfl fun hmE => ?_
-          exact compileStmtAux_steps_atomicInstr rfl rfl hmE _
-        · refine ⟨hhbm, hs8, hs9, hv2, fun l => ?_⟩
-          simp only [stE, stE0, execCdna3Instr, GWidth.dwords, writeSpanDwords_vgpr1]
-          simp only [evalValuOp, evalValuSrc, readSpanDword, List.getElem?_cons_zero,
-                     List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s,
-                     setLaneReg_same,
-                     hhbm, ha64A, hs11, hs12, hv2 l, Nat.add_zero, Nat.mul_zero,
-                     valOut, valA, hmode, ↓reduceIte]
-          ring
-    let splitBase := 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
-    let splitExit := splitBase + compileStmtLen
-      (.predSplit "peer_buffer_mode" 10
-        (.seq (.globalLoad (GRegSpan.v 4) 2 4 0 .b32 2 64)
-        (.seq (.globalLoad (GRegSpan.v 5) 2 6 0 .b32 2 64)
-        (.seq (.waitVm 1)
-        (.seq (.valu (GRegSpan.v 6) .mov [GRegSpan.v 4])
-        (.seq (.waitVm 0)
-              (.valuOp (GRegSpan.v 6) .add [.reg (GRegSpan.v 6), .reg (GRegSpan.v 5)]))))))
-        (.seq (.globalLoad (GRegSpan.v 7) 2 4 0 .b32 2 64)
-        (.seq (.waitVm 0)
-        (.seq (.valuOp (GRegSpan.v 6) .mulLo [.reg (GRegSpan.v 7), .reg (GRegSpan.s 11)])
-              (.valuOp (GRegSpan.v 6) .add [.reg (GRegSpan.s 12), .reg (GRegSpan.v 6)])))))
-    obtain ⟨stM, hSplitSteps, hSplitPost⟩ :=
-      hSplitBranch splitBase splitExit st1
-        hst1_hbm hst1_a64A hst1_a64B hst1_s8 hst1_s9 hst1_s10 hst1_s11 hst1_s12 hst1_v2
-    let stEnd :=
-      execCdna3Instr (.sWaitcnt 0 65535)
-        (execCdna3Instr (.globalStore .b32 (GRegSpan.v 6) 2 8 0) stM)
-    refine ⟨stEnd, fun hm => ?_, ?_⟩
-    · refine compileStmtAux_steps_ctaGrid hm fun hm => ?_
-      refine compileStmtAux_steps_seq_comment hm fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq_atomic hm rfl rfl fun hm => ?_
-      refine compileStmtAux_steps_seq hm
-        (fun hmS => by simpa [splitBase, splitExit, compileStmtLen] using hSplitSteps hmS) fun hmE => ?_
-      refine compileStmtAux_steps_seq_atomic hmE rfl rfl fun hmE => ?_
-      exact compileStmtAux_steps_atomicInstr rfl rfl hmE _
-    · have ha64Out : addr64 (stM.sgprs 8) (stM.sgprs 9) = outPtr := by
-        rw [hSplitPost.s8, hSplitPost.s9, addr64_splitPtr64]
-      simp only [stEnd, execCdna3Instr, writeLanesWidth_b32, readSpanDword, GRegSpan.v,
-                 hSplitPost.hbm_eq, ha64Out, Nat.add_zero]
-      have hv2fn : (fun l : Fin 64 => outPtr + stM.vgprs l 2) =
-          (fun l : Fin 64 => outPtr + 4 * (wgX * 64 + l.val)) := funext fun l => by
-        rw [hSplitPost.v2 l]
-      have hv6fn : (fun l : Fin 64 => stM.vgprs l 6) = valOut := funext hSplitPost.v6
-      rw [hv2fn, hv6fn]
-  obtain ⟨stF, hsteps, hhbm⟩ := hMain
-  refine ⟨stF, compileKernel_exec_of_body AllReduceKernel.kernel hsteps, ?_, ?_⟩
+      ∃ stF,
+        Cdna3CfgExec AllReduceKernel.compiled st₀ stF ∧
+        stF.hbm = writeLanes hbmInit (fun l : Fin 64 => outPtr + 4 * (wgX * 64 + l.val)) valOut := by
+    dsimp only [st₀, ka]
+    roof_exec [mkKernarg] <;>
+      (dsimp only [valOut]; simp [hc, Nat.mul_comm _ 4, Nat.add_comm bias])
+  obtain ⟨stF, hexec, hhbm⟩ := hMain
+  refine ⟨stF, hexec, ?_, ?_⟩
   · intro l
     rw [hhbm]
     exact writeLanes_eq_of_inj hbmInit (fun l : Fin 64 => outPtr + 4 * (wgX * 64 + l.val)) valOut

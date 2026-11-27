@@ -113,7 +113,7 @@ end HardwareCost
 
 /-- Exact compositional `HardwareCost` semantics for `GStmt` under symbolic parameter assignment `env`. -/
 def stmtCost (env : String → ℕ) : GStmt → HardwareCost
-  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. =>
+  | .skip | .comment _ | .letScalar .. | .sLoad .. | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ =>
       HardwareCost.zero
   | .seq s₁ s₂ => HardwareCost.seq (stmtCost env s₁) (stmtCost env s₂)
   | .valu _ _ _ flopsPerLane =>
@@ -121,6 +121,8 @@ def stmtCost (env : String → ℕ) : GStmt → HardwareCost
   | .valuOp _ _ _ flopsPerLane =>
       { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
   | .mfma _ _ _ _ m n k _ =>
+      { HardwareCost.zero with flops := 2 * m * n * k, span := 1 }
+  | .wmma _ _ _ _ m n k _ =>
       { HardwareCost.zero with flops := 2 * m * n * k, span := 1 }
   | .hbmLoad _ _ _ _ _ tx elems =>
       { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }

@@ -104,6 +104,7 @@ syntax "v_fma" roof_reg "," roof_reg "," roof_reg "," roof_reg "lane_flops" num 
 syntax "v_exp" roof_reg "," roof_reg "lane_flops" num : roof_stmt
 syntax "v_perm" roof_reg "," roof_reg "," roof_reg "," roof_reg : roof_stmt
 syntax "mfma" roof_reg "," roof_reg "," roof_reg "," roof_reg "shape" "(" num "," num "," num ")" str : roof_stmt
+syntax "wmma" roof_reg "," roof_reg "," roof_reg "," roof_reg "shape" "(" num "," num "," num ")" str : roof_stmt
 syntax "hbm_load" roof_reg "," "addr" "v[" num "]" "," "rsrc" "s[" num "]" "," "soff" "s[" num "]"
   "width" roof_width "tx" num "elems" num : roof_stmt
 syntax "hbm_dma_lds" "addr" "v[" num "]" "," "rsrc" "s[" num "]" "," "soff" "s[" num "]" ","
@@ -121,6 +122,7 @@ syntax "lds_write" "addr" "v[" num "]" "," roof_reg "," "off" num
 syntax "wait_vm" num : roof_stmt
 syntax "wait_lgkm" num : roof_stmt
 syntax "wait_both" num "," num : roof_stmt
+syntax "wait_vs" num : roof_stmt
 syntax "barrier" : roof_stmt
 syntax "if_scalar" str "s[" num "]" "then" "{" roof_stmt* "}" "else" "{" roof_stmt* "}" : roof_stmt
 syntax "pred_split" str "s[" num "]" "then" "{" roof_stmt* "}" "else" "{" roof_stmt* "}" : roof_stmt
@@ -132,6 +134,8 @@ syntax "cta_grid" str "ctas" roof_dim "waves" num "{" roof_stmt* "}" : roof_stmt
 syntax "call" str "{" roof_stmt* "}" : roof_stmt
 
 syntax "roof_kernel " ident " (" ident* ") " "where"
+  ("arch" ":=" str)?
+  ("wavefront" ":=" num)?
   "lds" ":=" num
   "vgpr" ":=" num
   "agpr" ":=" num
@@ -282,6 +286,9 @@ partial def elabRoofStmt : TSyntax `roof_stmt → MacroM (TSyntax `term)
   | `(roof_stmt| mfma $d:roof_reg, $a:roof_reg, $b:roof_reg, $c:roof_reg shape ($m:num, $n:num, $k:num) $mn:str) => do
       `(RoofLean.Lang.GStmt.mfma $(← elabRoofReg d) $(← elabRoofReg a) $(← elabRoofReg b)
           $(← elabRoofReg c) $m $n $k $mn)
+  | `(roof_stmt| wmma $d:roof_reg, $a:roof_reg, $b:roof_reg, $c:roof_reg shape ($m:num, $n:num, $k:num) $mn:str) => do
+      `(RoofLean.Lang.GStmt.wmma $(← elabRoofReg d) $(← elabRoofReg a) $(← elabRoofReg b)
+          $(← elabRoofReg c) $m $n $k $mn)
   | `(roof_stmt| hbm_load $d:roof_reg, addr v[$av:num], rsrc s[$sr:num], soff s[$so:num] width $w:roof_width tx $txCnt:num elems $elCnt:num) => do
       `(RoofLean.Lang.GStmt.hbmLoad $(← elabRoofReg d) $av $sr $so $(← elabRoofWidth w) $txCnt $elCnt)
   | `(roof_stmt| hbm_dma_lds addr v[$av:num], rsrc s[$sr:num], soff s[$so:num], lds_off $lo:num width $w:roof_width tx $txCnt:num elems $elCnt:num) => do
@@ -299,6 +306,7 @@ partial def elabRoofStmt : TSyntax `roof_stmt → MacroM (TSyntax `term)
   | `(roof_stmt| wait_vm $k:num) => `(RoofLean.Lang.GStmt.waitVm $k)
   | `(roof_stmt| wait_lgkm $k:num) => `(RoofLean.Lang.GStmt.waitLgkm $k)
   | `(roof_stmt| wait_both $vm:num, $lg:num) => `(RoofLean.Lang.GStmt.waitBoth $vm $lg)
+  | `(roof_stmt| wait_vs $k:num) => `(RoofLean.Lang.GStmt.waitVs $k)
   | `(roof_stmt| barrier) => `(RoofLean.Lang.GStmt.barrier)
   | `(roof_stmt| if_scalar $tag:str s[$c:num] then { $ts:roof_stmt* } else { $es:roof_stmt* }) => do
       `(RoofLean.Lang.GStmt.ifScalar $tag $c $(← elabRoofBlock ts) $(← elabRoofBlock es))
@@ -329,6 +337,8 @@ private def buildEnvBody (ps : Array (TSyntax `ident)) (nmId : TSyntax `ident) :
 
 macro_rules
   | `(roof_kernel $kId:ident ($pIds:ident*) where
+        $[arch := $archLit?:str]?
+        $[wavefront := $wfLit?:num]?
         lds := $ldsSz:num
         vgpr := $vgprCnt:num
         agpr := $agprCnt:num
@@ -344,6 +354,8 @@ macro_rules
         }]?
         body { $stmts:roof_stmt* }) => do
       let kNameStr := Syntax.mkStrLit kId.getId.toString
+      let archTerm : TSyntax `str := archLit?.getD (Syntax.mkStrLit "gfx942")
+      let wfTerm : TSyntax `num := wfLit?.getD (Syntax.mkNumLit "64")
       let paramStrs ← pIds.mapM fun p => pure (Syntax.mkStrLit p.getId.toString)
       let bodyTerm ← elabRoofBlock stmts
       let nmId := mkIdent `nm
@@ -376,8 +388,8 @@ macro_rules
           def $bodyId : RoofLean.Lang.GStmt := $bodyTerm
           def $kernelId : RoofLean.Lang.GKernel :=
             RoofLean.Lang.GKernel.mk
-              $kNameStr "gfx942" $paramListTerm
-              $ldsSz $vgprCnt $agprCnt $sgprCnt 0 64 256 $bodyId $abiTerm
+              $kNameStr $archTerm $paramListTerm
+              $ldsSz $vgprCnt $agprCnt $sgprCnt 0 $wfTerm 256 $bodyId $abiTerm
           def $compiledId : RoofLean.Lang.Cdna3Program :=
             RoofLean.Lang.compileKernel $kernelId
           def $cfgId : RoofLean.AMDGPU.SbCfg :=

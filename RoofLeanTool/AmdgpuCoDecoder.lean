@@ -7,6 +7,7 @@ import Lean.Data.Json
 import Std.Data.HashMap
 import RoofLean.AMDGPU.ScoreboardCore
 import RoofLean.AMDGPU.Cdna3DecodeCore
+import RoofLean.AMDGPU.Rdna3DecodeCore
 import RoofLeanTool.Common
 
 namespace RoofLeanTool
@@ -191,6 +192,7 @@ inductive CondAst where
   | and (a b : CondAst)
   | or (a b : CondAst)
   | notwithin (a b : CondAst)
+  | within (a b : CondAst)
   deriving Repr, Inhabited
 
 private inductive CondVal where
@@ -227,6 +229,11 @@ where
         match evalRaw b with
         | .arr xs => .b (!(xs.contains v))
         | _ => .b true
+    | .within a b =>
+        let v := condValInt (evalRaw a)
+        match evalRaw b with
+        | .arr xs => .b (xs.contains v)
+        | _ => .b false
 
 partial def parseCondAstJson (j : Lean.Json) : CondAst :=
   let kind := ((j.getObjVal? "kind").toOption.bind fun x => (x.getStr?).toOption).getD ""
@@ -251,6 +258,7 @@ partial def parseCondAstJson (j : Lean.Json) : CondAst :=
     else if kind == "&&" then .and a0 a1
     else if kind == "||" then .or a0 a1
     else if kind == ".notwithin" then .notwithin a0 a1
+    else if kind == ".within" then .within a0 a1
     else .const true
 
 structure SpecOperand where
@@ -539,17 +547,18 @@ structure DecodedKernel where
   decodeRate : Float
   deriving Inhabited
 
-private def decodeSregCode (code count : Nat) : List Nat :=
-  if code ≤ 101 then
+private def decodeSregCode (code count : Nat) (maxSgpr : Nat := 101) : List Nat :=
+  if code ≤ maxSgpr then
     (List.range count).filterMap fun i =>
-      if code + i ≤ 101 then some (code + i) else none
+      if code + i ≤ maxSgpr then some (code + i) else none
   else []
 
-private def decodeVsrcOrVdst (code count widthBits : Nat) (isAcc allowAcc512 : Bool) :
+private def decodeVsrcOrVdst (code count widthBits : Nat) (isAcc allowAcc512 : Bool)
+    (maxSgpr : Nat := 101) :
     List Nat × List Nat × List Nat :=
   if allowAcc512 then
-    if code ≤ 101 && widthBits == 9 then
-      ([], [], (List.range count).filterMap fun i => if code + i ≤ 101 then some (code + i) else none)
+    if code ≤ maxSgpr && widthBits == 9 then
+      ([], [], (List.range count).filterMap fun i => if code + i ≤ maxSgpr then some (code + i) else none)
     else if 256 ≤ code && code ≤ 511 && widthBits == 9 then
       let base := code - 256
       let xs := (List.range count).filterMap fun i => if base + i < 256 then some (base + i) else none
@@ -561,8 +570,8 @@ private def decodeVsrcOrVdst (code count widthBits : Nat) (isAcc allowAcc512 : B
   else if widthBits == 8 then
     let xs := (List.range count).filterMap fun i => if code + i < 256 then some (code + i) else none
     if isAcc then ([], xs, []) else (xs, [], [])
-  else if code ≤ 101 then
-    ([], [], (List.range count).filterMap fun i => if code + i ≤ 101 then some (code + i) else none)
+  else if code ≤ maxSgpr then
+    ([], [], (List.range count).filterMap fun i => if code + i ≤ maxSgpr then some (code + i) else none)
   else if 256 ≤ code && code ≤ 511 then
     let base := code - 256
     let xs := (List.range count).filterMap fun i => if base + i < 256 then some (base + i) else none
@@ -591,7 +600,8 @@ private structure DecodedOpInfo where
   dsAddrVgpr : Option Nat
 
 private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
-    (ins : SpecInstr) (ie : SpecInstrEnc) : DecodedOpInfo := Id.run do
+    (ins : SpecInstr) (ie : SpecInstrEnc) (isRdna3 : Bool := false) : DecodedOpInfo := Id.run do
+  let maxSgpr := if isRdna3 then 105 else 101
   let encName := enc.name
   let getField (fn : String) : Nat := enc.getField qword fn
   let accGlobal := getField "ACC"
@@ -627,7 +637,8 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
       let iBit := if getField "IDXEN" != 0 then 1 else 0
       regCnt := oBit + iBit
       if regCnt == 0 then skipOp := true
-    else if (encName == "ENC_FLAT_GLBL" || encName == "ENC_FLAT_SCRATCH") && fname == "ADDR" then
+    else if (encName == "ENC_FLAT_GLBL" || encName == "ENC_FLAT_GLOBAL" ||
+             encName == "ENC_FLAT_SCRATCH") && fname == "ADDR" then
       let saddr := if enc.fields.contains "SADDR" then getField "SADDR" else 0x7F
       if saddr != 0x7F && saddr != 0x7C then
         regCnt := 1
@@ -645,14 +656,14 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
     let mut curSg : List Nat := []
 
     if fname == "SBASE" && encName == "ENC_SMEM" then
-      curSg := decodeSregCode (val <<< 1) (max 2 regCnt)
+      curSg := decodeSregCode (val <<< 1) (max 2 regCnt) maxSgpr
     else if fname == "SRSRC" && (encName == "ENC_MUBUF" || encName == "ENC_MTBUF") then
-      curSg := decodeSregCode (val <<< 2) (max 4 regCnt)
+      curSg := decodeSregCode (val <<< 2) (max 4 regCnt) maxSgpr
     else if otype == "OPR_ACCVGPR" || otype == "OPR_SRC_ACCVGPR" then
-      let (_, ag, _) := decodeVsrcOrVdst val regCnt fieldBits true true
+      let (_, ag, _) := decodeVsrcOrVdst val regCnt fieldBits true true maxSgpr
       curAg := ag
-    else if otype == "OPR_VGPR" || otype == "OPR_SRC_VGPR" then
-      let (vg, _, _) := decodeVsrcOrVdst val regCnt fieldBits false allow512
+    else if otype == "OPR_VGPR" || otype == "OPR_SRC_VGPR" || otype == "OPR_SRC_VGPR_OR_INLINE" then
+      let (vg, _, _) := decodeVsrcOrVdst val regCnt fieldBits false allow512 maxSgpr
       curVg := vg
     else if otype == "OPR_VGPR_OR_ACCVGPR" || otype == "OPR_SRC_VGPR_OR_ACCVGPR" ||
             otype == "OPR_SRC_VGPR_OR_ACCVGPR_OR_CONST" then
@@ -665,35 +676,37 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
           else if fname == "SRC1" then (accGlobal &&& 0x2) != 0
           else false
         else if encName == "ENC_DS" || encName == "ENC_MUBUF" || encName == "ENC_MTBUF" ||
-                encName == "ENC_FLAT" || encName == "ENC_FLAT_GLBL" || encName == "ENC_FLAT_SCRATCH" then
+                encName == "ENC_FLAT" || encName == "ENC_FLAT_GLBL" ||
+                encName == "ENC_FLAT_GLOBAL" || encName == "ENC_FLAT_SCRATCH" then
           (accGlobal != 0) && (fname == "VDST" || fname == "VDATA" || fname == "DATA" ||
                                fname == "DATA0" || fname == "DATA1")
         else false
-      let (vg, ag, _) := decodeVsrcOrVdst val regCnt fieldBits isAcc allow512
+      let (vg, ag, _) := decodeVsrcOrVdst val regCnt fieldBits isAcc allow512 maxSgpr
       curVg := vg
       curAg := ag
     else if otype == "OPR_VGPR_OR_LDS" then
       if !ldsBit then
-        let (vg, _, _) := decodeVsrcOrVdst val regCnt fieldBits false false
+        let (vg, _, _) := decodeVsrcOrVdst val regCnt fieldBits false false maxSgpr
         curVg := vg
     else if otype == "OPR_SDST" || otype == "OPR_SDST_NOVCC" || otype == "OPR_SREG" ||
             otype == "OPR_SREG_NOVCC" || otype == "OPR_SMEM_OFFSET" then
-      if encName == "ENC_SMEM" && fname == "SOFFSET" && getField "SOFFSET_EN" == 0 then
+      if encName == "ENC_SMEM" && fname == "SOFFSET" &&
+         enc.fields.contains "SOFFSET_EN" && getField "SOFFSET_EN" == 0 then
         curSg := []
       else
-        curSg := decodeSregCode val regCnt
+        curSg := decodeSregCode val regCnt maxSgpr
     else if otype == "OPR_SSRC" || otype == "OPR_SSRC_NOLIT" || otype == "OPR_SSRC_LANESEL" then
       if encName == "ENC_MUBUF" && fname == "SRSRC" then
-        curSg := decodeSregCode (val <<< 2) (max 4 regCnt)
+        curSg := decodeSregCode (val <<< 2) (max 4 regCnt) maxSgpr
       else
-        curSg := decodeSregCode val regCnt
+        curSg := decodeSregCode val regCnt maxSgpr
     else if otype == "OPR_SRC" || otype == "OPR_SRC_NOLIT" ||
             otype == "OPR_SRC_SIMPLE" || otype == "OPR_SRC_NOLDS" then
-      let (vg, ag, sg) := decodeVsrcOrVdst val regCnt fieldBits false allow512
+      let (vg, ag, sg) := decodeVsrcOrVdst val regCnt fieldBits false allow512 maxSgpr
       curVg := vg; curAg := ag; curSg := sg
-    else if otype == "OPR_SDST_EXEC" || otype == "OPR_SDST_M0" || otype == "OPR_VCC" ||
-            otype == "OPR_SSRC_SPECIAL_SCC" || otype == "OPR_PC" || otype == "OPR_GPUMEM" ||
-            otype == "OPR_DSMEM" || otype == "OPR_FLAT_SCRATCH" then
+    else if otype == "OPR_SDST_EXEC" || otype == "OPR_SDST_M0" || otype == "OPR_SDST_NULL" ||
+            otype == "OPR_VCC" || otype == "OPR_SSRC_SPECIAL_SCC" || otype == "OPR_PC" ||
+            otype == "OPR_GPUMEM" || otype == "OPR_DSMEM" || otype == "OPR_FLAT_SCRATCH" then
       continue
 
     let mut opIn := op.input
@@ -708,9 +721,10 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
     if opOut then
       wVg := wVg ++ curVg; wAg := wAg ++ curAg; wSg := wSg ++ curSg
 
-  if (encName == "ENC_FLAT_GLBL" || encName == "ENC_FLAT_SCRATCH") && enc.fields.contains "SADDR" then
+  if (encName == "ENC_FLAT_GLBL" || encName == "ENC_FLAT_GLOBAL" ||
+      encName == "ENC_FLAT_SCRATCH") && enc.fields.contains "SADDR" then
     let saddr := getField "SADDR"
-    if saddr ≤ 101 then
+    if saddr ≤ maxSgpr then
       rSg := rSg ++ [saddr, saddr + 1]
 
   let rv := dedupNat rVg
@@ -727,7 +741,9 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
   let mut waitLg := 65535
   let mut waitExp := 7
   if m == "s_waitcnt" && enc.hasSimm16Field then
-    let (vm, lg, ex) := decodeWaitcntSimm16 (getField "SIMM16")
+    let (vm, lg, ex) :=
+      if isRdna3 then decodeWaitcntSimm16Rdna3 (getField "SIMM16")
+      else decodeWaitcntSimm16 (getField "SIMM16")
     waitVm := vm; waitLg := lg; waitExp := ex
 
   let mut ldsOff := 0
@@ -806,7 +822,8 @@ def Cdna3XmlDecoder.decodeOne (dec : Cdna3XmlDecoder) (code : ByteArray) (offset
     let some (ins, ie) := matched? | continue
     let size := enc.bitCount / 8
     let rawWords := if size == 8 then #[w0, w1] else #[w0]
-    let info := decodeOperands enc q ins ie
+    let isRdna3 := dec.archName.contains "RDNA" || dec.archName.contains "rdna"
+    let info := decodeOperands enc q ins ie isRdna3
 
     let branchTarget? : Option Nat :=
       if ins.isBranch && !ins.isIndBranch && enc.hasSimm16Field then
@@ -822,6 +839,9 @@ def Cdna3XmlDecoder.decodeOne (dec : Cdna3XmlDecoder) (code : ByteArray) (offset
         if info.waitExpcnt < 7 then parts := parts ++ [s!"expcnt({info.waitExpcnt})"]
         if info.waitLgkmcnt < 65535 then parts := parts ++ [s!"lgkmcnt({info.waitLgkmcnt})"]
         return "s_waitcnt " ++ (if parts.isEmpty then "0" else String.intercalate " " parts)
+      else if m == "s_waitcnt_vscnt" && enc.hasSimm16Field then
+        let vsc := decodeWaitcntVscntRdna3 (extractBitRanges q enc.simm16Ranges)
+        s!"s_waitcnt_vscnt null, {vsc}"
       else
         match branchTarget? with
         | some bt => s!"{m} 0x{toHex bt}"
@@ -902,6 +922,8 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
   let eMachine := readU16LE data 0x12
   if eMachine != emAmdgpu then
     throw (IO.userError s!"{coPath} ELF e_machine={eMachine}, expected {emAmdgpu} (EM_AMDGPU)")
+  let eFlags := readU32LE data 0x30
+  let isGfx1100 := (eFlags &&& 0xFF) == rdna3MachGfx1100
 
   let eShoff := readU64LE data 0x28
   let eShentsize := readU16LE data 0x3A
@@ -922,7 +944,7 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
   let textBytes := data.extract textSh.offset (textSh.offset + textSh.size)
 
   -- Parse NT_AMDGPU_METADATA from .note
-  let targetArch := "gfx942"
+  let targetArch := if isGfx1100 then "gfx1100" else "gfx942"
   let mut noteKernels : Array MsgPackVal := #[]
   if let some nsh := secs.get? ".note" then
     let ndata := data.extract nsh.offset (nsh.offset + nsh.size)
@@ -975,6 +997,7 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
   for nk in noteKernels do
     let kname := (nk.getKey? ".name" |>.bind (·.asString?)).getD stem
     let ksym := (nk.getKey? ".symbol" |>.bind (·.asString?)).getD s!"{kname}.kd"
+    let wf := (nk.getKey? ".wavefront_size" |>.bind (·.asNat?)).getD (if isGfx1100 then 32 else 64)
 
     let mut entryVaddr := textVaddr
     let mut accumOffset? : Option Nat := none
@@ -989,8 +1012,12 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
       rsrc2Val := readU32LE data (kdOff + 0x34)
       kpropsVal := readU16LE data (kdOff + 0x38)
       entryVaddr := Int.toNat (Int.ofNat kdVaddr + entryDelta)
-      accumOffset? := some (((rsrc3 &&& 0x3F) + 1) * 4)
-      kdTotalVec? := some (((rsrc1 &&& 0x3F) + 1) * 8)
+      if isGfx1100 then
+        accumOffset? := none
+        kdTotalVec? := some (((rsrc1 &&& 0x3F) + 1) * rdna3VgprEncodingGranule wf)
+      else
+        accumOffset? := some (((rsrc3 &&& 0x3F) + 1) * 4)
+        kdTotalVec? := some (((rsrc1 &&& 0x3F) + 1) * 8)
     else if let some (fv, _) := funcSyms.get? kname then
       entryVaddr := fv
 
@@ -1068,7 +1095,7 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
       kernargArgCount := noteArgCount
       rsrc2 := rsrc2Val
       kernelCodeProperties := kpropsVal
-      wavefrontSize := (nk.getKey? ".wavefront_size" |>.bind (·.asNat?)).getD 64
+      wavefrontSize := wf
       maxFlatWorkgroupSize := (nk.getKey? ".max_flat_workgroup_size" |>.bind (·.asNat?)).getD 256
       textVaddr := textVaddr
       entryVaddr := entryVaddr
@@ -1080,6 +1107,17 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
     }
 
   return outKernels
+
+def peekAmdgpuElfArch (coPath : System.FilePath) : IO String := do
+  let data ← IO.FS.readBinFile coPath
+  if data.size < 64 || data.get! 0 != 0x7F || data.get! 1 != 69 ||
+     data.get! 2 != 76 || data.get! 3 != 70 || data.get! 4 != 2 || data.get! 5 != 1 then
+    throw (IO.userError s!"{coPath} is not a 64-bit little-endian ELF binary")
+  let eMachine := readU16LE data 0x12
+  if eMachine != emAmdgpu then
+    throw (IO.userError s!"{coPath} ELF e_machine={eMachine}, expected {emAmdgpu} (EM_AMDGPU)")
+  let eFlags := readU32LE data 0x30
+  return if (eFlags &&& 0xFF) == rdna3MachGfx1100 then "gfx1100" else "gfx942"
 
 def decodeAmdgpuCo (coPath isaTable : System.FilePath) : IO (Array DecodedKernel) := do
   let dec ← loadCdna3XmlDecoder isaTable

@@ -6,7 +6,10 @@ Released under Apache 2.0 license.
 import Lean.Data.Json
 import RoofLean.AMDGPU.ScoreboardCore
 import RoofLean.AMDGPU.Cdna3DecodeCore
+import RoofLean.AMDGPU.Rdna3DecodeCore
+import RoofLean.AMDGPU.Rdna3IsaSpec
 import RoofLean.Lang.CompileCore
+import RoofLean.Lang.BitVecMachineSem
 import RoofLeanTool
 
 namespace RoofLeanTool.Tests
@@ -392,8 +395,148 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
     assertEq rep.kernelCodeProperties 8 "synthetic kernelCodeProperties=0x0008"
     assertTrue (rep.rsrc2 != 0) "synthetic rsrc2 nonzero"
 
+private def testRdna3EncodeDecodeAndOccupancy (_repoRoot : System.FilePath) : IO Unit := do
+  assertEq rdna3MachGfx1100 0x041 "rdna3 ELF e_flags mach=gfx1100"
+  assertEq (decodeWaitcntSimm16Rdna3 (encodeWaitcntSimm16Rdna3 0 0 0)) (0, 0, 0) "rdna3 waitcnt (0,0,0)"
+  assertEq (decodeWaitcntSimm16Rdna3 (encodeWaitcntSimm16Rdna3 5 12 3)) (5, 12, 3) "rdna3 waitcnt (5,12,3)"
+  assertEq (decodeWaitcntSimm16Rdna3 (encodeWaitcntSimm16Rdna3 62 62 6)) (62, 62, 6) "rdna3 waitcnt (62,62,6)"
+  assertEq (decodeWaitcntSimm16Rdna3 (encodeWaitcntSimm16Rdna3 1 65535 7)) (1, 65535, 7) "rdna3 waitcnt vmcnt(1)"
+  assertEq (decodeWaitcntSimm16Rdna3 (encodeWaitcntSimm16Rdna3 65535 0 7)) (65535, 0, 7) "rdna3 waitcnt lgkmcnt(0)"
+  assertEq (decodeWaitcntVscntRdna3 (encodeWaitcntVscntRdna3 0)) 0 "rdna3 vscnt 0"
+  assertEq (decodeWaitcntVscntRdna3 (encodeWaitcntVscntRdna3 17)) 17 "rdna3 vscnt 17"
+  assertEq (decodeWaitcntVscntRdna3 (encodeWaitcntVscntRdna3 62)) 62 "rdna3 vscnt 62"
+  assertEq (rdna3WavesPerSimd 8 32) 16 "rdna3 16 waves/SIMD at 8 vgprs (Wave32)"
+  assertEq (rdna3WavesPerSimd 96 32) 16 "rdna3 16 waves/SIMD at 96 vgprs (Wave32)"
+  assertEq (rdna3WavesPerSimd 128 32) 10 "rdna3 10 waves/SIMD at 128 vgprs (Wave32)"
+  assertEq (rdna3WavesPerSimd 257 32) 0 "rdna3 overflow >256 vgprs"
+
+private def testIeee754Bf16F32Semantics (_repoRoot : System.FilePath) : IO Unit := do
+  let packed := packBf16Pair 0xc010#16 0x3fc0#16
+  assertEq (unpackBf16Lo packed) 0xc010#16 "unpackBf16Lo -2.25"
+  assertEq (unpackBf16Hi packed) 0x3fc0#16 "unpackBf16Hi 1.5"
+  assertEq (bf16ToF32Bits 0x3fc0#16) 0x3fc00000#32 "bf16ToF32 1.5"
+  assertEq (f32Mul (bf16ToF32Bits 0x3fc0#16) (bf16ToF32Bits 0x3f00#16)) 0x3f400000#32 "1.5 * 0.5 = 0.75"
+  assertEq (f32Mul (bf16ToF32Bits 0xc010#16) (bf16ToF32Bits 0x3f00#16)) 0xbf900000#32 "-2.25 * 0.5 = -1.125"
+  assertEq (f32Add 0x3fc00000#32 0x3f400000#32) 0x40100000#32 "1.5 + 0.75 = 2.25"
+  assertEq (f32Add 0xc0100000#32 0x3fc00000#32) 0xbf400000#32 "-2.25 + 1.5 = -0.75"
+  let dotPos := wmmaDot16Bf16F32
+    (fun k : Fin 16 => if k.val < 4 then 0x3fc0#16 else 0#16)
+    (fun k : Fin 16 => if k.val < 4 then 0x3f00#16 else 0#16)
+    0x40000000#32
+  assertEq dotPos 0x40a00000#32 "wmma 16x16x16 frac 2.0 + 4*(1.5*0.5) = 5.0"
+  let dotCancel := wmmaDot16Bf16F32
+    (fun k : Fin 16 => if k.val % 2 == 0 then 0x3fc0#16 else 0xbfc0#16)
+    (fun _ : Fin 16 => 0x3f00#16)
+    0x3f400000#32
+  assertEq dotCancel 0x3f400000#32 "wmma 16x16x16 alternating +/- cancellation + 0.75"
+
+private def testOfficialRdna3IsaTableProvenance (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder isaPath
+  assertEq dec.archName "AMD RDNA 3" "rdna3 arch name"
+  assertEq dec.instrCount 1148 "rdna3 instruction_count"
+  assertEq dec.encodingCount 47 "rdna3 encoding_count"
+  assertTrue (dec.instructions.contains "v_wmma_f32_16x16x16_bf16") "contains v_wmma_f32_16x16x16_bf16"
+  assertTrue (dec.instructions.contains "global_load_b128") "contains global_load_b128"
+  assertTrue (dec.instructions.contains "global_store_b32") "contains global_store_b32"
+  assertTrue (dec.instructions.contains "ds_load_b32") "contains ds_load_b32"
+  assertTrue (dec.instructions.contains "ds_store_b32") "contains ds_store_b32"
+  assertTrue (dec.instructions.contains "s_waitcnt_vscnt") "contains s_waitcnt_vscnt"
+  assertEq rdna3SpecArch "AMD RDNA 3" "Rdna3IsaSpec arch"
+  assertEq rdna3OfficialInstrCount 1148 "Rdna3IsaSpec instr count"
+  assertEq rdna3SpecXmlSha256 "6eee5f8737172adf08c0e7d5994ea916e9555b9c23ccb9ec80d9ee38678733b4" "Rdna3IsaSpec sha256"
+  assertTrue (lookupRdna3Spec "v_wmma_f32_16x16x16_bf16").isSome "lookupRdna3Spec wmma"
+
+private def testRdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+  let syntheticProg : Cdna3Program := {
+    name := "synthetic_rdna3_all_encodings"
+    arch := "gfx1100"
+    vgprCount := 32
+    agprCount := 0
+    sgprCount := 32
+    ldsBytes := 4096
+    scratchBytes := 0
+    wavefrontSize := 32
+    maxFlatWorkgroupSize := 256
+    abi := {
+      kernargBytes := 16
+      enableWgIdX := true
+      enableWgIdY := false
+      enableWgIdZ := false
+      vgprWorkitemIdMode := 0
+      reqdWorkgroupSize := (32, 1, 1)
+      args := [
+        { name := "in_ptr", kind := .globalPtr true, offset := 0, size := 8 },
+        { name := "n", kind := .u32, offset := 8, size := 4 }
+      ]
+    }
+    blocks := [
+      { id := 0
+        label := "BB_0_entry"
+        instrs := [
+          .dsRead .b32 (.v 4 1) 2 0,
+          .dsRead .b64 (.v 6 2) 2 16,
+          .dsRead .b128 (.v 8 4) 2 32,
+          .dsWrite .b32 2 (.v 4 1) 0,
+          .dsWrite .b64 2 (.v 6 2) 16,
+          .dsWrite .b128 2 (.v 8 4) 32,
+          .vAlu .mov (.v 4 1) [.v 5 1],
+          .vAlu .add (.v 4 1) [.v 5 1, .v 6 1],
+          .vAlu .xor (.v 4 1) [.v 5 1, .v 6 1],
+          .sMovB32 10 11,
+          .sAddU32 10 11 12,
+          .sSubU32 10 11 12,
+          .sCmpLtU32 10 12,
+          .sCmpLgZeroU32 2,
+          .sWaitcnt 0 0,
+          .sBarrier,
+          .sNop,
+          .sCbranchScc1 1,
+          .sBranch 1,
+          .sLoad 1 10 0 8,
+          .sLoad 2 4 0 0,
+          .sLoad 4 12 0 0,
+          .sMovkI32 14 7,
+          .sLshlB32 14 2 5,
+          .sAddImmU32 14 14 3,
+          .sMulI32 15 14 10,
+          .vAluOp .and_ (.v 2) [.imm 31, .reg (.v 0)],
+          .vAluOp .shr (.v 3) [.imm 5, .reg (.v 0)],
+          .vAluOp .shl (.v 2) [.imm 2, .reg (.v 2)],
+          .vAluOp .xor (.v 3) [.reg (.v 7), .reg (.v 1)],
+          .vAluOp .add (.v 2) [.reg (.s 10), .reg (.v 2)],
+          .vAluOp .mulLo (.v 2) [.reg (.v 2), .reg (.s 9)],
+          .vAluOp .lshlAdd (.v 3) [.reg (.v 7), .imm 5, .reg (.v 3)],
+          .globalLoad .b32 (.v 4 1) 2 4 0,
+          .globalLoad .b64 (.v 6 2) 2 4 16,
+          .globalLoad .b128 (.v 8 4) 2 4 32,
+          .globalStore .b32 (.v 4 1) 2 4 0,
+          .globalStore .b64 (.v 6 2) 2 4 16,
+          .globalStore .b128 (.v 8 4) 2 4 32
+        ]
+        succs := [1] },
+      { id := 1
+        label := "BB_1_exit"
+        instrs := [.sCbranchScc0 0, .sEndpgm]
+        succs := [0] }
+    ]
+  }
+  IO.FS.withTempDir fun tmpDir => do
+    let outCo := tmpDir / "synthetic_rdna3.co"
+    let rep ← emitAndVerifyCo syntheticProg isaPath outCo
+    assertEq rep.decodeRate 1.0 "rdna3 synthetic decode rate 1.0"
+    assertTrue rep.mnemonicsMatch "rdna3 synthetic mnemonics match"
+    assertEq rep.scratchBytes 0 "rdna3 synthetic scratch=0"
+    assertEq rep.emittedInstrs 41 "rdna3 synthetic emitted instr count"
+    assertEq rep.decodedInstrs 41 "rdna3 synthetic decoded instr count"
+    assertEq rep.kernargArgCount 2 "rdna3 synthetic kernargArgCount=2"
+    assertEq rep.kernelCodeProperties 1032 "rdna3 synthetic kernelCodeProperties=0x0408"
+    assertTrue (rep.rsrc2 != 0) "rdna3 synthetic rsrc2 nonzero"
+
 private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
-  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let cdna3IsaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let rdna3IsaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
   let repoBin := repoRoot / ".lake" / "build" / "bin" / "rooflean_emit"
   let appSib? := (← IO.appPath).parent.map (· / "rooflean_emit")
   let emitBin ← do
@@ -410,16 +553,26 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
     cwd := some repoRoot
   }
   assertEq outSelf.exitCode (0 : UInt32) s!"rooflean_emit --self-test exit 0: {outSelf.stderr}"
-  let dec ← loadCdna3XmlDecoder isaPath
+  let cdna3Dec ← loadCdna3XmlDecoder cdna3IsaPath
+  let rdna3Dec ← loadCdna3XmlDecoder rdna3IsaPath
   IO.FS.withTempDir fun tmpDir => do
     let coOutDir := tmpDir / "verified_co"
     let out ← IO.Process.output {
       cmd := emitBin.toString
-      args := #["--all", "--out", coOutDir.toString, "--isa", isaPath.toString]
+      args := #["--all", "--out", coOutDir.toString]
       cwd := some repoRoot
     }
     assertEq out.exitCode (0 : UInt32) s!"rooflean_emit --all exit 0: {out.stderr}"
-    for slug in ["swizzled_transpose", "tiled_mfma_gemm", "flash_attention", "all_reduce"] do
+    let specs : List (String × Nat × System.FilePath × Cdna3XmlDecoder) := [
+      ("swizzled_transpose", 8, cdna3IsaPath, cdna3Dec),
+      ("tiled_mfma_gemm", 8, cdna3IsaPath, cdna3Dec),
+      ("flash_attention", 8, cdna3IsaPath, cdna3Dec),
+      ("all_reduce", 8, cdna3IsaPath, cdna3Dec),
+      ("all_reduce_rdna3", 1032, rdna3IsaPath, rdna3Dec),
+      ("swizzled_transpose_rdna3", 1032, rdna3IsaPath, rdna3Dec),
+      ("wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec)
+    ]
+    for (slug, expProps, isaPath, dec) in specs do
       let coPath := coOutDir / s!"{slug}_verified.co"
       assertTrue (← coPath.pathExists) s!"{coPath} exists"
       let ks ← decodeAmdgpuCoWithDecoder dec coPath
@@ -428,7 +581,7 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
       assertTrue ks[0]!.undecodedPcs.isEmpty s!"{slug} undecoded empty"
       assertEq ks[0]!.scratchBytes 0 s!"{slug} scratch=0"
       assertTrue (ks[0]!.kernargArgCount > 0) s!"{slug} kernargArgCount > 0"
-      assertEq ks[0]!.kernelCodeProperties 8 s!"{slug} kernelCodeProperties == 8"
+      assertEq ks[0]!.kernelCodeProperties expProps s!"{slug} kernelCodeProperties"
       assertTrue (ks[0]!.rsrc2 != 0) s!"{slug} rsrc2 != 0"
       let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) isaPath true false repoRoot
       assertEq res.verdict "PROVED" s!"{slug} audit verdict: {res.leanOutput}"
@@ -451,6 +604,10 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_ncu_reconcile_and_bounds", testNcuReconcileAndBounds),
   ("test_cdna3_encode_decode_codec", testCdna3EncodeDecodeCodec),
   ("test_cdna3_official_xml_encoder_roundtrip", testCdna3OfficialXmlEncoderRoundtrip),
+  ("test_rdna3_encode_decode_and_occupancy", testRdna3EncodeDecodeAndOccupancy),
+  ("test_ieee754_bf16_f32_semantics", testIeee754Bf16F32Semantics),
+  ("test_official_rdna3_isa_table_provenance", testOfficialRdna3IsaTableProvenance),
+  ("test_rdna3_official_xml_encoder_roundtrip", testRdna3OfficialXmlEncoderRoundtrip),
   ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean)
 ]
 

@@ -7,6 +7,8 @@ module
 
 public meta import Lean.Elab.Tactic
 public import RoofLean.Lang.Verified
+public import RoofLean.Lang.SymbolicExec.Frame
+public import RoofLean.Lang.SymbolicExec.BitVec
 
 /-!
 # Proof Automation Tactics for `RoofLean.Lang` (`RoofLean.Lang.Tactic`)
@@ -259,7 +261,12 @@ elab_rules : tactic
                        RoofLean.Lang.GValuSrc.maxVgprEnd, RoofLean.Lang.GValuSrc.maxAgprEnd,
                        RoofLean.Lang.GValuSrc.maxSgprEnd, RoofLean.AMDGPU.cdna3LdsBytesMax,
                        RoofLean.AMDGPU.cdna3TotalVecRegsPerSimd, RoofLean.AMDGPU.cdna3MaxSgprs,
-                       RoofLean.AMDGPU.cdna3WavesPerSimd, RoofLean.AMDGPU.cdna3VecRegGranule]))
+                       RoofLean.AMDGPU.cdna3WavesPerSimd, RoofLean.AMDGPU.cdna3VecRegGranule,
+                       RoofLean.AMDGPU.rdna3MaxSgprs, RoofLean.AMDGPU.rdna3MaxVgprs,
+                       RoofLean.AMDGPU.rdna3WavesPerSimd, RoofLean.AMDGPU.rdna3MaxWavesPerSimd,
+                       RoofLean.AMDGPU.rdna3TotalVgprsPerSimd, RoofLean.AMDGPU.rdna3VgprAllocGranule,
+                       RoofLean.Lang.gfx942_beq_gfx1100_false,
+                       beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]))
           evalTactic (← `(tactic| repeat' apply And.intro))
           onGoals do
             try evalTactic (← `(tactic| decide))
