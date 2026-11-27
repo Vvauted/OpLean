@@ -1731,6 +1731,42 @@ theorem roofBvWP_forRange {W : Nat} {prog : Cdna3Program} {base exitId : Nat}
   rw [← updScc_eq_record] at hsteps
   exact ⟨stN.updScc false, hsteps, (hDone stN hInvN).2⟩
 
+theorem roofBvWP_pingPong {W : Nat} {prog : Cdna3Program} {base exitId iter lim : Nat}
+    {tag : String} {halfTrips : GDimExpr} {prolog phase0 phase1 epilog : GStmt}
+    {st₀ : BvWaveState W} {Q : BvWaveState W → Prop}
+    (Inv : Nat → BvWaveState W → Prop) (n : Nat)
+    (hProlog : RoofBvWP prog base (base + compileStmtLen prolog) prolog st₀ (Inv 0))
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      st.sgprs iter < st.sgprs lim ∧
+      RoofBvWP prog (base + compileStmtLen prolog + 1)
+        (base + compileStmtLen prolog + 1 + compileStmtLen phase0) phase0 (st.updScc true)
+        (fun stM =>
+          RoofBvWP prog (base + compileStmtLen prolog + 1 + compileStmtLen phase0)
+            (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1)
+            phase1 stM
+            (fun stN => Inv (i + 1) (stN.updSgpr iter (stN.sgprs iter + 1#32)))))
+    (hDone : ∀ st, Inv n st → ¬ st.sgprs iter < st.sgprs lim)
+    (hEpilog : ∀ stN, Inv n stN →
+      RoofBvWP prog
+        (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1 + 1)
+        exitId epilog (stN.updScc false) Q) :
+    RoofBvWP prog base exitId (.pingPong tag iter lim halfTrips prolog phase0 phase1 epilog) st₀ Q := by
+  intro hm
+  refine compileStmtAux_bv_steps_pingPong hm Inv n st₀
+    (fun hmPr => hProlog hmPr)
+    (fun i hi st hinv => by
+      obtain ⟨hlt, hwp0⟩ := hStep i hi st hinv
+      refine ⟨hlt, fun hm0 hm1 => ?_⟩
+      obtain ⟨stM, h0Steps, hwp1⟩ := hwp0 hm0
+      obtain ⟨stN, h1Steps, hNextInv⟩ := hwp1 hm1
+      rw [updScc_eq_record] at h0Steps
+      exact ⟨stM, stN, h0Steps, h1Steps, by rw [execBvInstr_sAddImm1U32_eq]; exact hNextInv⟩)
+    hDone
+    (fun stN hinvN hmEp => by
+      obtain ⟨stF, hEpSteps, hq⟩ := hEpilog stN hinvN hmEp
+      rw [updScc_eq_record] at hEpSteps
+      exact ⟨stF, hEpSteps, hq⟩)
+
 -- User-facing symbolic execution and frame tactics (`roof_bv_simp`, `roof_bv_exec`, `roof_bv_frame`, `roof_bv_struct`):
 
 end RoofLean.Lang.SymbolicExec.BitVec

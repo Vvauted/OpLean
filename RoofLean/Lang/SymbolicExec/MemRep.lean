@@ -472,6 +472,68 @@ theorem wmmaDot_of_bf16Tiles
   simpa [Nat.zero_add] using wmmaDot16Bf16F32_nat (A row) (fun k => B k col) 0
     (hA_val row) (fun k => hB_val k col) (by simpa [Nat.zero_add] using hAcc row col)
 
+/-- General RDNA3 `v_wmma_f32_16x16x16_bf16` dot-product accumulation lemma starting from an arbitrary
+non-negative integer FP32 accumulator `natToF32Bits c0` and register-resident BF16 operand tiles. -/
+theorem wmmaDot_of_loadedRegs
+    (vgprs : Fin 32 → Nat → BitVec 32) (baseA baseB : Nat)
+    (A B : Fin 16 → Fin 16 → Nat) (c0 : Nat)
+    (hA_val : ∀ r k : Fin 16, A r k < 256)
+    (hB_val : ∀ k c : Fin 16, B k c < 256)
+    (hA_reg : ∀ (r : Fin 16) (p : Fin 8),
+      vgprs ⟨r.val, by omega⟩ (baseA + p.val) =
+        packBf16Pair
+          (natToBf16Bits (A r ⟨2 * p.val, by omega⟩))
+          (natToBf16Bits (A r ⟨2 * p.val + 1, by omega⟩)))
+    (hB_reg : ∀ (c : Fin 16) (p : Fin 8),
+      vgprs ⟨c.val, by omega⟩ (baseB + p.val) =
+        packBf16Pair
+          (natToBf16Bits (B ⟨2 * p.val, by omega⟩ c))
+          (natToBf16Bits (B ⟨2 * p.val + 1, by omega⟩ c)))
+    (row col : Fin 16)
+    (hAcc : c0 + (List.finRange 16).foldl (fun s k => s + A row k * B k col) 0 < 2 ^ 24) :
+    wmmaDot16Bf16F32
+      (fun k : Fin 16 => wmmaExtractBf16 vgprs row.val baseA k.val)
+      (fun k : Fin 16 => wmmaExtractBf16 vgprs col.val baseB k.val) (natToF32Bits c0) =
+      natToF32Bits (c0 + (List.finRange 16).foldl (fun s k => s + A row k * B k col) 0) := by
+  have hrow32 : row.val < 32 := by omega
+  have hcol32 : col.val < 32 := by omega
+  have haFun : (fun k : Fin 16 => wmmaExtractBf16 vgprs row.val baseA k.val) =
+      fun k => natToBf16Bits (A row k) := by
+    funext k
+    have hk16 := k.isLt
+    unfold wmmaExtractBf16
+    simp only [hrow32, ↓reduceDIte]
+    rw [hA_reg row ⟨k.val / 2, by omega⟩]
+    by_cases hpar : k.val % 2 == 0
+    · have hk2 : k.val % 2 = 0 := by simpa using hpar
+      have hkeq : (⟨2 * (k.val / 2), by omega⟩ : Fin 16) = k := Fin.ext (by dsimp only; omega)
+      rw [hkeq]
+      simp [hpar, unpackBf16Lo_packBf16Pair]
+    · simp only [Bool.not_eq_true] at hpar
+      have hk2 : k.val % 2 ≠ 0 := by simpa using hpar
+      have hkeq : (⟨2 * (k.val / 2) + 1, by omega⟩ : Fin 16) = k := Fin.ext (by dsimp only; omega)
+      rw [hkeq]
+      simp [hpar, unpackBf16Hi_packBf16Pair]
+  have hbFun : (fun k : Fin 16 => wmmaExtractBf16 vgprs col.val baseB k.val) =
+      fun k => natToBf16Bits (B k col) := by
+    funext k
+    have hk16 := k.isLt
+    unfold wmmaExtractBf16
+    simp only [hcol32, ↓reduceDIte]
+    rw [hB_reg col ⟨k.val / 2, by omega⟩]
+    by_cases hpar : k.val % 2 == 0
+    · have hk2 : k.val % 2 = 0 := by simpa using hpar
+      have hkeq : (⟨2 * (k.val / 2), by omega⟩ : Fin 16) = k := Fin.ext (by dsimp only; omega)
+      rw [hkeq]
+      simp [hpar, unpackBf16Lo_packBf16Pair]
+    · simp only [Bool.not_eq_true] at hpar
+      have hk2 : k.val % 2 ≠ 0 := by simpa using hpar
+      have hkeq : (⟨2 * (k.val / 2) + 1, by omega⟩ : Fin 16) = k := Fin.ext (by dsimp only; omega)
+      rw [hkeq]
+      simp [hpar, unpackBf16Hi_packBf16Pair]
+  rw [haFun, hbFun]
+  exact wmmaDot16Bf16F32_nat (A row) (fun k => B k col) c0 (hA_val row) (fun k => hB_val k col) hAcc
+
 end RoofLean.Lang
 
 public meta section

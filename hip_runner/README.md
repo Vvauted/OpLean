@@ -15,6 +15,7 @@ This writes:
 - `/tmp/rooflean_verified_co/all_reduce_rdna3_verified.co` (`AllReduceRdna3`, 40-byte kernarg ABI)
 - `/tmp/rooflean_verified_co/swizzled_transpose_rdna3_verified.co` (`SwizzledTransposeRdna3`, 24-byte kernarg ABI, 4096B LDS)
 - `/tmp/rooflean_verified_co/wmma_gemm_rdna3_verified.co` (`WmmaGemmRdna3`, 24-byte kernarg ABI, `v_wmma_f32_16x16x16_bf16`)
+- `/tmp/rooflean_verified_co/tiled_wmma_gemm_rdna3_verified.co` (`TiledWmmaGemmRdna3`, 40-byte kernarg ABI, 2048B LDS, multi-CTA double-buffered `ping_pong` K-loop `v_wmma_f32_16x16x16_bf16`)
 
 ## 2. Build the Host Runner
 
@@ -42,7 +43,7 @@ cmake --build hip_runner/build
 
 The runner automatically selects the first detected `gfx1100` / `RX 7900` GPU (override with `--device <id>`).
 
-Verify all three RDNA3 kernels against CPU golden references:
+Verify all four RDNA3 kernels against CPU golden references (plus `2048x2048x1024` benchmark for `TiledWmmaGemmRdna3`):
 
 ```bash
 ./hip_runner/run_verified_co --all-dir /tmp/rooflean_verified_co
@@ -54,4 +55,20 @@ Or run an individual `.co` file:
 ./hip_runner/run_verified_co --kernel all_reduce_rdna3 --co /tmp/rooflean_verified_co/all_reduce_rdna3_verified.co
 ./hip_runner/run_verified_co --kernel swizzled_transpose_rdna3 --co /tmp/rooflean_verified_co/swizzled_transpose_rdna3_verified.co
 ./hip_runner/run_verified_co --kernel wmma_gemm_rdna3 --co /tmp/rooflean_verified_co/wmma_gemm_rdna3_verified.co
+./hip_runner/run_verified_co --kernel tiled_wmma_gemm_rdna3 --co /tmp/rooflean_verified_co/tiled_wmma_gemm_rdna3_verified.co
+```
+
+## 4. Verified Hardware Output (`AMD Radeon RX 7900 XT`, `gfx1100`, HIP `60140252`)
+
+```text
+[run_verified_co] HIP runtime version: 60140252
+[run_verified_co] Detected device 0: AMD Radeon(TM) Graphics (gcnArchName=gfx1036)
+[run_verified_co] Detected device 1: AMD Radeon RX 7900 XT (gcnArchName=gfx1100)
+[run_verified_co] Selected device 1: AMD Radeon RX 7900 XT (gcnArchName=gfx1100)
+[PASS] AllReduceRdna3 (N=4096, Wave32, mode=1 & mode=0, elapsed=0.883 ms) verified against Lean spec
+[PASS] SwizzledTransposeRdna3 (64x128, Wave32, 32x32 XOR swizzle, elapsed=0.0354 ms) verified against Lean spec
+[PASS] WmmaGemmRdna3 (16x16x16 IEEE-754 BF16->FP32, Wave32, elapsed=0.0203 ms) bit-exact match
+[PASS] TiledWmmaGemmRdna3 (64x64x32, k_loop=0, grid=(4,4,1), elapsed=0.0231 ms) bit-exact match (4096 elems)
+[PASS] TiledWmmaGemmRdna3 (128x128x64, k_loop=1, grid=(8,8,1), elapsed=0.011 ms) bit-exact match (16384 elems)
+[BENCH] TiledWmmaGemmRdna3 (2048x2048x1024, k_loop=31, grid=(128,128,1), avg=1.11344 ms, 7.71477 TFLOPS, 22.6019 GB/s, 64-pt bit-exact check OK)
 ```

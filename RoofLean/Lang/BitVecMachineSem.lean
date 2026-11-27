@@ -817,6 +817,35 @@ theorem bvWriteLanesNatWidth_outside {W : Nat} (w : GWidth) (mem : Nat → BitVe
   simp only [List.mem_range] at hd
   exact hout l d hd
 
+theorem bvWriteLanesNatWidth_b128_eq_of_inj {W : Nat} (mem : Nat → BitVec 32)
+    (baseAddr : Fin W → Nat) (readVal : Fin W → Nat → BitVec 32)
+    (hinj : ∀ l₁ l₂ : Fin W, ∀ d₁ d₂ : Nat, d₁ < 4 → d₂ < 4 →
+      baseAddr l₁ + 4 * d₁ = baseAddr l₂ + 4 * d₂ → l₁ = l₂ ∧ d₁ = d₂)
+    (l : Fin W) {d : Nat} (hd : d < 4) :
+    bvWriteLanesNatWidth .b128 mem baseAddr readVal (baseAddr l + 4 * d) = readVal l d := by
+  unfold bvWriteLanesNatWidth
+  have hdw : GWidth.b128.dwords = 4 := rfl
+  have hr4 : List.range 4 = [0, 1, 2, 3] := by decide
+  rw [hdw, hr4, List.foldl_cons, List.foldl_cons, List.foldl_cons, List.foldl_cons, List.foldl_nil]
+  have stepInj : ∀ k : Nat, k < 4 → ∀ l₁ l₂ : Fin W,
+      baseAddr l₁ + 4 * k = baseAddr l₂ + 4 * k → l₁ = l₂ := fun k hk l₁ l₂ h =>
+    (hinj l₁ l₂ k k hk hk h).1
+  have stepDisj : ∀ k₁ k₂ : Nat, k₁ < 4 → k₂ < 4 → k₁ ≠ k₂ → ∀ l₁ : Fin W,
+      baseAddr l₁ + 4 * k₁ ≠ baseAddr l + 4 * k₂ := fun k₁ k₂ hk1 hk2 hne l₁ h =>
+    hne (hinj l₁ l k₁ k₂ hk1 hk2 h).2
+  rcases d with _ | _ | _ | _ | d'
+  · rw [bvWriteLanesNat_outside _ _ _ (stepDisj 3 0 (by decide) (by decide) (by decide))]
+    rw [bvWriteLanesNat_outside _ _ _ (stepDisj 2 0 (by decide) (by decide) (by decide))]
+    rw [bvWriteLanesNat_outside _ _ _ (stepDisj 1 0 (by decide) (by decide) (by decide))]
+    exact bvWriteLanesNat_eq_of_inj _ _ _ (stepInj 0 (by decide)) l
+  · rw [bvWriteLanesNat_outside _ _ _ (stepDisj 3 1 (by decide) (by decide) (by decide))]
+    rw [bvWriteLanesNat_outside _ _ _ (stepDisj 2 1 (by decide) (by decide) (by decide))]
+    exact bvWriteLanesNat_eq_of_inj _ _ _ (stepInj 1 (by decide)) l
+  · rw [bvWriteLanesNat_outside _ _ _ (stepDisj 3 2 (by decide) (by decide) (by decide))]
+    exact bvWriteLanesNat_eq_of_inj _ _ _ (stepInj 2 (by decide)) l
+  · exact bvWriteLanesNat_eq_of_inj _ _ _ (stepInj 3 (by decide)) l
+  · omega
+
 -- ---------------------------------------------------------------------------
 -- `BitVec 32/64` AMDGPU Machine State & Operational Semantics
 -- ---------------------------------------------------------------------------
@@ -1346,6 +1375,127 @@ theorem compileStmtAux_bv_steps_forRange {W : Nat} {prog : Cdna3Program} {base e
       obtain ⟨hlt, st', hbfn, hnext⟩ := hStep i hi st hinv
       exact ⟨hlt, st', hbfn hmBody, hnext⟩)
     hDone n 0 st₀ (Nat.zero_add n) hInit
+
+private theorem bvPingPong_loop_rem {W : Nat} {prog : Cdna3Program}
+    {hdrId p0Id p1Id latchId epiId iter lim : Nat}
+    (hdrBlk latchBlk : Cdna3Block)
+    (hhdr : prog.blocks[hdrId]? = some hdrBlk)
+    (hhdrIns : hdrBlk.instrs = [.sCmpLtU32 iter lim, .sCbranchScc1 p0Id, .sBranch epiId])
+    (hlatch : prog.blocks[latchId]? = some latchBlk)
+    (hlatchIns : latchBlk.instrs = [.sAddImm1U32 iter iter, .sBranch hdrId])
+    (Inv : Nat → BvWaveState W → Prop) (n : Nat)
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      st.sgprs iter < st.sgprs lim ∧
+      ∃ stM stN,
+        BvCfgSteps prog p0Id { st with scc := true } p1Id stM ∧
+        BvCfgSteps prog p1Id stM latchId stN ∧
+        Inv (i + 1) (execBvInstr (.sAddImm1U32 iter iter) stN))
+    (hDone : ∀ st, Inv n st → ¬ st.sgprs iter < st.sgprs lim) :
+    ∀ rem k st, k + rem = n → Inv k st →
+      ∃ stN, Inv n stN ∧ BvCfgSteps prog hdrId st epiId { stN with scc := false } := by
+  intro rem
+  induction rem with
+  | zero =>
+      intro k st hkr hk
+      have hkn : k = n := by omega
+      subst hkn
+      have hge := hDone st hk
+      have hex : execBvBlockInstrs hdrBlk.instrs st = ({ st with scc := false }, some epiId) := by
+        simp [hhdrIns, execBvBlockInstrs, execBvInstr, hge]
+      exact ⟨st, hk, BvCfgSteps.step hhdr hex (BvCfgSteps.refl _ _)⟩
+  | succ r ih =>
+      intro k st hkr hk
+      have hlt : k < n := by omega
+      obtain ⟨hcmp, stM, stN, h0Steps, h1Steps, hnextInv⟩ := hStep k hlt st hk
+      have hexHdr : execBvBlockInstrs hdrBlk.instrs st = ({ st with scc := true }, some p0Id) := by
+        simp [hhdrIns, execBvBlockInstrs, execBvInstr, hcmp]
+      have hexLatch : execBvBlockInstrs latchBlk.instrs stN =
+          (execBvInstr (.sAddImm1U32 iter iter) stN, some hdrId) := by
+        simp [hlatchIns, execBvBlockInstrs]
+      obtain ⟨stOut, hInvOut, hRest⟩ := ih (k + 1) (execBvInstr (.sAddImm1U32 iter iter) stN) (by omega) hnextInv
+      exact ⟨stOut, hInvOut,
+        BvCfgSteps.step hhdr hexHdr (h0Steps.trans (h1Steps.trans (BvCfgSteps.step hlatch hexLatch hRest)))⟩
+
+theorem compileStmtAux_bv_steps_pingPong {W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {iter lim : Nat} {halfTrips : GDimExpr} {prolog phase0 phase1 epilog : GStmt}
+    (hm : BvProgBlocksMatch prog base (compileStmtAux base exitId (.pingPong tag iter lim halfTrips prolog phase0 phase1 epilog)))
+    (Inv : Nat → BvWaveState W → Prop) (n : Nat) (st₀ : BvWaveState W)
+    (hProlog : BvProgBlocksMatch prog base (compileStmtAux base (base + compileStmtLen prolog) prolog) →
+      ∃ stPr, BvCfgSteps prog base st₀ (base + compileStmtLen prolog) stPr ∧ Inv 0 stPr)
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      st.sgprs iter < st.sgprs lim ∧
+      (BvProgBlocksMatch prog (base + compileStmtLen prolog + 1)
+         (compileStmtAux (base + compileStmtLen prolog + 1)
+           (base + compileStmtLen prolog + 1 + compileStmtLen phase0) phase0) →
+       BvProgBlocksMatch prog (base + compileStmtLen prolog + 1 + compileStmtLen phase0)
+         (compileStmtAux (base + compileStmtLen prolog + 1 + compileStmtLen phase0)
+           (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1) phase1) →
+       ∃ stM stN,
+         BvCfgSteps prog (base + compileStmtLen prolog + 1) { st with scc := true }
+           (base + compileStmtLen prolog + 1 + compileStmtLen phase0) stM ∧
+         BvCfgSteps prog (base + compileStmtLen prolog + 1 + compileStmtLen phase0) stM
+           (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1) stN ∧
+         Inv (i + 1) (execBvInstr (.sAddImm1U32 iter iter) stN)))
+    (hDone : ∀ st, Inv n st → ¬ st.sgprs iter < st.sgprs lim)
+    {P : BvWaveState W → Prop}
+    (hEpilog : ∀ stN, Inv n stN →
+      BvProgBlocksMatch prog
+        (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1 + 1)
+        (compileStmtAux
+          (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1 + 1)
+          exitId epilog) →
+      ∃ stF,
+        BvCfgSteps prog
+          (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1 + 1)
+          { stN with scc := false } exitId stF ∧ P stF) :
+    ∃ stF, BvCfgSteps prog base st₀ exitId stF ∧ P stF := by
+  let hdrId := base + compileStmtLen prolog
+  let p0Id := hdrId + 1
+  let p1Id := p0Id + compileStmtLen phase0
+  let latchId := p1Id + compileStmtLen phase1
+  let epiId := latchId + 1
+  let blkPr := compileStmtAux base hdrId prolog
+  let blk0 := compileStmtAux p0Id p1Id phase0
+  let blk1 := compileStmtAux p1Id latchId phase1
+  let blkEp := compileStmtAux epiId exitId epilog
+  have hlenPr : blkPr.length = compileStmtLen prolog := compileStmtAux_length prolog _ _
+  have hlen0 : blk0.length = compileStmtLen phase0 := compileStmtAux_length phase0 _ _
+  have hlen1 : blk1.length = compileStmtLen phase1 := compileStmtAux_length phase1 _ _
+  let hdrBlk : Cdna3Block :=
+    { id := hdrId, label := s!"BB_{hdrId}_pp_hdr_{tag}",
+      instrs := [.sCmpLtU32 iter lim, .sCbranchScc1 p0Id, .sBranch epiId],
+      succs := [p0Id, epiId] }
+  let latchBlk : Cdna3Block :=
+    { id := latchId, label := s!"BB_{latchId}_pp_latch_{tag}",
+      instrs := [.sAddImm1U32 iter iter, .sBranch hdrId],
+      succs := [hdrId] }
+  have hm' : BvProgBlocksMatch prog base
+      (blkPr ++ ([hdrBlk] ++ (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp))))) := by
+    simpa [hdrId, p0Id, p1Id, latchId, epiId, blkPr, blk0, blk1, blkEp,
+           hdrBlk, latchBlk, compileStmtAux, List.append_assoc] using hm
+  have hmPr := hm'.append_left
+  have hmRest1 : BvProgBlocksMatch prog hdrId ([hdrBlk] ++ (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp)))) := by
+    simpa [hdrId, hlenPr] using hm'.append_right
+  have hmRest2 : BvProgBlocksMatch prog p0Id (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp))) := by
+    simpa [p0Id, hdrId] using hmRest1.tail
+  have hm0 := hmRest2.append_left
+  have hmRest3 : BvProgBlocksMatch prog p1Id (blk1 ++ ([latchBlk] ++ blkEp)) := by
+    simpa [p1Id, p0Id, hlen0] using hmRest2.append_right
+  have hm1 := hmRest3.append_left
+  have hmRest4 : BvProgBlocksMatch prog latchId ([latchBlk] ++ blkEp) := by
+    simpa [latchId, p1Id, hlen1] using hmRest3.append_right
+  have hmEp : BvProgBlocksMatch prog epiId blkEp := by
+    simpa [epiId, latchId] using hmRest4.tail
+  obtain ⟨stPr, hPrSteps, hInitInv⟩ := hProlog hmPr
+  obtain ⟨stN, hInvN, hLoopSteps⟩ := bvPingPong_loop_rem
+    hdrBlk latchBlk hmRest1.head rfl hmRest4.head rfl Inv n
+    (fun i hi st hinv => by
+      obtain ⟨hlt, hstepfn⟩ := hStep i hi st hinv
+      obtain ⟨stM, stN, h0, h1, hnext⟩ := hstepfn hm0 hm1
+      exact ⟨hlt, stM, stN, h0, h1, hnext⟩)
+    hDone n 0 stPr (Nat.zero_add n) hInitInv
+  obtain ⟨stF, hEpiSteps, hPost⟩ := hEpilog stN hInvN hmEp
+  exact ⟨stF, hPrSteps.trans (hLoopSteps.trans hEpiSteps), hPost⟩
 
 theorem compileStmtAux_bv_steps_call {W : Nat} {prog : Cdna3Program} {base exitId : Nat}
     {nm : String} {body : GStmt}

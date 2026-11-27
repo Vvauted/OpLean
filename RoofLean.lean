@@ -19,6 +19,7 @@ public import RoofLean.Opt.ConstantOpt
 public import RoofLean.AMDGPU.ScoreboardCore
 public import RoofLean.AMDGPU.Cdna3DecodeCore
 public import RoofLean.AMDGPU.Rdna3DecodeCore
+public import RoofLean.AMDGPU.EncodeSound
 public import RoofLean.AMDGPU.Scoreboard
 public import RoofLean.AMDGPU.Cdna3
 public import RoofLean.AMDGPU.Cdna3IsaSpec
@@ -50,3 +51,4 @@ public import RoofLean.Examples.AllReduceKernel
 public import RoofLean.Examples.AllReduceRdna3
 public import RoofLean.Examples.SwizzledTransposeRdna3
 public import RoofLean.Examples.WmmaGemmRdna3
+public import RoofLean.Examples.TiledWmmaGemmRdna3

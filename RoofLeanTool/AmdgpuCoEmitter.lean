@@ -175,7 +175,7 @@ private def setField (enc : SpecEncoding) (q : UInt64) (fname : String) (val : N
   | some rngs => insertBitRanges q rngs val
   | none => q
 
-private def cdna3InstrByteSize (dec : Cdna3XmlDecoder) (arch : String) (ins : Cdna3Instr) :
+def cdna3InstrByteSize (dec : Cdna3XmlDecoder) (arch : String) (ins : Cdna3Instr) :
     Except String Nat := do
   let (_, _, enc) ← findSpecEncoding dec (ins.mnemonicFor arch)
   return enc.bitCount / 8

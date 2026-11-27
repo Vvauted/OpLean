@@ -8,8 +8,17 @@ import RoofLean.AMDGPU.ScoreboardCore
 import RoofLean.AMDGPU.Cdna3DecodeCore
 import RoofLean.AMDGPU.Rdna3DecodeCore
 import RoofLean.AMDGPU.Rdna3IsaSpec
+import RoofLean.AMDGPU.EncodeSound
 import RoofLean.Lang.CompileCore
 import RoofLean.Lang.BitVecMachineSem
+import RoofLean.Examples.SwizzledTranspose
+import RoofLean.Examples.TiledMfmaGemm
+import RoofLean.Examples.FlashAttentionKernel
+import RoofLean.Examples.AllReduceKernel
+import RoofLean.Examples.AllReduceRdna3
+import RoofLean.Examples.SwizzledTransposeRdna3
+import RoofLean.Examples.WmmaGemmRdna3
+import RoofLean.Examples.TiledWmmaGemmRdna3
 import RoofLeanTool
 
 namespace RoofLeanTool.Tests
@@ -297,7 +306,7 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
   let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
   let syntheticProg : Cdna3Program := {
     name := "synthetic_all_encodings"
-    arch := "gfx942"
+    «arch» := "gfx942"
     vgprCount := 16
     agprCount := 8
     sgprCount := 32
@@ -305,7 +314,7 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
     scratchBytes := 0
     wavefrontSize := 64
     maxFlatWorkgroupSize := 256
-    abi := {
+    «abi» := {
       kernargBytes := 16
       enableWgIdX := true
       enableWgIdY := false
@@ -451,7 +460,7 @@ private def testRdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
   let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
   let syntheticProg : Cdna3Program := {
     name := "synthetic_rdna3_all_encodings"
-    arch := "gfx1100"
+    «arch» := "gfx1100"
     vgprCount := 32
     agprCount := 0
     sgprCount := 32
@@ -459,7 +468,7 @@ private def testRdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
     scratchBytes := 0
     wavefrontSize := 32
     maxFlatWorkgroupSize := 256
-    abi := {
+    «abi» := {
       kernargBytes := 16
       enableWgIdX := true
       enableWgIdY := false
@@ -534,6 +543,64 @@ private def testRdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
     assertEq rep.kernelCodeProperties 1032 "rdna3 synthetic kernelCodeProperties=0x0408"
     assertTrue (rep.rsrc2 != 0) "rdna3 synthetic rsrc2 nonzero"
 
+private def branchTargetPc? (blockPc : Std.HashMap Nat Nat) : Cdna3Instr → Option Nat
+  | .sCbranchScc1 tb | .sCbranchScc0 tb | .sBranch tb => blockPc.get? tb
+  | _ => none
+
+private def testEncodeSoundMatchesXmlEmitter (repoRoot : System.FilePath) : IO Unit := do
+  let cdna3Dec ← loadCdna3XmlDecoder (repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json")
+  let rdna3Dec ← loadCdna3XmlDecoder (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
+  let catalog : List (String × VerifiedKernel) := [
+    ("swizzled_transpose", RoofLean.Examples.SwizzledTranspose.verified),
+    ("tiled_mfma_gemm", RoofLean.Examples.TiledMfmaGemm.verified),
+    ("flash_attention", RoofLean.Examples.FlashAttentionKernel.verified),
+    ("all_reduce", RoofLean.Examples.AllReduceKernel.verified),
+    ("all_reduce_rdna3", RoofLean.Examples.AllReduceRdna3.verified),
+    ("swizzled_transpose_rdna3", RoofLean.Examples.SwizzledTransposeRdna3.verified),
+    ("wmma_gemm_rdna3", RoofLean.Examples.WmmaGemmRdna3.verified),
+    ("tiled_wmma_gemm_rdna3", RoofLean.Examples.TiledWmmaGemmRdna3.verified)
+  ]
+  let mut rdna3Instrs := 0
+  let mut cdna3Instrs := 0
+  for (name, vk) in catalog do
+    let prog := vk.compiled
+    let isGfx1100 := prog.arch == "gfx1100"
+    let dec := if isGfx1100 then rdna3Dec else cdna3Dec
+    let mut blockPc : Std.HashMap Nat Nat := {}
+    let mut byteOff := 0
+    for blk in prog.blocks do
+      blockPc := blockPc.insert blk.id byteOff
+      for ins in blk.instrs do
+        let sz ← match RoofLeanTool.cdna3InstrByteSize dec prog.arch ins with
+          | .ok s => pure s
+          | .error e => throw (IO.userError s!"{name}: cdna3InstrByteSize failed: {e}")
+        byteOff := byteOff + sz
+    let mut curPc := 0
+    for blk in prog.blocks do
+      for ins in blk.instrs do
+        let emitBytes ← match RoofLeanTool.encodeCdna3Instr dec prog.arch curPc blockPc ins with
+          | .ok b => pure b
+          | .error e => throw (IO.userError s!"{name}: encodeCdna3Instr failed at pc={curPc}: {e}")
+        let targetPc? := branchTargetPc? blockPc ins
+        if isGfx1100 then
+          let some word := lowerCdna3InstrRdna3 curPc targetPc? ins
+            | throw (IO.userError s!"{name}: lowerCdna3InstrRdna3 returned none at pc={curPc} for {ins.mnemonicFor prog.arch}")
+          assertEq word.encodeBytes.toList emitBytes.toList s!"{name} gfx1100 bytes@{curPc}"
+          assertEq (Rdna3DecodedWord.decodeBytes word.encodeBytes) (some word)
+            s!"{name} gfx1100 decode@{curPc}"
+          rdna3Instrs := rdna3Instrs + 1
+        else
+          let some word := lowerCdna3InstrCdna3 curPc targetPc? ins
+            | throw (IO.userError s!"{name}: lowerCdna3InstrCdna3 returned none at pc={curPc} for {ins.mnemonicFor prog.arch}")
+          assertEq word.encodeBytes.toList emitBytes.toList s!"{name} gfx942 bytes@{curPc}"
+          assertEq (Cdna3DecodedWord.decodeBytes word.encodeBytes) (some word)
+            s!"{name} gfx942 decode@{curPc}"
+          cdna3Instrs := cdna3Instrs + 1
+        curPc := curPc + emitBytes.size
+  assertTrue (rdna3Instrs > 0 && cdna3Instrs > 0)
+    s!"Expected non-zero verified instructions on both architectures (gfx1100={rdna3Instrs}, gfx942={cdna3Instrs})"
+  IO.println s!"[tests] EncodeSound byte-for-byte XML emitter match verified: gfx1100={rdna3Instrs} instrs, gfx942={cdna3Instrs} instrs"
+
 private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
   let cdna3IsaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
   let rdna3IsaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
@@ -570,7 +637,8 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
       ("all_reduce", 8, cdna3IsaPath, cdna3Dec),
       ("all_reduce_rdna3", 1032, rdna3IsaPath, rdna3Dec),
       ("swizzled_transpose_rdna3", 1032, rdna3IsaPath, rdna3Dec),
-      ("wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec)
+      ("wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec),
+      ("tiled_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec)
     ]
     for (slug, expProps, isaPath, dec) in specs do
       let coPath := coOutDir / s!"{slug}_verified.co"
@@ -608,6 +676,7 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_ieee754_bf16_f32_semantics", testIeee754Bf16F32Semantics),
   ("test_official_rdna3_isa_table_provenance", testOfficialRdna3IsaTableProvenance),
   ("test_rdna3_official_xml_encoder_roundtrip", testRdna3OfficialXmlEncoderRoundtrip),
+  ("test_encode_sound_matches_xml_emitter", testEncodeSoundMatchesXmlEmitter),
   ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean)
 ]
 

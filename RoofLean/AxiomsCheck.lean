@@ -147,3 +147,32 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Lang.bvWriteLanes_frame_of_sub
 #print axioms RoofLean.Lang.Tile2DRep.store_row_step
 #print axioms RoofLean.Lang.wmmaDot_of_bf16Tiles
+#print axioms RoofLean.Lang.bvWriteLanesNatWidth_b128_eq_of_inj
+#print axioms RoofLean.Lang.compileStmtAux_bv_steps_pingPong
+#print axioms RoofLean.Lang.SymbolicExec.BitVec.roofBvWP_pingPong
+#print axioms RoofLean.Lang.wmmaDot_of_loadedRegs
+
+-- Zero-Mathlib AMDGPU ISA encoding/decoding soundness (EncodeSound):
+#print axioms RoofLean.AMDGPU.Rdna3DecodedWord.decodeWord_encodeWord
+#print axioms RoofLean.AMDGPU.Rdna3DecodedWord.decodeBytes_encodeBytes
+#print axioms RoofLean.AMDGPU.lowerCdna3InstrRdna3_wf
+#print axioms RoofLean.AMDGPU.rdna3_encode_decode_instr_sound
+#print axioms RoofLean.AMDGPU.rdna3_waitcnt_roundtrip
+#print axioms RoofLean.AMDGPU.rdna3_waitcnt_vscnt_roundtrip
+#print axioms RoofLean.AMDGPU.rdna3_branch_roundtrip
+#print axioms RoofLean.AMDGPU.Cdna3DecodedWord.decodeWord_encodeWord
+#print axioms RoofLean.AMDGPU.Cdna3DecodedWord.decodeBytes_encodeBytes
+#print axioms RoofLean.AMDGPU.lowerCdna3InstrCdna3_wf
+#print axioms RoofLean.AMDGPU.cdna3_encode_decode_instr_sound
+#print axioms RoofLean.AMDGPU.cdna3_waitcnt_roundtrip
+#print axioms RoofLean.AMDGPU.cdna3_branch_roundtrip
+
+-- Verified Multi-CTA Double-Buffered RDNA3 WMMA GEMM:
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.sync_safe
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.layout_safe
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.abi_valid
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.realizable_16waves
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.rdna3_wmma_lds_b128_conflict_free
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.cost_bound
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.tiledWmmaGemm_rdna3_bv_refines_hbm
+#print axioms RoofLean.Examples.TiledWmmaGemmRdna3.compiled_cfgSafe

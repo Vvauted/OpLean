@@ -11,6 +11,7 @@ import RoofLean.Lang.BitVecMachineSem
 import RoofLean.Examples.AllReduceRdna3
 import RoofLean.Examples.SwizzledTransposeRdna3
 import RoofLean.Examples.WmmaGemmRdna3
+import RoofLean.Examples.TiledWmmaGemmRdna3
 import RoofLeanTool.Common
 import RoofLeanTool.AmdgpuCoEmitter
 
@@ -40,6 +41,7 @@ def verifiedCatalog : List (String × VerifiedKernel) :=
   , ("all_reduce_rdna3", RoofLean.Examples.AllReduceRdna3.verified)
   , ("swizzled_transpose_rdna3", RoofLean.Examples.SwizzledTransposeRdna3.verified)
   , ("wmma_gemm_rdna3", RoofLean.Examples.WmmaGemmRdna3.verified)
+  , ("tiled_wmma_gemm_rdna3", RoofLean.Examples.TiledWmmaGemmRdna3.verified)
   ]
 
 /-- Proof-gated emission: consumes a `VerifiedKernel`, anchors its machine-checked proofs,
@@ -238,6 +240,43 @@ def runSelfTests : IO Unit := do
         s!"WmmaGemmRdna3 ({r},{c})"
   expectEq (wStF.hbm 0x3000DEAD0#64).toNat (wHbm 0x3000DEAD0#64).toNat "WmmaGemmRdna3 sentinel frame"
   IO.println "[rooflean_emit] self-test wmma_gemm_rdna3 (16x16x16 BF16->FP32 WMMA=256 elems) ... ok"
+
+  -- 8. TiledWmmaGemmRdna3: multi-CTA double-buffered Wave32 GEMM on M=32, N=32, K=64 (k_loop=1) at CTA (ti=1, tj=1)
+  let tAPtr : BitVec 64 := 0x400000000#64
+  let tBPtr : BitVec 64 := 0x500000000#64
+  let tCPtr : BitVec 64 := 0x600000000#64
+  let tA (r k : Nat) : Nat := ((r * 5 + k * 3) % 7) + 1
+  let tB (k c : Nat) : Nat := ((k * 2 + c * 7) % 5) + 1
+  let tHbm (a : BitVec 64) : BitVec 32 :=
+    let an := a.toNat
+    if tAPtr.toNat ≤ an && an < tAPtr.toNat + 4096 && (an - tAPtr.toNat) % 4 == 0 then
+      let idx := (an - tAPtr.toNat) / 4
+      let r := idx / 32
+      let p := idx % 32
+      packBf16Pair (natToBf16Bits (tA r (2 * p))) (natToBf16Bits (tA r (2 * p + 1)))
+    else if tBPtr.toNat ≤ an && an < tBPtr.toNat + 4096 && (an - tBPtr.toNat) % 4 == 0 then
+      let idx := (an - tBPtr.toNat) / 4
+      let c := idx / 32
+      let p := idx % 32
+      packBf16Pair (natToBf16Bits (tB (2 * p) c)) (natToBf16Bits (tB (2 * p + 1) c))
+    else
+      BitVec.ofNat 32 (((an / 4) % 31) + 1)
+  let tKa := RoofLean.Examples.TiledWmmaGemmRdna3.mkKernarg tAPtr tBPtr tCPtr 32#32 32#32 64#32 1#32
+  let tSt0 := abiInitBvWaveState 32 RoofLean.Examples.TiledWmmaGemmRdna3.kernel.abi tHbm tKa 1#32 1#32 0#32
+  let some tStF := runBvProgram RoofLean.Examples.TiledWmmaGemmRdna3.compiled 2000 tSt0
+    | throw (IO.userError "TiledWmmaGemmRdna3 runBvProgram timed out")
+  for r in List.range 16 do
+    for c in List.range 16 do
+      let row := 16 + r
+      let col := 16 + c
+      let expSum := (List.range 64).foldl (fun acc k => acc + tA row k * tB k col) 0
+      expectEq
+        (tStF.hbm (tCPtr + BitVec.ofNat 64 (4 * (row * 32 + col)))).toNat
+        (natToF32Bits expSum).toNat
+        s!"TiledWmmaGemmRdna3 ({row},{col})"
+  expectEq (tStF.hbm tCPtr).toNat (tHbm tCPtr).toNat "TiledWmmaGemmRdna3 untouched CTA (0,0) frame"
+  expectEq (tStF.hbm 0x8000DEAD0#64).toNat (tHbm 0x8000DEAD0#64).toNat "TiledWmmaGemmRdna3 sentinel frame"
+  IO.println "[rooflean_emit] self-test tiled_wmma_gemm_rdna3 (32x32x64 multi-CTA ping_pong BF16->FP32 CTA (1,1)=256 elems) ... ok"
 
 private def printUsage : IO Unit := do
   IO.println "RoofLean Proof-Gated Verified CDNA3 .co Binary Emitter"
