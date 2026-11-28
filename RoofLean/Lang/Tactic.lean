@@ -66,11 +66,17 @@ def exposeStmtAt (headName : Name) (pos : Nat) : TacticM (Option Lean.Expr) := w
   else
     return none
 
-private def getSyncArgs? : TacticM (Option (Lean.Expr × Lean.Expr × Lean.Expr)) := withMainContext do
+private def ensureSyncArchHead : TacticM Unit := withMainContext do
   let target := (← instantiateMVars (← getMainTarget)).consumeMData.headBeta.consumeMData
   if target.isAppOf ``RoofLean.Lang.GSyncTriple then
+    evalTactic (← `(tactic| dsimp only [RoofLean.Lang.GSyncTriple]))
+
+private def getSyncArgs? : TacticM (Option (Lean.Expr × Lean.Expr × Lean.Expr)) := withMainContext do
+  ensureSyncArchHead
+  let target := (← instantiateMVars (← getMainTarget)).consumeMData.headBeta.consumeMData
+  if target.isAppOf ``RoofLean.Lang.GSyncTripleArch then
     let args := target.getAppArgs
-    if args.size ≥ 3 then
+    if args.size ≥ 4 then
       return some (args[args.size - 3]!, args[args.size - 2]!, args[args.size - 1]!)
   return none
 
@@ -98,35 +104,36 @@ private def solveSyncSideGoal : TacticM Unit := withMainContext do
           catch _ => pure ()
   tryDecide
 
-/-- Core recursive scoreboard stepper for `GSyncTriple pre s post`.
+/-- Core recursive scoreboard stepper for `GSyncTripleArch arch pre s post`.
 Automatically steps forward across `skip`, `comment`, `seq`, atomic ops, `ctaGrid`, and `call`,
 and stops cleanly at `forRange`, `pingPong`, `ifScalar`, `predSplit`, or unresolved hazards. -/
 partial def roofSyncCore : TacticM Unit := withMainContext do
-  let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTriple 1
+  ensureSyncArchHead
+  let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTripleArch 2
   let some (pre, stmt, post) ← getSyncArgs? | return
   if pre.isMVar then return
   let sFn := stmt.consumeMData.getAppFn
   let .const sName _ := sFn | return
   if sName == ``RoofLean.Lang.GStmt.skip then
     if post.isMVar then
-      evalTactic (← `(tactic| exact RoofLean.Lang.GSyncTriple.skip _))
+      evalTactic (← `(tactic| exact RoofLean.Lang.GSyncTripleArch.skip _))
     else
-      evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTriple.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTriple.skip _) ?_))
+      evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTripleArch.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTripleArch.skip _) ?_))
       onGoals solveSyncSideGoal
   else if sName == ``RoofLean.Lang.GStmt.comment then
     if post.isMVar then
-      evalTactic (← `(tactic| exact RoofLean.Lang.GSyncTriple.comment _ _))
+      evalTactic (← `(tactic| exact RoofLean.Lang.GSyncTripleArch.comment _ _))
     else
-      evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTriple.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTriple.comment _ _) ?_))
+      evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTripleArch.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTripleArch.comment _ _) ?_))
       onGoals solveSyncSideGoal
   else if sName == ``RoofLean.Lang.GStmt.seq then
-    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.seq))
+    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.seq))
     onGoals roofSyncCore
   else if sName == ``RoofLean.Lang.GStmt.ctaGrid then
-    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.ctaGrid))
+    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.ctaGrid))
     onGoals roofSyncCore
   else if sName == ``RoofLean.Lang.GStmt.call then
-    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.call))
+    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.call))
     onGoals roofSyncCore
   else if sName == ``RoofLean.Lang.GStmt.forRange ||
           sName == ``RoofLean.Lang.GStmt.pingPong ||
@@ -134,16 +141,38 @@ partial def roofSyncCore : TacticM Unit := withMainContext do
           sName == ``RoofLean.Lang.GStmt.predSplit then
     -- Control-flow boundaries remain explicit for user-supplied loop/branch tactics
     return
-  else
-    -- Atomic hardware statement: lower via GSyncTriple.atomic and check safety decidably
+  else if sName == ``RoofLean.Lang.GStmt.globalStore then
     if post.isMVar then
       try
-        evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTriple.atomic _ _ _ rfl ?_))
+        evalTactic (← `(tactic|
+          refine RoofLean.Lang.GSyncTripleArch.atomic _ _ _
+            (by simp only [RoofLean.Lang.GStmt.atomicSbOpFor?,
+                           beq_self_eq_true, RoofLean.Lang.gfx942_beq_gfx1100_false,
+                           Bool.false_eq_true, ↓reduceIte]; rfl)
+            (by decide)))
+      catch _ => pure ()
+    else
+      try
+        evalTactic (← `(tactic|
+          refine RoofLean.Lang.GSyncTripleArch.conseq (RoofLean.Lang.absLe_refl _)
+            (RoofLean.Lang.GSyncTripleArch.atomic _ _ _
+              (by simp only [RoofLean.Lang.GStmt.atomicSbOpFor?,
+                             beq_self_eq_true, RoofLean.Lang.gfx942_beq_gfx1100_false,
+                             Bool.false_eq_true, ↓reduceIte]; rfl)
+              (by decide))
+            ?_))
+        onGoals solveSyncSideGoal
+      catch _ => pure ()
+  else
+    -- Atomic hardware statement: lower via GSyncTripleArch.atomic and check safety decidably
+    if post.isMVar then
+      try
+        evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTripleArch.atomic _ _ _ rfl ?_))
         onGoals tryDecide
       catch _ => pure ()
     else
       try
-        evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTriple.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTriple.atomic _ _ _ rfl ?_) ?_))
+        evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTripleArch.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTripleArch.atomic _ _ _ rfl ?_) ?_))
         onGoals solveSyncSideGoal
       catch _ => pure ()
 
@@ -152,8 +181,9 @@ elab "roof_sync" : tactic =>
 
 elab "roof_sync_loop " inv:term : tactic =>
   onGoals do
-    let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTriple 1
-    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.forRange (inv := $inv)))
+    ensureSyncArchHead
+    let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTripleArch 2
+    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.forRange (inv := $inv)))
     onGoals do
       if (← getSyncArgs?).isSome then
         roofSyncCore
@@ -162,8 +192,9 @@ elab "roof_sync_loop " inv:term : tactic =>
 
 elab "roof_sync_pingpong " inv0:term "," inv1:term : tactic =>
   onGoals do
-    let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTriple 1
-    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.pingPong (inv0 := $inv0) (inv1 := $inv1)))
+    ensureSyncArchHead
+    let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTripleArch 2
+    evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.pingPong (inv0 := $inv0) (inv1 := $inv1)))
     onGoals do
       if (← getSyncArgs?).isSome then
         roofSyncCore
@@ -172,27 +203,28 @@ elab "roof_sync_pingpong " inv0:term "," inv1:term : tactic =>
 
 private def runSyncSplit (postStx? : Option (TSyntax `term)) : TacticM Unit :=
   onGoals do
-    let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTriple 1
-    let some (_, stmt, post) ← getSyncArgs? | throwError "expected a GSyncTriple goal"
+    ensureSyncArchHead
+    let _ ← exposeStmtAt ``RoofLean.Lang.GSyncTripleArch 2
+    let some (_, stmt, post) ← getSyncArgs? | throwError "expected a GSyncTripleArch goal"
     let sName := stmt.consumeMData.getAppFn.constName?
     let usePredSplit := sName == some ``RoofLean.Lang.GStmt.predSplit
     match postStx? with
     | none =>
         if usePredSplit then
-          evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.predSplit))
+          evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.predSplit))
         else
-          evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.ifScalar))
+          evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.ifScalar))
     | some postStx =>
         if post.isMVar then
           if usePredSplit then
-            evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.predSplit (post := $postStx)))
+            evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.predSplit (post := $postStx)))
           else
-            evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTriple.ifScalar (post := $postStx)))
+            evalTactic (← `(tactic| apply RoofLean.Lang.GSyncTripleArch.ifScalar (post := $postStx)))
         else
           if usePredSplit then
-            evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTriple.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTriple.predSplit (post := $postStx) ?_ ?_ ?_ ?_ ?_) ?_))
+            evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTripleArch.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTripleArch.predSplit (post := $postStx) ?_ ?_ ?_ ?_ ?_) ?_))
           else
-            evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTriple.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTriple.ifScalar (post := $postStx) ?_ ?_ ?_ ?_ ?_) ?_))
+            evalTactic (← `(tactic| refine RoofLean.Lang.GSyncTripleArch.conseq (RoofLean.Lang.absLe_refl _) (RoofLean.Lang.GSyncTripleArch.ifScalar (post := $postStx) ?_ ?_ ?_ ?_ ?_) ?_))
     onGoals do
       if (← getSyncArgs?).isSome then
         roofSyncCore

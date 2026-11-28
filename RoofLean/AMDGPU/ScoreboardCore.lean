@@ -26,19 +26,22 @@ structure PendingOp where
   writesHbm : Bool
   deriving Repr, DecidableEq, Inhabited
 
-/-- Combined in-flight scoreboard state (`vmcnt = vmQueue.length`, `lgkmcnt = lgkmQueue.length`). -/
+/-- Combined in-flight scoreboard state (`vmcnt = vmQueue.length`, `lgkmcnt = lgkmQueue.length`, `vscnt = vsQueue.length`). -/
 structure ScoreboardState where
   vmQueue : List PendingOp
   lgkmQueue : List PendingOp
+  vsQueue : List PendingOp := []
   deriving Repr, DecidableEq, Inhabited
 
-/-- Abstract scoreboard events lowered from `gfx942` native assembly or `.co` ELF machine code. -/
+/-- Abstract scoreboard events lowered from AMDGPU (`gfx942`/`gfx1100`) native assembly or `.co` ELF machine code. -/
 inductive SbOp where
   | issueVm (readRegs writeRegs : List Nat) (writesHbm : Bool)
   | issueVmLds (readRegs : List Nat)
+  | issueVs (readRegs : List Nat)
   | issueLgkm (readRegs writeRegs : List Nat) (readsLds writesLds : Bool)
   | valuOrMfma (readRegs writeRegs : List Nat)
   | waitcnt (vmcnt lgkmcnt : Nat)
+  | waitVscnt (vscnt : Nat)
   | sBarrier
   deriving Repr, DecidableEq, Inhabited
 
@@ -46,10 +49,13 @@ def regPendingIn (r : Nat) (q : List PendingOp) : Bool :=
   q.any (fun op => op.writtenRegs.any (· == r))
 
 def anyRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
-  regs.any (fun r => regPendingIn r st.vmQueue || regPendingIn r st.lgkmQueue)
+  regs.any (fun r => regPendingIn r st.vmQueue || regPendingIn r st.lgkmQueue || regPendingIn r st.vsQueue)
 
 def ldsWritePending (st : ScoreboardState) : Bool :=
   st.lgkmQueue.any (fun op => op.writesLds) || st.vmQueue.any (fun op => op.writesLds)
+
+def hbmStorePending (st : ScoreboardState) : Bool :=
+  st.vsQueue.any (fun op => op.writesHbm) || st.vmQueue.any (fun op => op.writesHbm)
 
 /-- Local register hazard check: no RAW on read registers and no WAW on destination registers. -/
 def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
@@ -58,11 +64,14 @@ def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
       !anyRegPending readRegs st && !anyRegPending writeRegs st
   | .issueVmLds readRegs =>
       !anyRegPending readRegs st
+  | .issueVs readRegs =>
+      !anyRegPending readRegs st
   | .issueLgkm readRegs writeRegs _ _ =>
       !anyRegPending readRegs st && !anyRegPending writeRegs st
   | .valuOrMfma readRegs writeRegs =>
       !anyRegPending readRegs st && !anyRegPending writeRegs st
   | .waitcnt _ _ => true
+  | .waitVscnt _ => true
   | .sBarrier => true
 
 /-- Local LDS ordering hazard check: no unread LDS writes (via `ds_write` or `buffer_load ... lds`)
@@ -77,7 +86,7 @@ def stepLdsSafe (st : ScoreboardState) (op : SbOp) : Bool :=
 def stepSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   stepRegSafe st op && stepLdsSafe st op
 
-/-- Hardware FIFO queue transition on instruction issue or `s_waitcnt vmcnt(vm) lgkmcnt(lgkm)`. -/
+/-- Hardware FIFO queue transition on instruction issue, `s_waitcnt`, or RDNA3 `s_waitcnt_vscnt`. -/
 def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
   match op with
   | .issueVm _ writeRegs wHbm =>
@@ -86,13 +95,19 @@ def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
   | .issueVmLds _ =>
       { st with
         vmQueue := st.vmQueue ++ [{ writtenRegs := [], writesLds := true, writesHbm := false }] }
+  | .issueVs _ =>
+      { st with
+        vsQueue := st.vsQueue ++ [{ writtenRegs := [], writesLds := false, writesHbm := true }] }
   | .issueLgkm _ writeRegs _ wLds =>
       { st with
         lgkmQueue := st.lgkmQueue ++ [{ writtenRegs := writeRegs, writesLds := wLds, writesHbm := false }] }
   | .valuOrMfma _ _ => st
   | .waitcnt vm lgkm =>
-      { vmQueue := st.vmQueue.drop (st.vmQueue.length - vm)
+      { st with
+        vmQueue := st.vmQueue.drop (st.vmQueue.length - vm)
         lgkmQueue := st.lgkmQueue.drop (st.lgkmQueue.length - lgkm) }
+  | .waitVscnt vsc =>
+      { st with vsQueue := st.vsQueue.drop (st.vsQueue.length - vsc) }
   | .sBarrier => st
 
 def checkScoreboardAux (st : ScoreboardState) : List SbOp → Bool
@@ -100,14 +115,14 @@ def checkScoreboardAux (st : ScoreboardState) : List SbOp → Bool
   | op :: rest => stepSafe st op && checkScoreboardAux (stepNext st op) rest
 
 def checkScoreboard (prog : List SbOp) : Bool :=
-  checkScoreboardAux ⟨[], []⟩ prog
+  checkScoreboardAux ⟨[], [], []⟩ prog
 
 def checkScoreboardRegAux (st : ScoreboardState) : List SbOp → Bool
   | [] => true
   | op :: rest => stepRegSafe st op && checkScoreboardRegAux (stepNext st op) rest
 
 def checkScoreboardReg (prog : List SbOp) : Bool :=
-  checkScoreboardRegAux ⟨[], []⟩ prog
+  checkScoreboardRegAux ⟨[], [], []⟩ prog
 
 /-! ## CDNA3 Wave64 Architecture Parameters & Occupancy -/
 
@@ -197,25 +212,31 @@ def absPushQueue (p : AbsPendingOp) (aq : AbsQueue) : AbsQueue :=
 def absWaitQueue (k : Nat) (aq : AbsQueue) : AbsQueue :=
   if k ≤ aq.front.length then ⟨aq.front.take k, emptyAbsSlot⟩ else aq
 
-/-- Abstract hardware scoreboard state for multi-path & loop CFG verification. -/
+/-- Abstract hardware scoreboard state for multi-path & loop CFG verification (`vm`, `lgkm`, `vs`). -/
 structure AbsScoreboard where
   vm : AbsQueue
   lgkm : AbsQueue
+  vs : AbsQueue := emptyAbsQueue
   deriving Repr, DecidableEq, Inhabited
 
-def emptyAbs : AbsScoreboard := ⟨emptyAbsQueue, emptyAbsQueue⟩
+def emptyAbs : AbsScoreboard := ⟨emptyAbsQueue, emptyAbsQueue, emptyAbsQueue⟩
 
 def absLe (a b : AbsScoreboard) : Bool :=
-  absQueueLe a.vm b.vm && absQueueLe a.lgkm b.lgkm
+  absQueueLe a.vm b.vm && absQueueLe a.lgkm b.lgkm && absQueueLe a.vs b.vs
 
 def absAnyRegPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
   if regs.isEmpty then false
   else if a.vm.front.isEmpty && a.vm.overflow.writtenRegs.isEmpty &&
-      a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty then false
-  else regs.any (fun r => absRegPending r a.vm || absRegPending r a.lgkm)
+      a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty &&
+      a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty then false
+  else regs.any (fun r => absRegPending r a.vm || absRegPending r a.lgkm || absRegPending r a.vs)
 
 def absLdsWritePending (a : AbsScoreboard) : Bool :=
   absLdsPending a.lgkm || absLdsPending a.vm
+
+def absHbmStorePending (a : AbsScoreboard) : Bool :=
+  a.vs.front.any (·.writesHbm) || a.vs.overflow.writesHbm ||
+  a.vm.front.any (·.writesHbm) || a.vm.overflow.writesHbm
 
 def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
   match op with
@@ -223,11 +244,14 @@ def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
       !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
   | .issueVmLds readRegs =>
       !absAnyRegPending readRegs a
+  | .issueVs readRegs =>
+      !absAnyRegPending readRegs a
   | .issueLgkm readRegs writeRegs _ _ =>
       !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
   | .valuOrMfma readRegs writeRegs =>
       !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
   | .waitcnt _ _ => true
+  | .waitVscnt _ => true
   | .sBarrier => true
 
 def absStepLdsSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
@@ -245,12 +269,17 @@ def absStepNext (a : AbsScoreboard) (op : SbOp) : AbsScoreboard :=
       { a with vm := absPushQueue ⟨writeRegs, false, wHbm⟩ a.vm }
   | .issueVmLds _ =>
       { a with vm := absPushQueue ⟨[], true, false⟩ a.vm }
+  | .issueVs _ =>
+      { a with vs := absPushQueue ⟨[], false, true⟩ a.vs }
   | .issueLgkm _ writeRegs _ wLds =>
       { a with lgkm := absPushQueue ⟨writeRegs, wLds, false⟩ a.lgkm }
   | .valuOrMfma _ _ => a
   | .waitcnt vm lgkm =>
-      { vm := absWaitQueue vm a.vm
+      { a with
+        vm := absWaitQueue vm a.vm
         lgkm := absWaitQueue lgkm a.lgkm }
+  | .waitVscnt vsc =>
+      { a with vs := absWaitQueue vsc a.vs }
   | .sBarrier => a
 
 def absBlockSafe (a : AbsScoreboard) : List SbOp → Bool

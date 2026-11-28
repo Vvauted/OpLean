@@ -9,6 +9,7 @@ import RoofLean.AMDGPU.Cdna3DecodeCore
 import RoofLean.AMDGPU.Rdna3DecodeCore
 import RoofLean.AMDGPU.Rdna3IsaSpec
 import RoofLean.AMDGPU.EncodeSound
+import RoofLean.AMDGPU.ElfDescriptorSound
 import RoofLean.Lang.CompileCore
 import RoofLean.Lang.BitVecMachineSem
 import RoofLean.Examples.SwizzledTranspose
@@ -19,6 +20,7 @@ import RoofLean.Examples.AllReduceRdna3
 import RoofLean.Examples.SwizzledTransposeRdna3
 import RoofLean.Examples.WmmaGemmRdna3
 import RoofLean.Examples.TiledWmmaGemmRdna3
+import RoofLean.Examples.IndustrialWmmaGemmRdna3
 import RoofLeanTool
 
 namespace RoofLeanTool.Tests
@@ -558,48 +560,74 @@ private def testEncodeSoundMatchesXmlEmitter (repoRoot : System.FilePath) : IO U
     ("all_reduce_rdna3", RoofLean.Examples.AllReduceRdna3.verified),
     ("swizzled_transpose_rdna3", RoofLean.Examples.SwizzledTransposeRdna3.verified),
     ("wmma_gemm_rdna3", RoofLean.Examples.WmmaGemmRdna3.verified),
-    ("tiled_wmma_gemm_rdna3", RoofLean.Examples.TiledWmmaGemmRdna3.verified)
+    ("tiled_wmma_gemm_rdna3", RoofLean.Examples.TiledWmmaGemmRdna3.verified),
+    ("industrial_wmma_gemm_rdna3", RoofLean.Examples.IndustrialWmmaGemmRdna3.verified)
   ]
   let mut rdna3Instrs := 0
   let mut cdna3Instrs := 0
+  let mut rawInstrs := 0
+  let mut optInstrs := 0
   for (name, vk) in catalog do
-    let prog := vk.compiled
-    let isGfx1100 := prog.arch == "gfx1100"
-    let dec := if isGfx1100 then rdna3Dec else cdna3Dec
-    let mut blockPc : Std.HashMap Nat Nat := {}
-    let mut byteOff := 0
-    for blk in prog.blocks do
-      blockPc := blockPc.insert blk.id byteOff
-      for ins in blk.instrs do
-        let sz ← match RoofLeanTool.cdna3InstrByteSize dec prog.arch ins with
-          | .ok s => pure s
-          | .error e => throw (IO.userError s!"{name}: cdna3InstrByteSize failed: {e}")
-        byteOff := byteOff + sz
-    let mut curPc := 0
-    for blk in prog.blocks do
-      for ins in blk.instrs do
-        let emitBytes ← match RoofLeanTool.encodeCdna3Instr dec prog.arch curPc blockPc ins with
-          | .ok b => pure b
-          | .error e => throw (IO.userError s!"{name}: encodeCdna3Instr failed at pc={curPc}: {e}")
-        let targetPc? := branchTargetPc? blockPc ins
-        if isGfx1100 then
-          let some word := lowerCdna3InstrRdna3 curPc targetPc? ins
-            | throw (IO.userError s!"{name}: lowerCdna3InstrRdna3 returned none at pc={curPc} for {ins.mnemonicFor prog.arch}")
-          assertEq word.encodeBytes.toList emitBytes.toList s!"{name} gfx1100 bytes@{curPc}"
-          assertEq (Rdna3DecodedWord.decodeBytes word.encodeBytes) (some word)
-            s!"{name} gfx1100 decode@{curPc}"
-          rdna3Instrs := rdna3Instrs + 1
-        else
-          let some word := lowerCdna3InstrCdna3 curPc targetPc? ins
-            | throw (IO.userError s!"{name}: lowerCdna3InstrCdna3 returned none at pc={curPc} for {ins.mnemonicFor prog.arch}")
-          assertEq word.encodeBytes.toList emitBytes.toList s!"{name} gfx942 bytes@{curPc}"
-          assertEq (Cdna3DecodedWord.decodeBytes word.encodeBytes) (some word)
-            s!"{name} gfx942 decode@{curPc}"
-          cdna3Instrs := cdna3Instrs + 1
-        curPc := curPc + emitBytes.size
+    let checkProg := fun (tag : String) (prog : Cdna3Program) => do
+      let isGfx1100 := prog.arch == "gfx1100"
+      let dec := if isGfx1100 then rdna3Dec else cdna3Dec
+      let descBs := RoofLean.AMDGPU.packKernelDescriptor prog 0
+      assertEq (RoofLean.AMDGPU.unpackKernelDescriptor descBs)
+        (some {
+          ldsBytes := prog.ldsBytes
+          scratchBytes := prog.scratchBytes
+          kernargBytes := prog.abi.kernargBytes
+          kdDelta := 0
+          rsrc3 := RoofLean.AMDGPU.packRsrc3For prog
+          rsrc1 := RoofLean.AMDGPU.packRsrc1For prog
+          rsrc2 := RoofLean.AMDGPU.packRsrc2 prog.abi
+          kernelProps := RoofLean.AMDGPU.packKernelPropsFor prog
+        }) s!"{name} ({tag}) ElfDescriptorSound round-trip"
+      let mut blockPc : Std.HashMap Nat Nat := {}
+      let mut byteOff := 0
+      for blk in prog.blocks do
+        blockPc := blockPc.insert blk.id byteOff
+        for ins in blk.instrs do
+          let sz ← match RoofLeanTool.cdna3InstrByteSize dec prog.arch ins with
+            | .ok s => pure s
+            | .error e => throw (IO.userError s!"{name} ({tag}): cdna3InstrByteSize failed: {e}")
+          byteOff := byteOff + sz
+      let mut curPc := 0
+      let mut cnt := 0
+      for blk in prog.blocks do
+        for ins in blk.instrs do
+          let emitBytes ← match RoofLeanTool.encodeCdna3Instr dec prog.arch curPc blockPc ins with
+            | .ok b => pure b
+            | .error e => throw (IO.userError s!"{name} ({tag}): encodeCdna3Instr failed at pc={curPc}: {e}")
+          let targetPc? := branchTargetPc? blockPc ins
+          if isGfx1100 then
+            let some word := lowerCdna3InstrRdna3 curPc targetPc? ins
+              | throw (IO.userError s!"{name} ({tag}): lowerCdna3InstrRdna3 returned none at pc={curPc} for {ins.mnemonicFor prog.arch}")
+            assertEq word.encodeBytes.toList emitBytes.toList s!"{name} ({tag}) gfx1100 bytes@{curPc}"
+            assertEq (Rdna3DecodedWord.decodeBytes word.encodeBytes) (some word)
+              s!"{name} ({tag}) gfx1100 decode@{curPc}"
+          else
+            let some word := lowerCdna3InstrCdna3 curPc targetPc? ins
+              | throw (IO.userError s!"{name} ({tag}): lowerCdna3InstrCdna3 returned none at pc={curPc} for {ins.mnemonicFor prog.arch}")
+            assertEq word.encodeBytes.toList emitBytes.toList s!"{name} ({tag}) gfx942 bytes@{curPc}"
+            assertEq (Cdna3DecodedWord.decodeBytes word.encodeBytes) (some word)
+              s!"{name} ({tag}) gfx942 decode@{curPc}"
+          curPc := curPc + emitBytes.size
+          cnt := cnt + 1
+      return cnt
+    let nRaw ← checkProg "raw" vk.compiled
+    let nOpt ← checkProg "opt" vk.compiledOptimized
+    rawInstrs := rawInstrs + nRaw
+    optInstrs := optInstrs + nOpt
+    if vk.compiled.arch == "gfx1100" then
+      rdna3Instrs := rdna3Instrs + nRaw
+    else
+      cdna3Instrs := cdna3Instrs + nRaw
+  assertTrue (optInstrs < rawInstrs)
+    s!"Expected fallthrough elision to strictly reduce instruction count (raw={rawInstrs}, opt={optInstrs})"
   assertTrue (rdna3Instrs > 0 && cdna3Instrs > 0)
     s!"Expected non-zero verified instructions on both architectures (gfx1100={rdna3Instrs}, gfx942={cdna3Instrs})"
-  IO.println s!"[tests] EncodeSound byte-for-byte XML emitter match verified: gfx1100={rdna3Instrs} instrs, gfx942={cdna3Instrs} instrs"
+  IO.println s!"[tests] EncodeSound + ElfDescriptorSound byte-for-byte XML emitter match verified: gfx1100={rdna3Instrs}, gfx942={cdna3Instrs}, raw={rawInstrs}, opt={optInstrs}"
 
 private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
   let cdna3IsaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
@@ -638,7 +666,8 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
       ("all_reduce_rdna3", 1032, rdna3IsaPath, rdna3Dec),
       ("swizzled_transpose_rdna3", 1032, rdna3IsaPath, rdna3Dec),
       ("wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec),
-      ("tiled_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec)
+      ("tiled_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec),
+      ("industrial_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec)
     ]
     for (slug, expProps, isaPath, dec) in specs do
       let coPath := coOutDir / s!"{slug}_verified.co"

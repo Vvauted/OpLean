@@ -5,6 +5,7 @@ Released under Apache 2.0 license.
 
 module
 
+public import RoofLean.Lang.BlockCoalesce
 public import RoofLean.Lang.CompileSound
 public import RoofLean.Lang.Complexity
 public import RoofLean.Lang.Semantics
@@ -31,7 +32,7 @@ open RoofLean.AMDGPU
 structure VerifiedKernel where
   kernel : GKernel
   postSync : AbsScoreboard
-  syncProof : GSyncTriple emptyAbs kernel.body postSync
+  syncProof : GSyncTripleArch kernel.arch emptyAbs kernel.body postSync
   layoutProof : GLayoutSafe kernel.body
   abiProof : GAbiValid kernel
   minWaves : ℕ
@@ -66,6 +67,36 @@ theorem compiled_zeroSpill (vk : VerifiedKernel) :
 theorem compiled_ldsFit (vk : VerifiedKernel) :
     vk.compiled.ldsBytes ≤ cdna3LdsBytesMax :=
   compileKernel_lds_within_mi300x vk.kernel vk.realizeProof
+
+/-- Verified fallthrough-elided program derived from `vk.compiled`. -/
+def compiledOptimized (vk : VerifiedKernel) : Cdna3Program :=
+  elideFallthrough vk.compiled
+
+/-- Machine-checked proof that fallthrough elision preserves `CfgSafe`. -/
+theorem compiledOptimized_cfgSafe (vk : VerifiedKernel) :
+    CfgSafe vk.compiledOptimized.toSbCfg :=
+  elideFallthrough_preserves_cfgSafe vk.compiled_cfgSafe
+
+/-- Machine-checked proof that fallthrough elision preserves `CfgRegSafe`. -/
+theorem compiledOptimized_cfgRegSafe (vk : VerifiedKernel) :
+    CfgRegSafe vk.compiledOptimized.toSbCfg :=
+  elideFallthrough_preserves_cfgRegSafe vk.compiled_cfgRegSafe
+
+/-- Machine-checked proof that fallthrough elision preserves full bit-exact CFG semantics. -/
+theorem compiledOptimized_bvExec_iff {W : Nat} (vk : VerifiedKernel)
+    (st₀ stF : BvWaveState W) :
+    BvCfgExec vk.compiled st₀ stF ↔ BvFallthroughCfgExec vk.compiledOptimized st₀ stF :=
+  elideFallthrough_preserves_bvCfgExec vk.kernel st₀ stF
+
+/-- Machine-checked proof of zero scratch spill bytes in the optimized binary. -/
+theorem compiledOptimized_zeroSpill (vk : VerifiedKernel) :
+    vk.compiledOptimized.scratchBytes = 0 :=
+  vk.compiled_zeroSpill
+
+/-- Machine-checked proof that LDS usage in the optimized binary fits 64KB capacity. -/
+theorem compiledOptimized_ldsFit (vk : VerifiedKernel) :
+    vk.compiledOptimized.ldsBytes ≤ cdna3LdsBytesMax :=
+  vk.compiled_ldsFit
 
 end VerifiedKernel
 

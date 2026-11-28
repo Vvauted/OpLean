@@ -7,11 +7,14 @@ import RoofLean.Examples.SwizzledTranspose
 import RoofLean.Examples.TiledMfmaGemm
 import RoofLean.Examples.FlashAttentionKernel
 import RoofLean.Examples.AllReduceKernel
+import RoofLean.Lang.BlockCoalesce
 import RoofLean.Lang.BitVecMachineSem
+import RoofLean.Lang.WorkgroupSem
 import RoofLean.Examples.AllReduceRdna3
 import RoofLean.Examples.SwizzledTransposeRdna3
 import RoofLean.Examples.WmmaGemmRdna3
 import RoofLean.Examples.TiledWmmaGemmRdna3
+import RoofLean.Examples.IndustrialWmmaGemmRdna3
 import RoofLeanTool.Common
 import RoofLeanTool.AmdgpuCoEmitter
 
@@ -42,18 +45,19 @@ def verifiedCatalog : List (String × VerifiedKernel) :=
   , ("swizzled_transpose_rdna3", RoofLean.Examples.SwizzledTransposeRdna3.verified)
   , ("wmma_gemm_rdna3", RoofLean.Examples.WmmaGemmRdna3.verified)
   , ("tiled_wmma_gemm_rdna3", RoofLean.Examples.TiledWmmaGemmRdna3.verified)
+  , ("industrial_wmma_gemm_rdna3", RoofLean.Examples.IndustrialWmmaGemmRdna3.verified)
   ]
 
 /-- Proof-gated emission: consumes a `VerifiedKernel`, anchors its machine-checked proofs,
 and emits a round-trip verified AMDGPU ELF64 `.co` binary to `outPath`. -/
 def emitVerifiedKernel (vk : VerifiedKernel) (isaPath outPath : System.FilePath) :
     IO CoEmitReport := do
-  let _hSafe := vk.compiled_cfgSafe
-  let _hReg := vk.compiled_cfgRegSafe
+  let _hSafe := vk.compiledOptimized_cfgSafe
+  let _hReg := vk.compiledOptimized_cfgRegSafe
   let _hAbi := vk.abiProof
-  let _hZeroSpill := vk.compiled_zeroSpill
-  let _hLds := vk.compiled_ldsFit
-  emitAndVerifyCo vk.compiled isaPath outPath
+  let _hZeroSpill := vk.compiledOptimized_zeroSpill
+  let _hLds := vk.compiledOptimized_ldsFit
+  emitAndVerifyCo vk.compiledOptimized isaPath outPath
 
 private def expectEq (actual expected : Nat) (msg : String) : IO Unit := do
   if actual != expected then
@@ -276,7 +280,58 @@ def runSelfTests : IO Unit := do
         s!"TiledWmmaGemmRdna3 ({row},{col})"
   expectEq (tStF.hbm tCPtr).toNat (tHbm tCPtr).toNat "TiledWmmaGemmRdna3 untouched CTA (0,0) frame"
   expectEq (tStF.hbm 0x8000DEAD0#64).toNat (tHbm 0x8000DEAD0#64).toNat "TiledWmmaGemmRdna3 sentinel frame"
-  IO.println "[rooflean_emit] self-test tiled_wmma_gemm_rdna3 (32x32x64 multi-CTA ping_pong BF16->FP32 CTA (1,1)=256 elems) ... ok"
+  let some tOptStF := runBvFallthroughProgram RoofLean.Examples.TiledWmmaGemmRdna3.verified.compiledOptimized 2000 tSt0
+    | throw (IO.userError "TiledWmmaGemmRdna3 runBvFallthroughProgram timed out")
+  for r in List.range 16 do
+    for c in List.range 16 do
+      let row := 16 + r
+      let col := 16 + c
+      let cellAddr := tCPtr + BitVec.ofNat 64 (4 * (row * 32 + col))
+      expectEq (tOptStF.hbm cellAddr).toNat (tStF.hbm cellAddr).toNat
+        s!"TiledWmmaGemmRdna3 fallthrough-elided ({row},{col})"
+  expectEq (tOptStF.hbm 0x8000DEAD0#64).toNat (tHbm 0x8000DEAD0#64).toNat "TiledWmmaGemmRdna3 fallthrough sentinel frame"
+  IO.println "[rooflean_emit] self-test tiled_wmma_gemm_rdna3 (32x32x64 multi-CTA ping_pong BF16->FP32 CTA (1,1)=256 elems, raw+fallthrough) ... ok"
+
+  -- 9. IndustrialWmmaGemmRdna3: 8-wave workgroup 128x128x32 (k_loop=0), forward [0..7] vs reverse [7..0] schedule confluence
+  let iAPtr : BitVec 64 := 0x500000000#64
+  let iBPtr : BitVec 64 := 0x600000000#64
+  let iCPtr : BitVec 64 := 0x700000000#64
+  let iA (r k : Nat) : Nat := ((r * 3 + k * 5) % 5) + 1
+  let iB (k c : Nat) : Nat := ((k * 7 + c * 3) % 3) + 1
+  let iHbm (a : BitVec 64) : BitVec 32 :=
+    let an := a.toNat
+    if iAPtr.toNat ≤ an && an < iAPtr.toNat + 8192 && (an - iAPtr.toNat) % 4 == 0 then
+      let idx := (an - iAPtr.toNat) / 4
+      let r := idx / 16
+      let p := idx % 16
+      packBf16Pair (natToBf16Bits (iA r (2 * p))) (natToBf16Bits (iA r (2 * p + 1)))
+    else if iBPtr.toNat ≤ an && an < iBPtr.toNat + 8192 && (an - iBPtr.toNat) % 4 == 0 then
+      let idx := (an - iBPtr.toNat) / 4
+      let c := idx / 16
+      let p := idx % 16
+      packBf16Pair (natToBf16Bits (iB (2 * p) c)) (natToBf16Bits (iB (2 * p + 1) c))
+    else
+      BitVec.ofNat 32 (((an / 4) % 31) + 1)
+  let iKa := RoofLean.Examples.IndustrialWmmaGemmRdna3.mkKernarg iAPtr iBPtr iCPtr 128#32 128#32 32#32 0#32
+  let iSt0 := abiInitBvWorkgroupState 8 32 RoofLean.Examples.IndustrialWmmaGemmRdna3.kernel.abi iHbm iKa 0#32 0#32 0#32
+  let some iStFwd := runBvWorkgroupProgram RoofLean.Examples.IndustrialWmmaGemmRdna3.compiled 2000 (List.finRange 8) iSt0
+    | throw (IO.userError "IndustrialWmmaGemmRdna3 forward schedule timed out")
+  let some iStRev := runBvWorkgroupProgram RoofLean.Examples.IndustrialWmmaGemmRdna3.compiled 2000 (List.finRange 8).reverse iSt0
+    | throw (IO.userError "IndustrialWmmaGemmRdna3 reverse schedule timed out")
+  for w in List.finRange 8 do
+    for ms in List.finRange 2 do
+      for ns in List.finRange 4 do
+        let row := (w.val / 2) * 32 + ms.val * 16 + (w.val * 3 + ms.val * 5 + ns.val * 7) % 16
+        let col := (w.val % 2) * 64 + ns.val * 16 + (w.val * 7 + ms.val * 3 + ns.val * 5) % 16
+        let expSum := (List.range 32).foldl (fun acc k => acc + iA row k * iB k col) 0
+        let cellAddr := iCPtr + BitVec.ofNat 64 (4 * (row * 128 + col))
+        let expBits := (natToF32Bits expSum).toNat
+        expectEq (iStFwd.hbm cellAddr).toNat expBits s!"IndustrialWmmaGemmRdna3 fwd ({row},{col})"
+        expectEq (iStRev.hbm cellAddr).toNat expBits s!"IndustrialWmmaGemmRdna3 rev ({row},{col})"
+        expectEq (iStFwd.hbm cellAddr).toNat (iStRev.hbm cellAddr).toNat s!"IndustrialWmmaGemmRdna3 fwd==rev ({row},{col})"
+  expectEq (iStFwd.hbm 0x8000DEAD0#64).toNat (iHbm 0x8000DEAD0#64).toNat "IndustrialWmmaGemmRdna3 fwd sentinel frame"
+  expectEq (iStRev.hbm 0x8000DEAD0#64).toNat (iHbm 0x8000DEAD0#64).toNat "IndustrialWmmaGemmRdna3 rev sentinel frame"
+  IO.println "[rooflean_emit] self-test industrial_wmma_gemm_rdna3 (128x128x32 8-wave fwd+rev schedule confluence, 64 sub-tile reps) ... ok"
 
 private def printUsage : IO Unit := do
   IO.println "RoofLean Proof-Gated Verified CDNA3 .co Binary Emitter"

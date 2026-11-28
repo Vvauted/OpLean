@@ -6,6 +6,8 @@ Released under Apache 2.0 license.
 import Lean.Data.Json
 import Std.Data.HashMap
 import RoofLean.AMDGPU.Rdna3DecodeCore
+import RoofLean.AMDGPU.EncodeSound
+import RoofLean.AMDGPU.ElfDescriptorSound
 import RoofLean.Lang.CompileCore
 import RoofLeanTool.AmdgpuCoDecoder
 
@@ -392,6 +394,37 @@ def encodeCdna3Program (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     mnemonics := mnemonics
   }
 
+/-- Encode an entire `Cdna3Program` (CDNA3 `gfx942` or RDNA3 `gfx1100`) using the formally
+verified `EncodeSound` pure-Lean encoder and branch relocation resolver. -/
+def encodeProgramWithVerifiedEncoder (prog : Cdna3Program) :
+    Except String EncodedProgramBytes := do
+  let mut mnemonics : Array String := #[]
+  for blk in prog.blocks do
+    for ins in blk.instrs do
+      mnemonics := mnemonics.push (ins.mnemonicFor prog.arch)
+  if prog.arch == "gfx1100" then
+    match encodeProgramRdna3Verified prog with
+    | some (bs, ws, offs) =>
+        return {
+          textBytes := bs
+          blockOffsets := offs.toArray
+          instrCount := ws.length
+          mnemonics := mnemonics
+        }
+    | none =>
+        throw s!"Verified RDNA3 encoder could not lower program `{prog.name}`"
+  else
+    match encodeProgramCdna3Verified prog with
+    | some (bs, ws, offs) =>
+        return {
+          textBytes := bs
+          blockOffsets := offs.toArray
+          instrCount := ws.length
+          mnemonics := mnemonics
+        }
+    | none =>
+        throw s!"Verified CDNA3 encoder could not lower program `{prog.name}`"
+
 -- ---------------------------------------------------------------------------
 -- AMDHSA ELF64 `.co` Linker
 -- ---------------------------------------------------------------------------
@@ -457,15 +490,13 @@ private def encodeKernArgMeta (arg : GKernArg) : MsgPackVal :=
         (.str ".value_type", .str "u32")
       ]
 
-def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
+def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     Except String (ByteArray × EncodedProgramBytes) := do
-  let encProg ← encodeCdna3Program dec prog
+  let encProg ← encodeProgramWithVerifiedEncoder prog
   let textBytes := encProg.textBytes
 
   let abi := prog.abi
-  let hasKernargs := !abi.args.isEmpty
   let isGfx1100 := prog.arch == "gfx1100"
-  let userSgprCnt : Nat := if hasKernargs then 2 else 0
   let accumAligned : Nat :=
     if prog.vgprCount == 0 then 4 else ((prog.vgprCount + 3) / 4) * 4
   let minTotalVec :=
@@ -473,29 +504,12 @@ def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     else prog.vgprCount
   let totalVecAligned : Nat :=
     if minTotalVec == 0 then 8 else ((minTotalVec + 7) / 8) * 8
-  let (rsrc3, rsrc1, kernelProps, noteVgprMeta, eFlagsVal) :=
-    if isGfx1100 then
-      let granule := rdna3VgprEncodingGranule prog.wavefrontSize
-      let rsrc1Vec := if prog.vgprCount == 0 then 0 else ((prog.vgprCount - 1) / granule) &&& 0x3F
-      let r1 := rsrc1Vec ||| 0x60AF0000
-      let kp := (if hasKernargs then 0x0008 else 0) ||| (if prog.wavefrontSize == 32 then 0x0400 else 0)
-      (0, r1, kp, prog.vgprCount, rdna3MachGfx1100)
-    else
-      let sgprAligned : Nat :=
-        if prog.sgprCount == 0 then 8 else ((prog.sgprCount + 7) / 8) * 8
-      let r3 : Nat := if accumAligned == 0 then 0 else (accumAligned / 4) - 1
-      let r1v := if totalVecAligned == 0 then 0 else (totalVecAligned / 8) - 1
-      let r1s := if sgprAligned == 0 then 0 else ((sgprAligned / 8) - 1) &&& 0xF
-      let r1 : Nat := (r1v &&& 0x3F) ||| (r1s <<< 6) ||| 0x000C0000
-      let kp : Nat := if hasKernargs then 0x0008 else 0
-      let nv := if prog.agprCount > 0 then totalVecAligned - prog.agprCount else prog.vgprCount
-      (r3, r1, kp, nv, 0x54c)
-  let rsrc2 : Nat :=
-    (userSgprCnt <<< 1) |||
-    (if abi.enableWgIdX then 0x80 else 0) |||
-    (if abi.enableWgIdY then 0x100 else 0) |||
-    (if abi.enableWgIdZ then 0x200 else 0) |||
-    ((abi.vgprWorkitemIdMode &&& 0x3) <<< 11)
+  let noteVgprMeta : Nat :=
+    if isGfx1100 then prog.vgprCount
+    else if prog.agprCount > 0 then totalVecAligned - prog.agprCount
+    else prog.vgprCount
+  let eFlagsVal : Nat := if isGfx1100 then rdna3MachGfx1100 else 0x54c
+  let _ := (packRsrc3For prog, packRsrc1For prog, packRsrc2 abi, packKernelPropsFor prog)
 
   -- Note MsgPack AMDHSA metadata (emit first so we know exact .note / .dynsym / .rodata / .text addrs)
   let argsMeta : MsgPackVal := .arr (abi.args.toArray.map encodeKernArgMeta)
@@ -581,19 +595,8 @@ def buildAmdgpuCoBytes (dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
   dynBytes := pushDyn dynBytes 4 hashOff            -- DT_HASH
   dynBytes := pushDyn dynBytes 0 0                  -- DT_NULL
 
-  -- 64-byte amdhsa_kernel_descriptor_t
-  let mut kdBytes := ByteArray.empty
-  kdBytes := pushU32LE kdBytes prog.ldsBytes
-  kdBytes := pushU32LE kdBytes prog.scratchBytes
-  kdBytes := pushU32LE kdBytes abi.kernargBytes
-  kdBytes := pushU32LE kdBytes 0
-  kdBytes := pushI64LE kdBytes kdDelta
-  kdBytes := pushZeros kdBytes 20
-  kdBytes := pushU32LE kdBytes rsrc3
-  kdBytes := pushU32LE kdBytes rsrc1
-  kdBytes := pushU32LE kdBytes rsrc2
-  kdBytes := pushU16LE kdBytes kernelProps
-  kdBytes := pushZeros kdBytes 6
+  -- Verified 64-byte amdhsa_kernel_descriptor_t
+  let kdBytes := packKernelDescriptor prog kdDelta
 
   -- Build .strtab & .symtab (LOCAL symbols first, GLOBAL symbols after; sec indices: .rodata=5, .text=6)
   let mut strtab : ElfStrTab := {}

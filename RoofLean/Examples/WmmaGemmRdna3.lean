@@ -96,7 +96,7 @@ namespace WmmaGemmRdna3
 
 /-- Sound AMDGPU CFG scoreboard safety across `global_load b128`, `wmma`, and `global_store` + `wait_vs 0`. -/
 theorem sync_safe :
-    GSyncTriple emptyAbs WmmaGemmRdna3.body emptyAbs := by
+    GSyncTripleArch "gfx1100" emptyAbs WmmaGemmRdna3.body emptyAbs := by
   roof_sync
 
 /-- Verified resource and alignment safety for `gfx1100` Wave32 WMMA. -/

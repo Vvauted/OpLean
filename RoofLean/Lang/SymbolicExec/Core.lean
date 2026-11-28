@@ -568,7 +568,7 @@ theorem waitBoth {vm lg : Nat} (h : Q st) : RoofWP prog base exitId (.waitBoth v
   atomic (op := .waitcnt vm lg) rfl rfl rfl h
 
 theorem waitVs {k : Nat} (h : Q st) : RoofWP prog base exitId (.waitVs k) st Q :=
-  atomic (op := .valuOrMfma [] []) rfl rfl rfl h
+  atomic (op := .waitVscnt k) rfl rfl rfl h
 
 theorem barrier (h : Q st) : RoofWP prog base exitId .barrier st Q :=
   atomic (op := .sBarrier) rfl rfl rfl h

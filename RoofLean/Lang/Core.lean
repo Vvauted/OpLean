@@ -267,8 +267,8 @@ def srsrcRegs (srsrc : Nat) : List Nat :=
 
 namespace GStmt
 
-/-- Scoreboard hardware event of an atomic `GStmt`; `none` for composite/control-flow statements. -/
-def atomicSbOp? : GStmt → Option SbOp
+/-- Architecture-aware scoreboard hardware event of an atomic `GStmt`; `none` for composite/control-flow statements. -/
+def atomicSbOpFor? (arch : String) : GStmt → Option SbOp
   | .letScalar dst .mov src0 _ => some (.valuOrMfma [2000 + src0] [2000 + dst])
   | .letScalar dst .add src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
   | .letScalar dst .sub src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
@@ -295,7 +295,10 @@ def atomicSbOp? : GStmt → Option SbOp
   | .globalLoad dst vaddr saddr _ _ _ _ =>
       some (.issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] dst.toSbRegs false)
   | .globalStore src vaddr saddr _ _ _ _ =>
-      some (.issueVm (src.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true)
+      if arch == "gfx1100" then
+        some (.issueVs (src.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]))
+      else
+        some (.issueVm (src.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true)
   | .ldsRead dst addrVgpr _ _ _ _ =>
       some (.issueLgkm [addrVgpr] dst.toSbRegs true false)
   | .ldsWrite addrVgpr src _ _ _ _ =>
@@ -303,9 +306,13 @@ def atomicSbOp? : GStmt → Option SbOp
   | .waitVm k => some (.waitcnt k 65535)
   | .waitLgkm k => some (.waitcnt 65535 k)
   | .waitBoth vm lgkm => some (.waitcnt vm lgkm)
-  | .waitVs _ => some (.valuOrMfma [] [])
+  | .waitVs k => some (.waitVscnt k)
   | .barrier => some .sBarrier
   | _ => none
+
+/-- Scoreboard hardware event of an atomic `GStmt` (default `"gfx942"` view). -/
+def atomicSbOp? (s : GStmt) : Option SbOp :=
+  s.atomicSbOpFor? "gfx942"
 
 def maxList (xs : List Nat) : Nat :=
   xs.foldl Nat.max 0

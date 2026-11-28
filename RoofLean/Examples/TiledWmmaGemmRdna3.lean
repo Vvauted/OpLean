@@ -214,7 +214,7 @@ def ppInv1 : AbsScoreboard :=
 
 /-- Sound AMDGPU CFG scoreboard safety across double-buffered `ping_pong` K-loop and `wait_vs 0`. -/
 theorem sync_safe :
-    GSyncTriple emptyAbs TiledWmmaGemmRdna3.body emptyAbs := by
+    GSyncTripleArch "gfx1100" emptyAbs TiledWmmaGemmRdna3.body emptyAbs := by
   roof_sync
   roof_sync_pingpong ppInv0, ppInv1
 

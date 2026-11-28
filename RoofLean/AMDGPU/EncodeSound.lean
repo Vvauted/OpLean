@@ -4894,4 +4894,1064 @@ theorem cdna3_branch_roundtrip (pc tp raw : Nat)
     · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) henc
   exact ⟨hl, hdec, htgt⟩
 
+/-! ## 8. Whole-Program Byte-Stream Encoding, Relocation & Decoding Soundness -/
+
+private theorem extractBitRanges_single_lt2 (q : UInt64) (off : Nat) :
+    extractBitRanges q [(off, 1)] < 2 := by
+  rw [extractBitRanges_singleton]
+  have hle := Nat.and_le_right (n := q.toNat >>> off) (m := 2 ^ 1 - 1)
+  omega
+
+private theorem bool_or_eq_false {a b : Bool} (h : (a || b) = false) : a = false ∧ b = false := by
+  cases a <;> cases b <;> first | exact ⟨rfl, rfl⟩ | cases h
+
+private theorem byteArray_mk_size (l : List UInt8) :
+    (ByteArray.mk l.toArray).size = l.length := by
+  simp [ByteArray.size]
+
+private theorem byteArray_mk_get? (l : List UInt8) (i : Nat) (hi : i < l.length) :
+    (ByteArray.mk l.toArray)[i]! = (l[i]?).getD 0 := by
+  have hsz : i < (ByteArray.mk l.toArray).size := by rw [byteArray_mk_size]; exact hi
+  rw [getElem!_pos (ByteArray.mk l.toArray) i hsz, List.getElem?_eq_getElem hi]
+  rfl
+
+private theorem decodeU32LE_mk_slice (pre slice post : List UInt8) (hlen : 4 ≤ slice.length) :
+    decodeU32LE (ByteArray.mk (pre ++ slice ++ post).toArray) pre.length =
+      decodeU32LE (ByteArray.mk slice.toArray) 0 := by
+  unfold decodeU32LE
+  have hsz1 : pre.length + 4 ≤ (ByteArray.mk (pre ++ slice ++ post).toArray).size := by
+    rw [byteArray_mk_size, List.length_append, List.length_append]; omega
+  have hsz2 : 0 + 4 ≤ (ByteArray.mk slice.toArray).size := by
+    rw [byteArray_mk_size]; omega
+  simp only [hsz1, hsz2, ↓reduceIte, Nat.zero_add]
+  have hb : ∀ k : Nat, k < 4 →
+      (ByteArray.mk (pre ++ slice ++ post).toArray)[pre.length + k]! =
+        (ByteArray.mk slice.toArray)[k]! := by
+    intro k hk
+    have hltF : pre.length + k < (pre ++ slice ++ post).length := by
+      simp only [List.length_append]; omega
+    have hltS : k < slice.length := by omega
+    rw [byteArray_mk_get? (pre ++ slice ++ post) (pre.length + k) hltF,
+        byteArray_mk_get? slice k hltS,
+        List.append_assoc,
+        List.getElem?_append_right (Nat.le_add_right _ _),
+        Nat.add_sub_cancel_left,
+        List.getElem?_append_left hltS]
+  have hb0 : (ByteArray.mk (pre ++ slice ++ post).toArray)[pre.length]! =
+      (ByteArray.mk slice.toArray)[0]! := by
+    simpa only [Nat.add_zero] using hb 0 (by decide)
+  rw [hb0, hb 1 (by decide), hb 2 (by decide), hb 3 (by decide)]
+
+private theorem decodeU64LE_mk_slice (pre slice post : List UInt8) (hlen : 8 ≤ slice.length) :
+    decodeU64LE (ByteArray.mk (pre ++ slice ++ post).toArray) pre.length =
+      decodeU64LE (ByteArray.mk slice.toArray) 0 := by
+  unfold decodeU64LE
+  have hsz1 : pre.length + 8 ≤ (ByteArray.mk (pre ++ slice ++ post).toArray).size := by
+    rw [byteArray_mk_size, List.length_append, List.length_append]; omega
+  have hsz2 : 0 + 8 ≤ (ByteArray.mk slice.toArray).size := by
+    rw [byteArray_mk_size]; omega
+  simp only [hsz1, hsz2, ↓reduceIte, Nat.zero_add]
+  have hd0 := decodeU32LE_mk_slice pre slice post (by omega)
+  have hd1 : decodeU32LE (ByteArray.mk (pre ++ slice ++ post).toArray) (pre.length + 4) =
+      decodeU32LE (ByteArray.mk slice.toArray) 4 := by
+    unfold decodeU32LE
+    have ha : pre.length + 4 + 4 ≤ (ByteArray.mk (pre ++ slice ++ post).toArray).size := by
+      rw [byteArray_mk_size, List.length_append, List.length_append]; omega
+    have hb2 : 4 + 4 ≤ (ByteArray.mk slice.toArray).size := by
+      rw [byteArray_mk_size]; omega
+    simp only [ha, hb2, ↓reduceIte]
+    have hby : ∀ k : Nat, k < 4 →
+        (ByteArray.mk (pre ++ slice ++ post).toArray)[pre.length + 4 + k]! =
+          (ByteArray.mk slice.toArray)[4 + k]! := by
+      intro k hk
+      have hltF : pre.length + 4 + k < (pre ++ slice ++ post).length := by
+        simp only [List.length_append]; omega
+      have hltS : 4 + k < slice.length := by omega
+      rw [byteArray_mk_get? (pre ++ slice ++ post) (pre.length + 4 + k) hltF,
+          byteArray_mk_get? slice (4 + k) hltS,
+          List.append_assoc,
+          show pre.length + 4 + k = pre.length + (4 + k) by omega,
+          List.getElem?_append_right (Nat.le_add_right _ _),
+          Nat.add_sub_cancel_left,
+          List.getElem?_append_left hltS]
+    have hby0 : (ByteArray.mk (pre ++ slice ++ post).toArray)[pre.length + 4]! =
+        (ByteArray.mk slice.toArray)[4]! := by
+      simpa only [Nat.add_zero] using hby 0 (by decide)
+    rw [hby0, hby 1 (by decide), hby 2 (by decide), hby 3 (by decide)]
+  rw [hd0, hd1]
+
+-- ---------------------------------------------------------------------------
+-- RDNA3 (`gfx1100`) Stream Codec & Round-Trip
+-- ---------------------------------------------------------------------------
+
+def Rdna3DecodedWord.encodeByteList (w : Rdna3DecodedWord) : List UInt8 :=
+  w.encodeBytes.data.toList
+
+theorem Rdna3DecodedWord.byteSize_cases (w : Rdna3DecodedWord) :
+    w.byteSize = 4 ∨ w.byteSize = 8 := by
+  cases w <;> simp [Rdna3DecodedWord.byteSize]
+
+theorem Rdna3DecodedWord.encodeByteList_length (w : Rdna3DecodedWord) :
+    w.encodeByteList.length = w.byteSize := by
+  unfold Rdna3DecodedWord.encodeByteList Rdna3DecodedWord.encodeBytes
+  dsimp only
+  rcases w.byteSize_cases with h4 | h8
+  · rw [h4]; rfl
+  · rw [h8]; rfl
+
+theorem Rdna3DecodedWord.mk_encodeByteList_eq (w : Rdna3DecodedWord) :
+    ByteArray.mk w.encodeByteList.toArray = w.encodeBytes := rfl
+
+def encodeWordsRdna3 (ws : List Rdna3DecodedWord) : ByteArray :=
+  ByteArray.mk (ws.flatMap Rdna3DecodedWord.encodeByteList).toArray
+
+def Rdna3DecodedWord.is64Prefix (q0 : UInt64) : Bool :=
+  let e6 := extractBitRanges q0 [(26, 6)]
+  extractBitRanges q0 [(31, 1)] == 1 &&
+  extractBitRanges q0 [(30, 2)] != 2 &&
+  (extractBitRanges q0 [(24, 8)] == 0xCC || e6 == 0x35 || e6 == 0x36 ||
+   e6 == 0x37 || e6 == 0x3D)
+
+def Rdna3DecodedWord.decodeAt (bs : ByteArray) (off : Nat) : Option (Rdna3DecodedWord × Nat) :=
+  if off + 4 ≤ bs.size then
+    let w0 := decodeU32LE bs off
+    let q0 : UInt64 := w0.toUInt64
+    if Rdna3DecodedWord.is64Prefix q0 then
+      if off + 8 ≤ bs.size then
+        (Rdna3DecodedWord.decodeWord (decodeU64LE bs off)).map (·, 8)
+      else none
+    else
+      (Rdna3DecodedWord.decodeWord q0).map (·, 4)
+  else none
+
+private theorem rdna3_decodeWord_size4_of_not_is64 {q : UInt64} {w : Rdna3DecodedWord}
+    (hnot : Rdna3DecodedWord.is64Prefix q = false)
+    (hdec : Rdna3DecodedWord.decodeWord q = some w) :
+    w.byteSize = 4 := by
+  unfold Rdna3DecodedWord.is64Prefix at hnot
+  dsimp only at hnot
+  unfold Rdna3DecodedWord.decodeWord at hdec
+  by_cases h31 : (extractBitRanges q [(31, 1)] == 0) = true
+  · simp only [h31, ↓reduceIte] at hdec
+    by_cases h25 : (extractBitRanges q [(25, 7)] == 0x3F) = true
+    · simp only [h25, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; rfl
+    · simp only [h25, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; rfl
+  · have h31_lt := extractBitRanges_single_lt2 q 31
+    have h31_eq1 : (extractBitRanges q [(31, 1)] == 1) = true := by
+      cases he : extractBitRanges q [(31, 1)] with
+      | zero => simp [he] at h31
+      | succ k =>
+          cases k with
+          | zero => rfl
+          | succ _ => omega
+    by_cases h30 : (extractBitRanges q [(30, 2)] == 2) = true
+    · simp only [h31, Bool.false_eq_true, ↓reduceIte, h30] at hdec
+      split at hdec
+      · cases hdec; rfl
+      · split at hdec
+        · cases hdec; rfl
+        · split at hdec
+          · cases hdec; rfl
+          · split at hdec <;> (cases hdec; rfl)
+    · have h30ne : (extractBitRanges q [(30, 2)] != 2) = true := by
+        simp [bne, h30]
+      rw [h31_eq1, h30ne, Bool.true_and, Bool.true_and] at hnot
+      obtain ⟨h1234, h3d⟩ := bool_or_eq_false hnot
+      obtain ⟨h123, h37⟩ := bool_or_eq_false h1234
+      obtain ⟨h12, h36⟩ := bool_or_eq_false h123
+      obtain ⟨h24, h35⟩ := bool_or_eq_false h12
+      simp only [h31, Bool.false_eq_true, ↓reduceIte, h30, h24, h35, h36, h3d] at hdec
+      rw [h37] at hdec
+      simp at hdec
+
+theorem Rdna3DecodedWord.decodeAt_slice (pre post : List UInt8) (w : Rdna3DecodedWord)
+    (hwf : w.WellFormed) :
+    Rdna3DecodedWord.decodeAt (ByteArray.mk (pre ++ w.encodeByteList ++ post).toArray) pre.length =
+      some (w, w.byteSize) := by
+  have hdec := Rdna3DecodedWord.decodeBytes_encodeBytes w hwf
+  have hlen := w.encodeByteList_length
+  have hmk := w.mk_encodeByteList_eq
+  let bsFull := ByteArray.mk (pre ++ w.encodeByteList ++ post).toArray
+  have hsz4F : pre.length + 4 ≤ bsFull.size := by
+    have : 4 ≤ w.byteSize := by rcases w.byteSize_cases with h | h <;> omega
+    dsimp only [bsFull]
+    rw [byteArray_mk_size, List.length_append, List.length_append, hlen]
+    omega
+  have hu32 : decodeU32LE bsFull pre.length = decodeU32LE w.encodeBytes 0 := by
+    dsimp only [bsFull]
+    rw [decodeU32LE_mk_slice pre w.encodeByteList post (by
+      rw [hlen]; rcases w.byteSize_cases with h | h <;> omega), hmk]
+  rcases w.byteSize_cases with h4 | h8
+  · have hszW : w.encodeBytes.size = 4 := by
+      rw [← hmk, byteArray_mk_size, hlen, h4]
+    have his64False : Rdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 = false := by
+      cases hb : Rdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 with
+      | false => rfl
+      | true =>
+          exfalso
+          unfold Rdna3DecodedWord.decodeBytes at hdec
+          have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+              extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+              (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(24, 8)] == 0xCC ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x35 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x3D)) = true := by
+            simpa [Rdna3DecodedWord.is64Prefix] using hb
+          simp only [hszW, show ¬ (4 < 4) by decide, ↓reduceIte, his', show (4 < 8) by decide] at hdec
+          cases hdec
+    have hword : Rdna3DecodedWord.decodeWord (decodeU32LE w.encodeBytes 0).toUInt64 = some w := by
+      unfold Rdna3DecodedWord.decodeBytes at hdec
+      have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+          extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+          (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(24, 8)] == 0xCC ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x35 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x3D)) = false := by
+        simpa [Rdna3DecodedWord.is64Prefix] using his64False
+      simp only [hszW, show ¬ (4 < 4) by decide, ↓reduceIte, his'] at hdec
+      exact hdec
+    unfold Rdna3DecodedWord.decodeAt
+    dsimp only [bsFull] at hsz4F hu32 ⊢
+    simp only [hsz4F, ↓reduceIte, hu32, his64False, hword, h4, Option.map_some]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+  · have hszW : w.encodeBytes.size = 8 := by
+      rw [← hmk, byteArray_mk_size, hlen, h8]
+    have hsz8F : pre.length + 8 ≤ bsFull.size := by
+      dsimp only [bsFull]
+      rw [byteArray_mk_size, List.length_append, List.length_append, hlen, h8]
+      omega
+    have hu64 : decodeU64LE bsFull pre.length = decodeU64LE w.encodeBytes 0 := by
+      dsimp only [bsFull]
+      rw [decodeU64LE_mk_slice pre w.encodeByteList post (by rw [hlen, h8]; exact Nat.le_refl _), hmk]
+    have his64True : Rdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 = true := by
+      cases hb : Rdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 with
+      | true => rfl
+      | false =>
+          exfalso
+          unfold Rdna3DecodedWord.decodeBytes at hdec
+          have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+              extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+              (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(24, 8)] == 0xCC ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x35 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x3D)) = false := by
+            simpa [Rdna3DecodedWord.is64Prefix] using hb
+          simp only [hszW, show ¬ (8 < 4) by decide, ↓reduceIte, his'] at hdec
+          have h4' := rdna3_decodeWord_size4_of_not_is64 hb hdec
+          omega
+    have hword : Rdna3DecodedWord.decodeWord (decodeU64LE w.encodeBytes 0) = some w := by
+      unfold Rdna3DecodedWord.decodeBytes at hdec
+      have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+          extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+          (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(24, 8)] == 0xCC ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x35 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x3D)) = true := by
+        simpa [Rdna3DecodedWord.is64Prefix] using his64True
+      simp only [hszW, show ¬ (8 < 4) by decide, show ¬ (8 < 8) by decide, ↓reduceIte, his'] at hdec
+      exact hdec
+    unfold Rdna3DecodedWord.decodeAt
+    dsimp only [bsFull] at hsz4F hsz8F hu32 hu64 ⊢
+    simp only [hsz4F, hsz8F, ↓reduceIte, hu32, hu64, his64True, hword, h8, Option.map_some]
+
+def decodeRdna3StreamAux (bs : ByteArray) : Nat → Nat → Option (List Rdna3DecodedWord)
+  | 0, off => if off == bs.size then some [] else none
+  | fuel + 1, off =>
+      if off == bs.size then some []
+      else match Rdna3DecodedWord.decodeAt bs off with
+        | some (w, sz) =>
+            (decodeRdna3StreamAux bs fuel (off + sz)).map (w :: ·)
+        | none => none
+
+def decodeRdna3Stream (bs : ByteArray) : Option (List Rdna3DecodedWord) :=
+  decodeRdna3StreamAux bs bs.size 0
+
+private theorem decodeRdna3StreamAux_slice (ws : List Rdna3DecodedWord)
+    (hwf : ∀ w ∈ ws, w.WellFormed) (pre : List UInt8) (fuel : Nat)
+    (hfuel : (ws.flatMap Rdna3DecodedWord.encodeByteList).length ≤ fuel) :
+    decodeRdna3StreamAux
+      (ByteArray.mk (pre ++ ws.flatMap Rdna3DecodedWord.encodeByteList).toArray)
+      fuel pre.length = some ws := by
+  induction ws generalizing pre fuel with
+  | nil =>
+      cases fuel with
+      | zero =>
+          simp only [decodeRdna3StreamAux, List.flatMap_nil, List.append_nil, byteArray_mk_size,
+            beq_self_eq_true, ↓reduceIte]
+      | succ f =>
+          simp only [decodeRdna3StreamAux, List.flatMap_nil, List.append_nil, byteArray_mk_size,
+            beq_self_eq_true, ↓reduceIte]
+  | cons w rest ih =>
+      have hw : w.WellFormed := hwf w List.mem_cons_self
+      have hrest : ∀ x ∈ rest, x.WellFormed := fun x hx => hwf x (List.mem_cons_of_mem w hx)
+      have hwLen := w.encodeByteList_length
+      have hwPos : 4 ≤ w.encodeByteList.length := by
+        rw [hwLen]; rcases w.byteSize_cases with h | h <;> omega
+      simp only [List.flatMap_cons, List.length_append] at hfuel
+      cases fuel with
+      | zero => omega
+      | succ f =>
+          let tailBytes := rest.flatMap Rdna3DecodedWord.encodeByteList
+          have hne : (pre.length == (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray).size) = false := by
+            rw [byteArray_mk_size, List.length_append, List.length_append]
+            exact beq_false_of_ne (by omega)
+          have hslice : Rdna3DecodedWord.decodeAt
+              (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray) pre.length =
+              some (w, w.byteSize) := by
+            rw [← List.append_assoc]
+            exact Rdna3DecodedWord.decodeAt_slice pre tailBytes w hw
+          have hrec := ih hrest (pre ++ w.encodeByteList) f (by omega)
+          have hlenCat : pre.length + w.byteSize = (pre ++ w.encodeByteList).length := by
+            rw [List.length_append, hwLen]
+          unfold decodeRdna3StreamAux
+          rw [List.flatMap_cons]
+          change (if (pre.length == (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray).size) then some []
+            else match Rdna3DecodedWord.decodeAt (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray) pre.length with
+              | some (w', sz) => (decodeRdna3StreamAux (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray) f (pre.length + sz)).map (w' :: ·)
+              | none => none) = some (w :: rest)
+          rw [hne]
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [hslice]
+          dsimp only
+          rw [hlenCat, ← List.append_assoc]
+          rw [hrec]
+          rfl
+
+/-- Whole-stream RDNA3 encode → decode soundness: any list of well-formed RDNA3 instruction words
+serialized with `encodeWordsRdna3` decodes verbatim via `decodeRdna3Stream`. -/
+theorem decodeRdna3Stream_encodeWords (ws : List Rdna3DecodedWord)
+    (hwf : ∀ w ∈ ws, w.WellFormed) :
+    decodeRdna3Stream (encodeWordsRdna3 ws) = some ws := by
+  unfold decodeRdna3Stream encodeWordsRdna3
+  have h := decodeRdna3StreamAux_slice ws hwf [] (ws.flatMap Rdna3DecodedWord.encodeByteList).length (Nat.le_refl _)
+  simpa [byteArray_mk_size] using h
+
+-- ---------------------------------------------------------------------------
+-- CDNA3 (`gfx942`) Stream Codec & Round-Trip
+-- ---------------------------------------------------------------------------
+
+def Cdna3DecodedWord.encodeByteList (w : Cdna3DecodedWord) : List UInt8 :=
+  w.encodeBytes.data.toList
+
+theorem Cdna3DecodedWord.byteSize_cases (w : Cdna3DecodedWord) :
+    w.byteSize = 4 ∨ w.byteSize = 8 := by
+  cases w <;> simp [Cdna3DecodedWord.byteSize]
+
+theorem Cdna3DecodedWord.encodeByteList_length (w : Cdna3DecodedWord) :
+    w.encodeByteList.length = w.byteSize := by
+  unfold Cdna3DecodedWord.encodeByteList Cdna3DecodedWord.encodeBytes
+  dsimp only
+  rcases w.byteSize_cases with h4 | h8
+  · rw [h4]; rfl
+  · rw [h8]; rfl
+
+theorem Cdna3DecodedWord.mk_encodeByteList_eq (w : Cdna3DecodedWord) :
+    ByteArray.mk w.encodeByteList.toArray = w.encodeBytes := rfl
+
+def encodeWordsCdna3 (ws : List Cdna3DecodedWord) : ByteArray :=
+  ByteArray.mk (ws.flatMap Cdna3DecodedWord.encodeByteList).toArray
+
+def Cdna3DecodedWord.is64Prefix (q0 : UInt64) : Bool :=
+  let e6 := extractBitRanges q0 [(26, 6)]
+  extractBitRanges q0 [(31, 1)] == 1 &&
+  extractBitRanges q0 [(30, 2)] != 2 &&
+  (extractBitRanges q0 [(23, 9)] == 0x1A7 || e6 == 0x30 || e6 == 0x34 ||
+   e6 == 0x36 || e6 == 0x37 || e6 == 0x38)
+
+def Cdna3DecodedWord.decodeAt (bs : ByteArray) (off : Nat) : Option (Cdna3DecodedWord × Nat) :=
+  if off + 4 ≤ bs.size then
+    let w0 := decodeU32LE bs off
+    let q0 : UInt64 := w0.toUInt64
+    if Cdna3DecodedWord.is64Prefix q0 then
+      if off + 8 ≤ bs.size then
+        (Cdna3DecodedWord.decodeWord (decodeU64LE bs off)).map (·, 8)
+      else none
+    else
+      (Cdna3DecodedWord.decodeWord q0).map (·, 4)
+  else none
+
+private theorem cdna3_decodeWord_size4_of_not_is64 {q : UInt64} {w : Cdna3DecodedWord}
+    (hnot : Cdna3DecodedWord.is64Prefix q = false)
+    (hdec : Cdna3DecodedWord.decodeWord q = some w) :
+    w.byteSize = 4 := by
+  unfold Cdna3DecodedWord.is64Prefix at hnot
+  dsimp only at hnot
+  unfold Cdna3DecodedWord.decodeWord at hdec
+  by_cases h31 : (extractBitRanges q [(31, 1)] == 0) = true
+  · simp only [h31, ↓reduceIte] at hdec
+    by_cases h25 : (extractBitRanges q [(25, 7)] == 0x3F) = true
+    · simp only [h25, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; rfl
+    · simp only [h25, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; rfl
+  · have h31_lt := extractBitRanges_single_lt2 q 31
+    have h31_eq1 : (extractBitRanges q [(31, 1)] == 1) = true := by
+      cases he : extractBitRanges q [(31, 1)] with
+      | zero => simp [he] at h31
+      | succ k =>
+          cases k with
+          | zero => rfl
+          | succ _ => omega
+    by_cases h30 : (extractBitRanges q [(30, 2)] == 2) = true
+    · simp only [h31, Bool.false_eq_true, ↓reduceIte, h30] at hdec
+      split at hdec
+      · cases hdec; rfl
+      · split at hdec
+        · cases hdec; rfl
+        · split at hdec
+          · cases hdec; rfl
+          · split at hdec <;> (cases hdec; rfl)
+    · have h30ne : (extractBitRanges q [(30, 2)] != 2) = true := by simp [bne, h30]
+      rw [h31_eq1, h30ne, Bool.true_and, Bool.true_and] at hnot
+      obtain ⟨h12345, h38⟩ := bool_or_eq_false hnot
+      obtain ⟨h1234, h37⟩ := bool_or_eq_false h12345
+      obtain ⟨h123, h36⟩ := bool_or_eq_false h1234
+      obtain ⟨h12, h34⟩ := bool_or_eq_false h123
+      obtain ⟨h1a7, h30'⟩ := bool_or_eq_false h12
+      simp only [h31, Bool.false_eq_true, ↓reduceIte, h30, h1a7, h30', h34, h36, h38] at hdec
+      rw [h37] at hdec
+      simp at hdec
+
+theorem Cdna3DecodedWord.decodeAt_slice (pre post : List UInt8) (w : Cdna3DecodedWord)
+    (hwf : w.WellFormed) :
+    Cdna3DecodedWord.decodeAt (ByteArray.mk (pre ++ w.encodeByteList ++ post).toArray) pre.length =
+      some (w, w.byteSize) := by
+  have hdec := Cdna3DecodedWord.decodeBytes_encodeBytes w hwf
+  have hlen := w.encodeByteList_length
+  have hmk := w.mk_encodeByteList_eq
+  let bsFull := ByteArray.mk (pre ++ w.encodeByteList ++ post).toArray
+  have hsz4F : pre.length + 4 ≤ bsFull.size := by
+    have : 4 ≤ w.byteSize := by rcases w.byteSize_cases with h | h <;> omega
+    dsimp only [bsFull]
+    rw [byteArray_mk_size, List.length_append, List.length_append, hlen]
+    omega
+  have hu32 : decodeU32LE bsFull pre.length = decodeU32LE w.encodeBytes 0 := by
+    dsimp only [bsFull]
+    rw [decodeU32LE_mk_slice pre w.encodeByteList post (by
+      rw [hlen]; rcases w.byteSize_cases with h | h <;> omega), hmk]
+  rcases w.byteSize_cases with h4 | h8
+  · have hszW : w.encodeBytes.size = 4 := by
+      rw [← hmk, byteArray_mk_size, hlen, h4]
+    have his64False : Cdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 = false := by
+      cases hb : Cdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 with
+      | false => rfl
+      | true =>
+          exfalso
+          unfold Cdna3DecodedWord.decodeBytes at hdec
+          have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+              extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+              (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(23, 9)] == 0x1A7 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x30 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x34 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x38)) = true := by
+            simpa [Cdna3DecodedWord.is64Prefix] using hb
+          simp only [hszW, show ¬ (4 < 4) by decide, ↓reduceIte, his', show (4 < 8) by decide] at hdec
+          cases hdec
+    have hword : Cdna3DecodedWord.decodeWord (decodeU32LE w.encodeBytes 0).toUInt64 = some w := by
+      unfold Cdna3DecodedWord.decodeBytes at hdec
+      have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+          extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+          (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(23, 9)] == 0x1A7 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x30 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x34 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x38)) = false := by
+        simpa [Cdna3DecodedWord.is64Prefix] using his64False
+      simp only [hszW, show ¬ (4 < 4) by decide, ↓reduceIte, his'] at hdec
+      exact hdec
+    unfold Cdna3DecodedWord.decodeAt
+    dsimp only [bsFull] at hsz4F hu32 ⊢
+    simp only [hsz4F, ↓reduceIte, hu32, his64False, hword, h4, Option.map_some]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+  · have hszW : w.encodeBytes.size = 8 := by
+      rw [← hmk, byteArray_mk_size, hlen, h8]
+    have hsz8F : pre.length + 8 ≤ bsFull.size := by
+      dsimp only [bsFull]
+      rw [byteArray_mk_size, List.length_append, List.length_append, hlen, h8]
+      omega
+    have hu64 : decodeU64LE bsFull pre.length = decodeU64LE w.encodeBytes 0 := by
+      dsimp only [bsFull]
+      rw [decodeU64LE_mk_slice pre w.encodeByteList post (by rw [hlen, h8]; exact Nat.le_refl _), hmk]
+    have his64True : Cdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 = true := by
+      cases hb : Cdna3DecodedWord.is64Prefix (decodeU32LE w.encodeBytes 0).toUInt64 with
+      | true => rfl
+      | false =>
+          exfalso
+          unfold Cdna3DecodedWord.decodeBytes at hdec
+          have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+              extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+              (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(23, 9)] == 0x1A7 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x30 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x34 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+                extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x38)) = false := by
+            simpa [Cdna3DecodedWord.is64Prefix] using hb
+          simp only [hszW, show ¬ (8 < 4) by decide, ↓reduceIte, his'] at hdec
+          have h4' := cdna3_decodeWord_size4_of_not_is64 hb hdec
+          omega
+    have hword : Cdna3DecodedWord.decodeWord (decodeU64LE w.encodeBytes 0) = some w := by
+      unfold Cdna3DecodedWord.decodeBytes at hdec
+      have his' : (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(31, 1)] == 1 &&
+          extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(30, 2)] != 2 &&
+          (extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(23, 9)] == 0x1A7 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x30 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x34 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x36 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x37 ||
+            extractBitRanges (decodeU32LE w.encodeBytes 0).toUInt64 [(26, 6)] == 0x38)) = true := by
+        simpa [Cdna3DecodedWord.is64Prefix] using his64True
+      simp only [hszW, show ¬ (8 < 4) by decide, show ¬ (8 < 8) by decide, ↓reduceIte, his'] at hdec
+      exact hdec
+    unfold Cdna3DecodedWord.decodeAt
+    dsimp only [bsFull] at hsz4F hsz8F hu32 hu64 ⊢
+    simp only [hsz4F, hsz8F, ↓reduceIte, hu32, hu64, his64True, hword, h8, Option.map_some]
+
+def decodeCdna3StreamAux (bs : ByteArray) : Nat → Nat → Option (List Cdna3DecodedWord)
+  | 0, off => if off == bs.size then some [] else none
+  | fuel + 1, off =>
+      if off == bs.size then some []
+      else match Cdna3DecodedWord.decodeAt bs off with
+        | some (w, sz) =>
+            (decodeCdna3StreamAux bs fuel (off + sz)).map (w :: ·)
+        | none => none
+
+def decodeCdna3Stream (bs : ByteArray) : Option (List Cdna3DecodedWord) :=
+  decodeCdna3StreamAux bs bs.size 0
+
+private theorem decodeCdna3StreamAux_slice (ws : List Cdna3DecodedWord)
+    (hwf : ∀ w ∈ ws, w.WellFormed) (pre : List UInt8) (fuel : Nat)
+    (hfuel : (ws.flatMap Cdna3DecodedWord.encodeByteList).length ≤ fuel) :
+    decodeCdna3StreamAux
+      (ByteArray.mk (pre ++ ws.flatMap Cdna3DecodedWord.encodeByteList).toArray)
+      fuel pre.length = some ws := by
+  induction ws generalizing pre fuel with
+  | nil =>
+      cases fuel with
+      | zero =>
+          simp only [decodeCdna3StreamAux, List.flatMap_nil, List.append_nil, byteArray_mk_size,
+            beq_self_eq_true, ↓reduceIte]
+      | succ f =>
+          simp only [decodeCdna3StreamAux, List.flatMap_nil, List.append_nil, byteArray_mk_size,
+            beq_self_eq_true, ↓reduceIte]
+  | cons w rest ih =>
+      have hw : w.WellFormed := hwf w List.mem_cons_self
+      have hrest : ∀ x ∈ rest, x.WellFormed := fun x hx => hwf x (List.mem_cons_of_mem w hx)
+      have hwLen := w.encodeByteList_length
+      have hwPos : 4 ≤ w.encodeByteList.length := by
+        rw [hwLen]; rcases w.byteSize_cases with h | h <;> omega
+      simp only [List.flatMap_cons, List.length_append] at hfuel
+      cases fuel with
+      | zero => omega
+      | succ f =>
+          let tailBytes := rest.flatMap Cdna3DecodedWord.encodeByteList
+          have hne : (pre.length == (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray).size) = false := by
+            rw [byteArray_mk_size, List.length_append, List.length_append]
+            exact beq_false_of_ne (by omega)
+          have hslice : Cdna3DecodedWord.decodeAt
+              (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray) pre.length =
+              some (w, w.byteSize) := by
+            rw [← List.append_assoc]
+            exact Cdna3DecodedWord.decodeAt_slice pre tailBytes w hw
+          have hrec := ih hrest (pre ++ w.encodeByteList) f (by omega)
+          have hlenCat : pre.length + w.byteSize = (pre ++ w.encodeByteList).length := by
+            rw [List.length_append, hwLen]
+          unfold decodeCdna3StreamAux
+          rw [List.flatMap_cons]
+          change (if (pre.length == (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray).size) then some []
+            else match Cdna3DecodedWord.decodeAt (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray) pre.length with
+              | some (w', sz) => (decodeCdna3StreamAux (ByteArray.mk (pre ++ (w.encodeByteList ++ tailBytes)).toArray) f (pre.length + sz)).map (w' :: ·)
+              | none => none) = some (w :: rest)
+          rw [hne]
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [hslice]
+          dsimp only
+          rw [hlenCat, ← List.append_assoc]
+          rw [hrec]
+          rfl
+
+/-- Whole-stream CDNA3 encode → decode soundness: any list of well-formed CDNA3 instruction words
+serialized with `encodeWordsCdna3` decodes verbatim via `decodeCdna3Stream`. -/
+theorem decodeCdna3Stream_encodeWords (ws : List Cdna3DecodedWord)
+    (hwf : ∀ w ∈ ws, w.WellFormed) :
+    decodeCdna3Stream (encodeWordsCdna3 ws) = some ws := by
+  unfold decodeCdna3Stream encodeWordsCdna3
+  have h := decodeCdna3StreamAux_slice ws hwf [] (ws.flatMap Cdna3DecodedWord.encodeByteList).length (Nat.le_refl _)
+  simpa [byteArray_mk_size] using h
+
+-- ---------------------------------------------------------------------------
+-- Pure 2-Pass Whole-Program Lowering, Block Relocation & Stream Soundness
+-- ---------------------------------------------------------------------------
+
+@[inline] def rdna3InstrByteSize (ins : Cdna3Instr) : Option Nat :=
+  (lowerCdna3InstrRdna3 0 (some 0) ins).map Rdna3DecodedWord.byteSize
+
+@[inline] def cdna3InstrByteSizePure (ins : Cdna3Instr) : Option Nat :=
+  (lowerCdna3InstrCdna3 0 (some 0) ins).map Cdna3DecodedWord.byteSize
+
+def instrListByteSize (szFn : Cdna3Instr → Option Nat) : List Cdna3Instr → Option Nat
+  | [] => some 0
+  | ins :: rest =>
+      match szFn ins with
+      | none => none
+      | some s =>
+          match instrListByteSize szFn rest with
+          | none => none
+          | some sr => some (s + sr)
+
+def computeBlockPcsAux (szFn : Cdna3Instr → Option Nat) (off : Nat) :
+    List Cdna3Block → Option (List (Nat × Nat))
+  | [] => some []
+  | blk :: rest =>
+      match instrListByteSize szFn blk.instrs with
+      | none => none
+      | some s =>
+          match computeBlockPcsAux szFn (off + s) rest with
+          | none => none
+          | some tail => some ((blk.id, off) :: tail)
+
+def computeBlockPcsPure (szFn : Cdna3Instr → Option Nat) (blks : List Cdna3Block) :
+    Option (List (Nat × Nat)) :=
+  computeBlockPcsAux szFn 0 blks
+
+def lookupBlockPc (tbl : List (Nat × Nat)) (bid : Nat) : Option Nat :=
+  match tbl.find? (fun p => p.1 == bid) with
+  | some (_, pc) => some pc
+  | none => none
+
+@[inline] def branchTargetId? : Cdna3Instr → Option Nat
+  | .sCbranchScc1 tgt | .sCbranchScc0 tgt | .sBranch tgt => some tgt
+  | _ => none
+
+def lowerInstrsRdna3 (tbl : List (Nat × Nat)) (pc : Nat) :
+    List Cdna3Instr → Option (List Rdna3DecodedWord × Nat)
+  | [] => some ([], pc)
+  | ins :: rest =>
+      let tpOpt? : Option (Option Nat) :=
+        match branchTargetId? ins with
+        | some tgt => (lookupBlockPc tbl tgt).map some
+        | none => some none
+      match tpOpt? with
+      | none => none
+      | some tp? =>
+          match lowerCdna3InstrRdna3 pc tp? ins with
+          | none => none
+          | some w =>
+              match lowerInstrsRdna3 tbl (pc + w.byteSize) rest with
+              | none => none
+              | some (ws, pcEnd) => some (w :: ws, pcEnd)
+
+def lowerBlocksRdna3 (tbl : List (Nat × Nat)) (pc : Nat) :
+    List Cdna3Block → Option (List Rdna3DecodedWord × List (String × Nat))
+  | [] => some ([], [])
+  | blk :: rest =>
+      match lowerInstrsRdna3 tbl pc blk.instrs with
+      | none => none
+      | some (ws1, pcNext) =>
+          match lowerBlocksRdna3 tbl pcNext rest with
+          | none => none
+          | some (ws2, offs2) => some (ws1 ++ ws2, (blk.label, pc) :: offs2)
+
+/-- Pure verified RDNA3 program encoder: 2-pass lowering + little-endian byte stream emission. -/
+def encodeProgramRdna3Verified (prog : Cdna3Program) :
+    Option (ByteArray × List Rdna3DecodedWord × List (String × Nat)) :=
+  match computeBlockPcsPure rdna3InstrByteSize prog.blocks with
+  | none => none
+  | some tbl =>
+      match lowerBlocksRdna3 tbl 0 prog.blocks with
+      | none => none
+      | some (ws, offs) => some (encodeWordsRdna3 ws, ws, offs)
+
+def lowerInstrsCdna3 (tbl : List (Nat × Nat)) (pc : Nat) :
+    List Cdna3Instr → Option (List Cdna3DecodedWord × Nat)
+  | [] => some ([], pc)
+  | ins :: rest =>
+      let tpOpt? : Option (Option Nat) :=
+        match branchTargetId? ins with
+        | some tgt => (lookupBlockPc tbl tgt).map some
+        | none => some none
+      match tpOpt? with
+      | none => none
+      | some tp? =>
+          match lowerCdna3InstrCdna3 pc tp? ins with
+          | none => none
+          | some w =>
+              match lowerInstrsCdna3 tbl (pc + w.byteSize) rest with
+              | none => none
+              | some (ws, pcEnd) => some (w :: ws, pcEnd)
+
+def lowerBlocksCdna3 (tbl : List (Nat × Nat)) (pc : Nat) :
+    List Cdna3Block → Option (List Cdna3DecodedWord × List (String × Nat))
+  | [] => some ([], [])
+  | blk :: rest =>
+      match lowerInstrsCdna3 tbl pc blk.instrs with
+      | none => none
+      | some (ws1, pcNext) =>
+          match lowerBlocksCdna3 tbl pcNext rest with
+          | none => none
+          | some (ws2, offs2) => some (ws1 ++ ws2, (blk.label, pc) :: offs2)
+
+/-- Pure verified CDNA3 program encoder: 2-pass lowering + little-endian byte stream emission. -/
+def encodeProgramCdna3Verified (prog : Cdna3Program) :
+    Option (ByteArray × List Cdna3DecodedWord × List (String × Nat)) :=
+  match computeBlockPcsPure cdna3InstrByteSizePure prog.blocks with
+  | none => none
+  | some tbl =>
+      match lowerBlocksCdna3 tbl 0 prog.blocks with
+      | none => none
+      | some (ws, offs) => some (encodeWordsCdna3 ws, ws, offs)
+
+private theorem branchTargetId?_ne_none {ins : Cdna3Instr} (h : branchTargetId? ins ≠ none) :
+    ∃ tgt, ins = .sCbranchScc1 tgt ∨ ins = .sCbranchScc0 tgt ∨ ins = .sBranch tgt := by
+  cases ins with
+  | sCbranchScc1 tgt => exact ⟨tgt, Or.inl rfl⟩
+  | sCbranchScc0 tgt => exact ⟨tgt, Or.inr (Or.inl rfl)⟩
+  | sBranch tgt => exact ⟨tgt, Or.inr (Or.inr rfl)⟩
+  | _ => exact absurd rfl h
+
+/-- Branch-target recovery for any RDNA3 conditional/unconditional branch lowered by `lowerCdna3InstrRdna3`. -/
+theorem rdna3_any_branch_reloc_sound (pc tp op simm : Nat) (ins : Cdna3Instr)
+    (htgt : branchTargetId? ins ≠ none)
+    (hl : lowerCdna3InstrRdna3 pc (some tp) ins = some (.sopp op simm)) :
+    (op = 34 ∨ op = 33 ∨ op = 32) ∧
+    Rdna3DecodedWord.decodeBytes (Rdna3DecodedWord.sopp op simm).encodeBytes = some (.sopp op simm) ∧
+    decodeBranchTarget pc simm = tp := by
+  obtain ⟨tgt, rfl | rfl | rfl⟩ := branchTargetId?_ne_none htgt
+  · dsimp only [lowerCdna3InstrRdna3, Option.bind_some] at hl
+    cases he : encodeBranchSimm16 pc tp with
+    | none => simp [he] at hl
+    | some raw =>
+        simp only [he, Option.map_some, Option.some.injEq, Rdna3DecodedWord.sopp.injEq] at hl
+        rcases hl with ⟨rfl, rfl⟩
+        have hlt := branchSimm16_lt65536 he
+        have hwf : (Rdna3DecodedWord.sopp 34 raw).WellFormed := by simp [Rdna3DecodedWord.WellFormed]; omega
+        refine ⟨Or.inl rfl, Rdna3DecodedWord.decodeBytes_encodeBytes (.sopp 34 raw) hwf, ?_⟩
+        by_cases hge : pc + 4 ≤ tp
+        · exact decodeBranchTarget_encode_fwd pc tp raw hge he
+        · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) he
+  · dsimp only [lowerCdna3InstrRdna3, Option.bind_some] at hl
+    cases he : encodeBranchSimm16 pc tp with
+    | none => simp [he] at hl
+    | some raw =>
+        simp only [he, Option.map_some, Option.some.injEq, Rdna3DecodedWord.sopp.injEq] at hl
+        rcases hl with ⟨rfl, rfl⟩
+        have hlt := branchSimm16_lt65536 he
+        have hwf : (Rdna3DecodedWord.sopp 33 raw).WellFormed := by simp [Rdna3DecodedWord.WellFormed]; omega
+        refine ⟨Or.inr (Or.inl rfl), Rdna3DecodedWord.decodeBytes_encodeBytes (.sopp 33 raw) hwf, ?_⟩
+        by_cases hge : pc + 4 ≤ tp
+        · exact decodeBranchTarget_encode_fwd pc tp raw hge he
+        · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) he
+  · dsimp only [lowerCdna3InstrRdna3, Option.bind_some] at hl
+    cases he : encodeBranchSimm16 pc tp with
+    | none => simp [he] at hl
+    | some raw =>
+        simp only [he, Option.map_some, Option.some.injEq, Rdna3DecodedWord.sopp.injEq] at hl
+        rcases hl with ⟨rfl, rfl⟩
+        have hlt := branchSimm16_lt65536 he
+        have hwf : (Rdna3DecodedWord.sopp 32 raw).WellFormed := by simp [Rdna3DecodedWord.WellFormed]; omega
+        refine ⟨Or.inr (Or.inr rfl), Rdna3DecodedWord.decodeBytes_encodeBytes (.sopp 32 raw) hwf, ?_⟩
+        by_cases hge : pc + 4 ≤ tp
+        · exact decodeBranchTarget_encode_fwd pc tp raw hge he
+        · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) he
+
+/-- Branch-target recovery for any CDNA3 conditional/unconditional branch lowered by `lowerCdna3InstrCdna3`. -/
+theorem cdna3_any_branch_reloc_sound (pc tp op simm : Nat) (ins : Cdna3Instr)
+    (htgt : branchTargetId? ins ≠ none)
+    (hl : lowerCdna3InstrCdna3 pc (some tp) ins = some (.sopp op simm)) :
+    (op = 5 ∨ op = 4 ∨ op = 2) ∧
+    Cdna3DecodedWord.decodeBytes (Cdna3DecodedWord.sopp op simm).encodeBytes = some (.sopp op simm) ∧
+    decodeBranchTarget pc simm = tp := by
+  obtain ⟨tgt, rfl | rfl | rfl⟩ := branchTargetId?_ne_none htgt
+  · dsimp only [lowerCdna3InstrCdna3, Option.bind_some] at hl
+    cases he : encodeBranchSimm16 pc tp with
+    | none => simp [he] at hl
+    | some raw =>
+        simp only [he, Option.map_some, Option.some.injEq, Cdna3DecodedWord.sopp.injEq] at hl
+        rcases hl with ⟨rfl, rfl⟩
+        have hlt := branchSimm16_lt65536 he
+        have hwf : (Cdna3DecodedWord.sopp 5 raw).WellFormed := by simp [Cdna3DecodedWord.WellFormed]; omega
+        refine ⟨Or.inl rfl, Cdna3DecodedWord.decodeBytes_encodeBytes (.sopp 5 raw) hwf, ?_⟩
+        by_cases hge : pc + 4 ≤ tp
+        · exact decodeBranchTarget_encode_fwd pc tp raw hge he
+        · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) he
+  · dsimp only [lowerCdna3InstrCdna3, Option.bind_some] at hl
+    cases he : encodeBranchSimm16 pc tp with
+    | none => simp [he] at hl
+    | some raw =>
+        simp only [he, Option.map_some, Option.some.injEq, Cdna3DecodedWord.sopp.injEq] at hl
+        rcases hl with ⟨rfl, rfl⟩
+        have hlt := branchSimm16_lt65536 he
+        have hwf : (Cdna3DecodedWord.sopp 4 raw).WellFormed := by simp [Cdna3DecodedWord.WellFormed]; omega
+        refine ⟨Or.inr (Or.inl rfl), Cdna3DecodedWord.decodeBytes_encodeBytes (.sopp 4 raw) hwf, ?_⟩
+        by_cases hge : pc + 4 ≤ tp
+        · exact decodeBranchTarget_encode_fwd pc tp raw hge he
+        · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) he
+  · dsimp only [lowerCdna3InstrCdna3, Option.bind_some] at hl
+    cases he : encodeBranchSimm16 pc tp with
+    | none => simp [he] at hl
+    | some raw =>
+        simp only [he, Option.map_some, Option.some.injEq, Cdna3DecodedWord.sopp.injEq] at hl
+        rcases hl with ⟨rfl, rfl⟩
+        have hlt := branchSimm16_lt65536 he
+        have hwf : (Cdna3DecodedWord.sopp 2 raw).WellFormed := by simp [Cdna3DecodedWord.WellFormed]; omega
+        refine ⟨Or.inr (Or.inr rfl), Cdna3DecodedWord.decodeBytes_encodeBytes (.sopp 2 raw) hwf, ?_⟩
+        by_cases hge : pc + 4 ≤ tp
+        · exact decodeBranchTarget_encode_fwd pc tp raw hge he
+        · exact decodeBranchTarget_encode_bwd pc tp raw (by omega) he
+
+/-- Structural instruction-list precondition ensuring `lowerInstrsRdna3` emits only well-formed words. -/
+def InstrsRdna3Ok (tbl : List (Nat × Nat)) : Nat → List Cdna3Instr → Prop
+  | _, [] => True
+  | pc, ins :: rest =>
+      ∃ tp? w,
+        (match branchTargetId? ins with
+         | some tgt => ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp? = some tp
+         | none => tp? = none) ∧
+        Cdna3InstrRdna3Ok pc tp? ins ∧
+        lowerCdna3InstrRdna3 pc tp? ins = some w ∧
+        InstrsRdna3Ok tbl (pc + w.byteSize) rest
+
+def BlocksRdna3Ok (tbl : List (Nat × Nat)) (pc : Nat) : List Cdna3Block → Prop
+  | [] => True
+  | blk :: rest =>
+      InstrsRdna3Ok tbl pc blk.instrs ∧
+      match lowerInstrsRdna3 tbl pc blk.instrs with
+      | some (_, pcNext) => BlocksRdna3Ok tbl pcNext rest
+      | none => False
+
+theorem lowerInstrsRdna3_wf (tbl : List (Nat × Nat)) (pc : Nat) (instrs : List Cdna3Instr)
+    {ws : List Rdna3DecodedWord} {pcEnd : Nat}
+    (hok : InstrsRdna3Ok tbl pc instrs)
+    (hl : lowerInstrsRdna3 tbl pc instrs = some (ws, pcEnd)) :
+    ∀ w ∈ ws, w.WellFormed := by
+  induction instrs generalizing pc ws pcEnd with
+  | nil =>
+      simp only [lowerInstrsRdna3, Option.some.injEq, Prod.mk.injEq] at hl
+      rcases hl with ⟨rfl, _⟩
+      intro _ hm; cases hm
+  | cons ins rest ih =>
+      obtain ⟨tp?, w₀, htp, hOk, hLw, hRestOk⟩ := hok
+      unfold lowerInstrsRdna3 at hl
+      cases hbr : branchTargetId? ins with
+      | none =>
+          rw [hbr] at htp
+          subst htp
+          simp only [hbr, hLw] at hl
+          cases hrec : lowerInstrsRdna3 tbl (pc + w₀.byteSize) rest with
+          | none => simp [hrec] at hl
+          | some res =>
+              simp only [hrec, Option.some.injEq, Prod.mk.injEq] at hl
+              rcases hl with ⟨rfl, _⟩
+              intro x hx
+              rcases List.mem_cons.mp hx with rfl | hxm
+              · exact lowerCdna3InstrRdna3_wf pc none ins hOk hLw
+              · exact ih (pc + w₀.byteSize) hRestOk hrec x hxm
+      | some tgt =>
+          rw [hbr] at htp
+          obtain ⟨tp, hlk, htpEq⟩ := htp
+          subst htpEq
+          simp only [hbr, hlk, Option.map_some, hLw] at hl
+          cases hrec : lowerInstrsRdna3 tbl (pc + w₀.byteSize) rest with
+          | none => simp [hrec] at hl
+          | some res =>
+              simp only [hrec, Option.some.injEq, Prod.mk.injEq] at hl
+              rcases hl with ⟨rfl, _⟩
+              intro x hx
+              rcases List.mem_cons.mp hx with rfl | hxm
+              · exact lowerCdna3InstrRdna3_wf pc (some tp) ins hOk hLw
+              · exact ih (pc + w₀.byteSize) hRestOk hrec x hxm
+
+theorem lowerBlocksRdna3_wf (tbl : List (Nat × Nat)) (pc : Nat) (blks : List Cdna3Block)
+    {ws : List Rdna3DecodedWord} {offs : List (String × Nat)}
+    (hok : BlocksRdna3Ok tbl pc blks)
+    (hl : lowerBlocksRdna3 tbl pc blks = some (ws, offs)) :
+    ∀ w ∈ ws, w.WellFormed := by
+  induction blks generalizing pc ws offs with
+  | nil =>
+      simp only [lowerBlocksRdna3, Option.some.injEq, Prod.mk.injEq] at hl
+      rcases hl with ⟨rfl, _⟩
+      intro _ hm; cases hm
+  | cons blk rest ih =>
+      obtain ⟨hIns, hNextOk⟩ := hok
+      unfold lowerBlocksRdna3 at hl
+      cases h1 : lowerInstrsRdna3 tbl pc blk.instrs with
+      | none => simp [h1] at hNextOk
+      | some p1 =>
+          simp only [h1] at hNextOk hl
+          cases h2 : lowerBlocksRdna3 tbl p1.2 rest with
+          | none => simp [h2] at hl
+          | some p2 =>
+              simp only [h2, Option.some.injEq, Prod.mk.injEq] at hl
+              rcases hl with ⟨rfl, _⟩
+              intro x hx
+              rcases List.mem_append.mp hx with hm1 | hm2
+              · exact lowerInstrsRdna3_wf tbl pc blk.instrs hIns h1 x hm1
+              · exact ih p1.2 hNextOk h2 x hm2
+
+/-- Structural instruction-list precondition ensuring `lowerInstrsCdna3` emits only well-formed words. -/
+def InstrsCdna3Ok (tbl : List (Nat × Nat)) : Nat → List Cdna3Instr → Prop
+  | _, [] => True
+  | pc, ins :: rest =>
+      ∃ tp? w,
+        (match branchTargetId? ins with
+         | some tgt => ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp? = some tp
+         | none => tp? = none) ∧
+        Cdna3InstrCdna3Ok pc tp? ins ∧
+        lowerCdna3InstrCdna3 pc tp? ins = some w ∧
+        InstrsCdna3Ok tbl (pc + w.byteSize) rest
+
+def BlocksCdna3Ok (tbl : List (Nat × Nat)) (pc : Nat) : List Cdna3Block → Prop
+  | [] => True
+  | blk :: rest =>
+      InstrsCdna3Ok tbl pc blk.instrs ∧
+      match lowerInstrsCdna3 tbl pc blk.instrs with
+      | some (_, pcNext) => BlocksCdna3Ok tbl pcNext rest
+      | none => False
+
+theorem lowerInstrsCdna3_wf (tbl : List (Nat × Nat)) (pc : Nat) (instrs : List Cdna3Instr)
+    {ws : List Cdna3DecodedWord} {pcEnd : Nat}
+    (hok : InstrsCdna3Ok tbl pc instrs)
+    (hl : lowerInstrsCdna3 tbl pc instrs = some (ws, pcEnd)) :
+    ∀ w ∈ ws, w.WellFormed := by
+  induction instrs generalizing pc ws pcEnd with
+  | nil =>
+      simp only [lowerInstrsCdna3, Option.some.injEq, Prod.mk.injEq] at hl
+      rcases hl with ⟨rfl, _⟩
+      intro _ hm; cases hm
+  | cons ins rest ih =>
+      obtain ⟨tp?, w₀, htp, hOk, hLw, hRestOk⟩ := hok
+      unfold lowerInstrsCdna3 at hl
+      cases hbr : branchTargetId? ins with
+      | none =>
+          rw [hbr] at htp
+          subst htp
+          simp only [hbr, hLw] at hl
+          cases hrec : lowerInstrsCdna3 tbl (pc + w₀.byteSize) rest with
+          | none => simp [hrec] at hl
+          | some res =>
+              simp only [hrec, Option.some.injEq, Prod.mk.injEq] at hl
+              rcases hl with ⟨rfl, _⟩
+              intro x hx
+              rcases List.mem_cons.mp hx with rfl | hxm
+              · exact lowerCdna3InstrCdna3_wf pc none ins hOk hLw
+              · exact ih (pc + w₀.byteSize) hRestOk hrec x hxm
+      | some tgt =>
+          rw [hbr] at htp
+          obtain ⟨tp, hlk, htpEq⟩ := htp
+          subst htpEq
+          simp only [hbr, hlk, Option.map_some, hLw] at hl
+          cases hrec : lowerInstrsCdna3 tbl (pc + w₀.byteSize) rest with
+          | none => simp [hrec] at hl
+          | some res =>
+              simp only [hrec, Option.some.injEq, Prod.mk.injEq] at hl
+              rcases hl with ⟨rfl, _⟩
+              intro x hx
+              rcases List.mem_cons.mp hx with rfl | hxm
+              · exact lowerCdna3InstrCdna3_wf pc (some tp) ins hOk hLw
+              · exact ih (pc + w₀.byteSize) hRestOk hrec x hxm
+
+theorem lowerBlocksCdna3_wf (tbl : List (Nat × Nat)) (pc : Nat) (blks : List Cdna3Block)
+    {ws : List Cdna3DecodedWord} {offs : List (String × Nat)}
+    (hok : BlocksCdna3Ok tbl pc blks)
+    (hl : lowerBlocksCdna3 tbl pc blks = some (ws, offs)) :
+    ∀ w ∈ ws, w.WellFormed := by
+  induction blks generalizing pc ws offs with
+  | nil =>
+      simp only [lowerBlocksCdna3, Option.some.injEq, Prod.mk.injEq] at hl
+      rcases hl with ⟨rfl, _⟩
+      intro _ hm; cases hm
+  | cons blk rest ih =>
+      obtain ⟨hIns, hNextOk⟩ := hok
+      unfold lowerBlocksCdna3 at hl
+      cases h1 : lowerInstrsCdna3 tbl pc blk.instrs with
+      | none => simp [h1] at hNextOk
+      | some p1 =>
+          simp only [h1] at hNextOk hl
+          cases h2 : lowerBlocksCdna3 tbl p1.2 rest with
+          | none => simp [h2] at hl
+          | some p2 =>
+              simp only [h2, Option.some.injEq, Prod.mk.injEq] at hl
+              rcases hl with ⟨rfl, _⟩
+              intro x hx
+              rcases List.mem_append.mp hx with hm1 | hm2
+              · exact lowerInstrsCdna3_wf tbl pc blk.instrs hIns h1 x hm1
+              · exact ih p1.2 hNextOk h2 x hm2
+
+/-- Whole-program RDNA3 encoding soundness theorem: the serialized ELF `.text` byte stream emitted
+by `encodeProgramRdna3Verified prog` decodes via `decodeRdna3Stream` to the exact lowered words `ws`. -/
+theorem encodeProgramRdna3Verified_sound (prog : Cdna3Program)
+    {bs : ByteArray} {ws : List Rdna3DecodedWord} {offs : List (String × Nat)}
+    (hEnc : encodeProgramRdna3Verified prog = some (bs, ws, offs))
+    (hWf : ∀ w ∈ ws, w.WellFormed) :
+    decodeRdna3Stream bs = some ws := by
+  unfold encodeProgramRdna3Verified at hEnc
+  cases htbl : computeBlockPcsPure rdna3InstrByteSize prog.blocks with
+  | none => simp [htbl] at hEnc
+  | some tbl =>
+      simp only [htbl] at hEnc
+      cases hlo : lowerBlocksRdna3 tbl 0 prog.blocks with
+      | none => simp [hlo] at hEnc
+      | some res =>
+          simp only [hlo, Option.some.injEq, Prod.mk.injEq] at hEnc
+          rcases hEnc with ⟨rfl, rfl, _⟩
+          exact decodeRdna3Stream_encodeWords res.1 hWf
+
+theorem encodeProgramRdna3Verified_ok_sound (prog : Cdna3Program)
+    {tbl : List (Nat × Nat)} {bs : ByteArray} {ws : List Rdna3DecodedWord} {offs : List (String × Nat)}
+    (htbl : computeBlockPcsPure rdna3InstrByteSize prog.blocks = some tbl)
+    (hok : BlocksRdna3Ok tbl 0 prog.blocks)
+    (hEnc : encodeProgramRdna3Verified prog = some (bs, ws, offs)) :
+    decodeRdna3Stream bs = some ws := by
+  have hlo : lowerBlocksRdna3 tbl 0 prog.blocks = some (ws, offs) := by
+    unfold encodeProgramRdna3Verified at hEnc
+    rw [htbl] at hEnc
+    cases hres : lowerBlocksRdna3 tbl 0 prog.blocks with
+    | none => simp [hres] at hEnc
+    | some res =>
+        simp only [hres, Option.some.injEq, Prod.mk.injEq] at hEnc
+        rcases hEnc with ⟨_, rfl, rfl⟩
+        exact rfl
+  exact encodeProgramRdna3Verified_sound prog hEnc (lowerBlocksRdna3_wf tbl 0 prog.blocks hok hlo)
+
+/-- Whole-program CDNA3 encoding soundness theorem: the serialized ELF `.text` byte stream emitted
+by `encodeProgramCdna3Verified prog` decodes via `decodeCdna3Stream` to the exact lowered words `ws`. -/
+theorem encodeProgramCdna3Verified_sound (prog : Cdna3Program)
+    {bs : ByteArray} {ws : List Cdna3DecodedWord} {offs : List (String × Nat)}
+    (hEnc : encodeProgramCdna3Verified prog = some (bs, ws, offs))
+    (hWf : ∀ w ∈ ws, w.WellFormed) :
+    decodeCdna3Stream bs = some ws := by
+  unfold encodeProgramCdna3Verified at hEnc
+  cases htbl : computeBlockPcsPure cdna3InstrByteSizePure prog.blocks with
+  | none => simp [htbl] at hEnc
+  | some tbl =>
+      simp only [htbl] at hEnc
+      cases hlo : lowerBlocksCdna3 tbl 0 prog.blocks with
+      | none => simp [hlo] at hEnc
+      | some res =>
+          simp only [hlo, Option.some.injEq, Prod.mk.injEq] at hEnc
+          rcases hEnc with ⟨rfl, rfl, _⟩
+          exact decodeCdna3Stream_encodeWords res.1 hWf
+
+theorem encodeProgramCdna3Verified_ok_sound (prog : Cdna3Program)
+    {tbl : List (Nat × Nat)} {bs : ByteArray} {ws : List Cdna3DecodedWord} {offs : List (String × Nat)}
+    (htbl : computeBlockPcsPure cdna3InstrByteSizePure prog.blocks = some tbl)
+    (hok : BlocksCdna3Ok tbl 0 prog.blocks)
+    (hEnc : encodeProgramCdna3Verified prog = some (bs, ws, offs)) :
+    decodeCdna3Stream bs = some ws := by
+  have hlo : lowerBlocksCdna3 tbl 0 prog.blocks = some (ws, offs) := by
+    unfold encodeProgramCdna3Verified at hEnc
+    rw [htbl] at hEnc
+    cases hres : lowerBlocksCdna3 tbl 0 prog.blocks with
+    | none => simp [hres] at hEnc
+    | some res =>
+        simp only [hres, Option.some.injEq, Prod.mk.injEq] at hEnc
+        rcases hEnc with ⟨_, rfl, rfl⟩
+        exact rfl
+  exact encodeProgramCdna3Verified_sound prog hEnc (lowerBlocksCdna3_wf tbl 0 prog.blocks hok hlo)
+
 end RoofLean.AMDGPU

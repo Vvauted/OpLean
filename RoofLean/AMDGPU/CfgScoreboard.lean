@@ -32,9 +32,9 @@ namespace RoofLean.AMDGPU
 
 /-! ## Concrete CFG Execution Model (`BasicBlock` and `SbCfg` come from `ScoreboardCore`) -/
 
-/-- Concrete multi-path reachability from block `0` and empty hardware queues `⟨[], []⟩`. -/
+/-- Concrete multi-path reachability from block `0` and empty hardware queues `⟨[], [], []⟩`. -/
 inductive CfgReachable (cfg : SbCfg) : ℕ → ScoreboardState → Prop where
-  | entry : CfgReachable cfg 0 ⟨[], []⟩
+  | entry : CfgReachable cfg 0 ⟨[], [], []⟩
   | step {pc succ : ℕ} {bb : BasicBlock} {st : ScoreboardState} :
       CfgReachable cfg pc st →
       cfg[pc]? = some bb →
@@ -250,16 +250,18 @@ theorem absWaitQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
 /-! ## Abstract Scoreboard Domain and Step/Block Soundness (Core defs in `ScoreboardCore`) -/
 
 def absConcretizes (st : ScoreboardState) (a : AbsScoreboard) : Prop :=
-  queueConcretizes st.vmQueue a.vm ∧ queueConcretizes st.lgkmQueue a.lgkm
+  queueConcretizes st.vmQueue a.vm ∧
+  queueConcretizes st.lgkmQueue a.lgkm ∧
+  queueConcretizes st.vsQueue a.vs
 
-theorem absConcretizes_empty : absConcretizes ⟨[], []⟩ emptyAbs :=
-  ⟨queueConcretizes_empty, queueConcretizes_empty⟩
+theorem absConcretizes_empty : absConcretizes ⟨[], [], []⟩ emptyAbs :=
+  ⟨queueConcretizes_empty, queueConcretizes_empty, queueConcretizes_empty⟩
 
 theorem absLe_sound {a b : AbsScoreboard} (hle : absLe a b = true)
     {st : ScoreboardState} (hc : absConcretizes st a) : absConcretizes st b := by
   unfold absLe at hle
-  rw [Bool.and_eq_true] at hle
-  exact ⟨absQueueLe_sound hle.1 hc.1, absQueueLe_sound hle.2 hc.2⟩
+  simp only [Bool.and_eq_true] at hle
+  exact ⟨absQueueLe_sound hle.1.1 hc.1, absQueueLe_sound hle.1.2 hc.2.1, absQueueLe_sound hle.2 hc.2.2⟩
 
 lemma absAnyRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsScoreboard}
     (hp : anyRegPending regs st = true) (hc : absConcretizes st a) :
@@ -272,24 +274,28 @@ lemma absAnyRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsSc
     rw [hnil] at hrmem
     cases hrmem
   have hneRegsB : regs.isEmpty = false := List.isEmpty_eq_false_iff.mpr hneRegs
-  have habsR : (absRegPending r a.vm || absRegPending r a.lgkm) = true := by
-    rw [Bool.or_eq_true] at hrp ⊢
-    rcases hrp with hvm | hlg
-    · exact Or.inl (absRegPending_sound hvm hc.1)
-    · exact Or.inr (absRegPending_sound hlg hc.2)
+  have habsR : (absRegPending r a.vm || absRegPending r a.lgkm || absRegPending r a.vs) = true := by
+    simp only [Bool.or_eq_true] at hrp ⊢
+    rcases hrp with (hvm | hlg) | hvs
+    · exact Or.inl (Or.inl (absRegPending_sound hvm hc.1))
+    · exact Or.inl (Or.inr (absRegPending_sound hlg hc.2.1))
+    · exact Or.inr (absRegPending_sound hvs hc.2.2)
   have hallFalse :
       ¬ (a.vm.front.isEmpty && a.vm.overflow.writtenRegs.isEmpty &&
-         a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty) = true := by
+         a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty &&
+         a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty) = true := by
     intro ht
     simp only [Bool.and_eq_true] at ht
-    rcases ht with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+    rcases ht with ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
     have hvmF : absRegPending r a.vm = false := by simp [absRegPending, h1, h2]
     have hlgF : absRegPending r a.lgkm = false := by simp [absRegPending, h3, h4]
-    rw [hvmF, hlgF] at habsR
+    have hvsF : absRegPending r a.vs = false := by simp [absRegPending, h5, h6]
+    rw [hvmF, hlgF, hvsF] at habsR
     cases habsR
   have hflagF :
       (a.vm.front.isEmpty && a.vm.overflow.writtenRegs.isEmpty &&
-       a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty) = false :=
+       a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty &&
+       a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty) = false :=
     Bool.eq_false_iff.mpr hallFalse
   unfold absAnyRegPending
   simp only [hneRegsB, Bool.false_eq_true, ↓reduceIte, hflagF]
@@ -303,7 +309,7 @@ lemma absLdsWritePending_sound {st : ScoreboardState} {a : AbsScoreboard}
   unfold absLdsWritePending
   rw [Bool.or_eq_true] at hp ⊢
   rcases hp with hlg | hvm
-  · exact Or.inl (absLdsPending_sound hlg hc.2)
+  · exact Or.inl (absLdsPending_sound hlg hc.2.1)
   · exact Or.inr (absLdsPending_sound hvm hc.1)
 
 theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : SbOp}
@@ -328,6 +334,14 @@ theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
         rw [h1] at hw
         cases hw
   | issueVmLds r =>
+      dsimp only [absStepRegSafe] at hs
+      dsimp only [stepRegSafe]
+      by_contra hbad
+      have hbad' : anyRegPending r st = true := by simpa using hbad
+      have h1 := absAnyRegPending_sound hbad' hc
+      rw [h1] at hs
+      cases hs
+  | issueVs r =>
       dsimp only [absStepRegSafe] at hs
       dsimp only [stepRegSafe]
       by_contra hbad
@@ -370,6 +384,7 @@ theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
         rw [h1] at hw
         cases hw
   | waitcnt _ _ => rfl
+  | waitVscnt _ => rfl
   | sBarrier => rfl
 
 theorem absStepLdsSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : SbOp}
@@ -378,6 +393,7 @@ theorem absStepLdsSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
   cases op with
   | issueVm _ _ _ => rfl
   | issueVmLds _ => rfl
+  | issueVs _ => rfl
   | issueLgkm _ _ rLds _ =>
       unfold absStepLdsSafe at hs
       unfold stepLdsSafe
@@ -391,6 +407,7 @@ theorem absStepLdsSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
         cases hs
   | valuOrMfma _ _ => rfl
   | waitcnt _ _ => rfl
+  | waitVscnt _ => rfl
   | sBarrier =>
       unfold absStepLdsSafe at hs
       unfold stepLdsSafe
@@ -414,14 +431,18 @@ theorem absStepNext_sound {a : AbsScoreboard} {st : ScoreboardState} (op : SbOp)
     absConcretizes (stepNext st op) (absStepNext a op) := by
   cases op with
   | issueVm r w wHbm =>
-      exact ⟨absPushQueue_sound hc.1 w false wHbm, hc.2⟩
+      exact ⟨absPushQueue_sound hc.1 w false wHbm, hc.2.1, hc.2.2⟩
   | issueVmLds r =>
-      exact ⟨absPushQueue_sound hc.1 [] true false, hc.2⟩
+      exact ⟨absPushQueue_sound hc.1 [] true false, hc.2.1, hc.2.2⟩
+  | issueVs r =>
+      exact ⟨hc.1, hc.2.1, absPushQueue_sound hc.2.2 [] false true⟩
   | issueLgkm r w rLds wLds =>
-      exact ⟨hc.1, absPushQueue_sound hc.2 w wLds false⟩
+      exact ⟨hc.1, absPushQueue_sound hc.2.1 w wLds false, hc.2.2⟩
   | valuOrMfma r w => exact hc
   | waitcnt vm lgkm =>
-      exact ⟨absWaitQueue_sound vm hc.1, absWaitQueue_sound lgkm hc.2⟩
+      exact ⟨absWaitQueue_sound vm hc.1, absWaitQueue_sound lgkm hc.2.1, hc.2.2⟩
+  | waitVscnt vsc =>
+      exact ⟨hc.1, hc.2.1, absWaitQueue_sound vsc hc.2.2⟩
   | sBarrier => exact hc
 
 theorem absRunBlock_sound (ops : List SbOp) {st : ScoreboardState} {a : AbsScoreboard}
@@ -663,7 +684,7 @@ def cdna3BuggyDmaBarrierCfg : SbCfg :=
 theorem cdna3_cfg_dma_lds_bug_not_safe : ¬ CfgSafe cdna3BuggyDmaBarrierCfg := by
   intro hsafe
   obtain ⟨st', htr⟩ :=
-    hsafe 0 ⟨[], []⟩ { ops := [.issueVmLds [10, 11, 12], .sBarrier], succs := [] }
+    hsafe 0 ⟨[], [], []⟩ { ops := [.issueVmLds [10, 11, 12], .sBarrier], succs := [] }
       CfgReachable.entry rfl
   cases htr with
   | cons h1 hrest =>

@@ -105,7 +105,7 @@ namespace SwizzledTransposeRdna3
 
 /-- Sound AMDGPU CFG scoreboard safety across ABI loads, both loops, barrier, and `wait_vs 0`. -/
 theorem sync_safe :
-    GSyncTriple emptyAbs SwizzledTransposeRdna3.body emptyAbs := by
+    GSyncTripleArch "gfx1100" emptyAbs SwizzledTransposeRdna3.body emptyAbs := by
   roof_sync
   · roof_sync_loop emptyAbs
   · roof_sync

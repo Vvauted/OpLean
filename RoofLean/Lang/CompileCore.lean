@@ -146,8 +146,10 @@ def mnemonicFor (arch : String) (ins : Cdna3Instr) : String :=
   else
     ins.mnemonic
 
-/-- Exact scoreboard semantics matching `RoofLean.AMDGPU.ScoreboardCore`. -/
-def toSbOp : Cdna3Instr → SbOp
+/-- Architecture-aware scoreboard semantics matching `RoofLean.AMDGPU.ScoreboardCore`.
+On `"gfx1100"` (RDNA3), global stores issue to `vscnt` (`SbOp.issueVs`) and `.sWaitcntVscnt`
+retires via `SbOp.waitVscnt`. -/
+def toSbOpFor (arch : String) : Cdna3Instr → SbOp
   | .bufferLoad _ vdata vaddr srsrc soffset =>
       .issueVm (vaddr :: srsrcRegs srsrc ++ [2000 + soffset]) vdata.toSbRegs false
   | .bufferLoadLds _ vaddr srsrc soffset _ =>
@@ -157,7 +159,10 @@ def toSbOp : Cdna3Instr → SbOp
   | .globalLoad _ vdst vaddr saddr _ =>
       .issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] vdst.toSbRegs false
   | .globalStore _ vsrc vaddr saddr _ =>
-      .issueVm (vsrc.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true
+      if arch == "gfx1100" then
+        .issueVs (vsrc.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1])
+      else
+        .issueVm (vsrc.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true
   | .sLoad count sdst sbase _ =>
       .issueLgkm [2000 + sbase, 2000 + sbase + 1]
         ((List.range count).map (fun i => 2000 + sdst + i)) false false
@@ -183,9 +188,14 @@ def toSbOp : Cdna3Instr → SbOp
   | .sLshlB32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
   | .sCmpLtU32 src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] []
   | .sCmpLgZeroU32 src0 => .valuOrMfma [2000 + src0] []
-  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sWaitcntVscnt _ | .sEndpgm | .sNop => .valuOrMfma [] []
+  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop => .valuOrMfma [] []
   | .sWaitcnt vm lgkm => .waitcnt vm lgkm
+  | .sWaitcntVscnt vsc => .waitVscnt vsc
   | .sBarrier => .sBarrier
+
+/-- Default CDNA3 (`"gfx942"`) scoreboard semantics. -/
+def toSbOp (ins : Cdna3Instr) : SbOp :=
+  ins.toSbOpFor "gfx942"
 
 end Cdna3Instr
 
@@ -197,9 +207,12 @@ structure Cdna3Block where
   succs : List Nat
   deriving Repr, DecidableEq, Inhabited
 
-def Cdna3Block.toBasicBlock (b : Cdna3Block) : BasicBlock where
-  ops := b.instrs.map Cdna3Instr.toSbOp
+def Cdna3Block.toBasicBlockFor (arch : String) (b : Cdna3Block) : BasicBlock where
+  ops := b.instrs.map (Cdna3Instr.toSbOpFor arch)
   succs := b.succs
+
+def Cdna3Block.toBasicBlock (b : Cdna3Block) : BasicBlock :=
+  b.toBasicBlockFor "gfx942"
 
 /-- Complete lowered CDNA3 ELF-ready program carrying verified ABI metadata. -/
 structure Cdna3Program where
@@ -217,7 +230,7 @@ structure Cdna3Program where
   deriving Repr, DecidableEq, Inhabited
 
 def Cdna3Program.toSbCfg (p : Cdna3Program) : SbCfg :=
-  p.blocks.map Cdna3Block.toBasicBlock
+  p.blocks.map (Cdna3Block.toBasicBlockFor p.arch)
 
 /-- Exact lower of an atomic `GStmt` into its single `Cdna3Instr` (whenever `atomicSbOp?` is `some`). -/
 def compileAtomicInstr? : GStmt → Option Cdna3Instr
@@ -255,52 +268,63 @@ def compileAtomicInstr? : GStmt → Option Cdna3Instr
   | .barrier => some .sBarrier
   | _ => none
 
-theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
-    (h : s.atomicSbOp? = some op) :
-    ∃ ins, compileAtomicInstr? s = some ins ∧ ins.toSbOp = op := by
+theorem compileAtomicInstr?_sound_for (arch : String) (s : GStmt) (op : SbOp)
+    (h : s.atomicSbOpFor? arch = some op) :
+    ∃ ins, compileAtomicInstr? s = some ins ∧ ins.toSbOpFor arch = op := by
   cases s with
   | letScalar dst sop src0 src1 =>
-      cases sop <;> simp [GStmt.atomicSbOp?] at h <;> subst h <;>
+      cases sop <;> simp [GStmt.atomicSbOpFor?] at h <;> subst h <;>
         exact ⟨_, rfl, rfl⟩
   | sLoad sdst count sbase offset =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | valu dst op srcs _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | valuOp dst op srcs _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | mfma accDst srcA srcB accSrc _ _ _ m =>
-      simp [GStmt.atomicSbOp?] at h; subst h
-      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, List.append_assoc]⟩
   | wmma dst srcA srcB accSrc _ _ _ m =>
-      simp [GStmt.atomicSbOp?] at h; subst h
-      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, List.append_assoc]⟩
   | hbmLoad dst addr sr src width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | hbmLoadToLds addr sr src _ width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | hbmStore src addr sr soff width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h
-      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp, List.append_assoc]⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h
+      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, List.append_assoc]⟩
   | globalLoad dst vaddr saddr offset width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | globalStore src vaddr saddr offset width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h
-      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOp]⟩
+      simp only [GStmt.atomicSbOpFor?] at h
+      by_cases harch : (arch == "gfx1100") = true
+      · simp only [harch, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, harch]⟩
+      · simp only [harch, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, harch]⟩
   | ldsRead dst addr off width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | ldsWrite addr src off width _ _ =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | waitVm k =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | waitLgkm k =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | waitBoth vm lg =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | waitVs k =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | barrier =>
-      simp [GStmt.atomicSbOp?] at h; subst h; exact ⟨_, rfl, rfl⟩
-  | _ => simp [GStmt.atomicSbOp?] at h
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | _ => simp [GStmt.atomicSbOpFor?] at h
+
+theorem compileAtomicInstr?_sound (s : GStmt) (op : SbOp)
+    (h : s.atomicSbOp? = some op) :
+    ∃ ins, compileAtomicInstr? s = some ins ∧ ins.toSbOp = op :=
+  compileAtomicInstr?_sound_for "gfx942" s op h
 
 /-- Exact number of `Cdna3Block`s emitted for a `GStmt` (always `≥ 1`). -/
 def compileStmtLen : GStmt → Nat

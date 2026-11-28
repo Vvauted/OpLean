@@ -91,13 +91,13 @@ roof_kernel AllReduceRdna3 (N) where
 
 namespace AllReduceRdna3
 
-/-- Sound AMDGPU CFG scoreboard safety across `pred_split` branches (`gfx1100` Wave32). -/
+/-- Sound AMDGPU CFG scoreboard safety across `pred_split` branches (`gfx1100` Wave32, including `vscnt`). -/
 theorem sync_safe :
-    GSyncTriple emptyAbs AllReduceRdna3.body emptyAbs := by
+    GSyncTripleArch "gfx1100" emptyAbs AllReduceRdna3.body emptyAbs := by
   roof_sync
-  refine GSyncTriple.conseq (pre' := emptyAbs) (post' := emptyAbs)
+  refine GSyncTripleArch.conseq (pre' := emptyAbs) (post' := emptyAbs)
     (by decide) ?_ (by decide)
-  exact GSyncTriple.predSplit (by decide) (by roof_sync) (by roof_sync) (by decide) (by decide)
+  exact GSyncTripleArch.predSplit (by decide) (by roof_sync) (by roof_sync) (by decide) (by decide)
 
 /-- Verified resource and swizzle safety for `gfx1100` Wave32. -/
 theorem layout_safe :

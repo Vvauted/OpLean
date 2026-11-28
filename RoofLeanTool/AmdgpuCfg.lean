@@ -97,17 +97,21 @@ def sbRegLabel (sbId : Nat) : String :=
 private def sbOpReads : SbOp → List Nat
   | .issueVm r _ _ => r
   | .issueVmLds r => r
+  | .issueVs r => r
   | .issueLgkm r _ _ _ => r
   | .valuOrMfma r _ => r
   | .waitcnt _ _ => []
+  | .waitVscnt _ => []
   | .sBarrier => []
 
 private def sbOpWrites : SbOp → List Nat
   | .issueVm _ w _ => w
   | .issueVmLds _ => []
+  | .issueVs _ => []
   | .issueLgkm _ w _ _ => w
   | .valuOrMfma _ w => w
   | .waitcnt _ _ => []
+  | .waitVscnt _ => []
   | .sBarrier => []
 
 def sbOpToLean (op : SbOp) : String :=
@@ -116,9 +120,11 @@ def sbOpToLean (op : SbOp) : String :=
   match op with
   | .issueVm r w wh => s!".issueVm {fmtList r} {fmtList w} {bstr wh}"
   | .issueVmLds r => s!".issueVmLds {fmtList r}"
+  | .issueVs r => s!".issueVs {fmtList r}"
   | .issueLgkm r w rl wl => s!".issueLgkm {fmtList r} {fmtList w} {bstr rl} {bstr wl}"
   | .valuOrMfma r w => s!".valuOrMfma {fmtList r} {fmtList w}"
   | .waitcnt vm lg => s!".waitcnt {vm} {lg}"
+  | .waitVscnt vsc => s!".waitVscnt {vsc}"
   | .sBarrier => ".sBarrier"
 
 private def computeBackEdges (blocks : Array AmdgpuCfgBlock) :
@@ -863,16 +869,21 @@ private def absStateStepNextBounded (a : AbsScoreboard) (op : SbOp) : AbsScorebo
       { a with vm := absQueuePushBounded maxVmDepth ⟨writeRegs, false, wHbm⟩ a.vm }
   | .issueVmLds _ =>
       { a with vm := absQueuePushBounded maxVmDepth ⟨[], true, false⟩ a.vm }
+  | .issueVs _ =>
+      { a with vs := absQueuePushBounded maxVmDepth ⟨[], false, true⟩ a.vs }
   | .issueLgkm _ writeRegs _ wLds =>
       { a with lgkm := absQueuePushBounded maxLgkmDepth ⟨writeRegs, wLds, false⟩ a.lgkm }
   | .valuOrMfma _ _ => a
   | .waitcnt vm lgkm =>
-      { vm := absWaitQueue vm a.vm, lgkm := absWaitQueue lgkm a.lgkm }
+      { a with vm := absWaitQueue vm a.vm, lgkm := absWaitQueue lgkm a.lgkm }
+  | .waitVscnt vsc =>
+      { a with vs := absWaitQueue vsc a.vs }
   | .sBarrier => a
 
 private def absStateJoin (a b : AbsScoreboard) : AbsScoreboard :=
   { vm := absQueueJoinBounded maxVmDepth a.vm b.vm
-    lgkm := absQueueJoinBounded maxLgkmDepth a.lgkm b.lgkm }
+    lgkm := absQueueJoinBounded maxLgkmDepth a.lgkm b.lgkm
+    vs := absQueueJoinBounded maxVmDepth a.vs b.vs }
 
 private def absQueuePendingRegs (aq : AbsQueue) : List Nat := Id.run do
   let mut out := aq.overflow.writtenRegs
@@ -881,7 +892,7 @@ private def absQueuePendingRegs (aq : AbsQueue) : List Nat := Id.run do
   return dedupNat out
 
 private def absStatePendingRegs (a : AbsScoreboard) : List Nat :=
-  dedupNat (absQueuePendingRegs a.vm ++ absQueuePendingRegs a.lgkm)
+  dedupNat (absQueuePendingRegs a.vm ++ absQueuePendingRegs a.lgkm ++ absQueuePendingRegs a.vs)
 
 private def slotToLean (s : AbsPendingOp) : String :=
   let regs := "[" ++ String.intercalate ", " (s.writtenRegs.map toString) ++ "]"
@@ -898,7 +909,10 @@ private def queueToLean (q : AbsQueue) : String :=
 
 def absStateToLean (a : AbsScoreboard) : String :=
   if a == emptyAbs then "emptyAbs"
-  else s!"\{ vm := {queueToLean a.vm}, lgkm := {queueToLean a.lgkm} }"
+  else if a.vs == emptyAbsQueue then
+    s!"\{ vm := {queueToLean a.vm}, lgkm := {queueToLean a.lgkm} }"
+  else
+    s!"\{ vm := {queueToLean a.vm}, lgkm := {queueToLean a.lgkm}, vs := {queueToLean a.vs} }"
 
 structure CfgHazardIssue where
   block : Nat
@@ -1068,9 +1082,11 @@ private def hasFenceStoreDrainRegression
       let insN := bNew.instrs[ii]!
       if insO.isBarrier || insO.isTerminator then
         if hbmWritePendingCount curN.vm > hbmWritePendingCount curO.vm then return true
+        if hbmWritePendingCount curN.vs > hbmWritePendingCount curO.vs then return true
         if ldsWritePendingCount curN > ldsWritePendingCount curO then return true
         if totalPendingCount curN.vm > totalPendingCount curO.vm then return true
         if totalPendingCount curN.lgkm > totalPendingCount curO.lgkm then return true
+        if totalPendingCount curN.vs > totalPendingCount curO.vs then return true
       if insO.readsLds then
         if ldsWritePendingCount curN > ldsWritePendingCount curO then return true
       curO := absStateStepNextBounded curO insO.sbOp

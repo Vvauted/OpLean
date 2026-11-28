@@ -176,3 +176,33 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Examples.TiledWmmaGemmRdna3.cost_bound
 #print axioms RoofLean.Examples.TiledWmmaGemmRdna3.tiledWmmaGemm_rdna3_bv_refines_hbm
 #print axioms RoofLean.Examples.TiledWmmaGemmRdna3.compiled_cfgSafe
+
+-- Whole-program AMDGPU encoding/relocation & 64B ELF descriptor soundness:
+#print axioms RoofLean.AMDGPU.encodeProgramRdna3Verified_ok_sound
+#print axioms RoofLean.AMDGPU.encodeProgramCdna3Verified_ok_sound
+#print axioms RoofLean.AMDGPU.unpackKernelDescriptor_packKernelDescriptor
+
+-- Verified fallthrough branch elision (BlockCoalesce):
+#print axioms RoofLean.Lang.elideFallthrough_preserves_cfgSafe
+#print axioms RoofLean.Lang.elideFallthrough_preserves_cfgRegSafe
+#print axioms RoofLean.Lang.elideFallthrough_preserves_bvCfgExec
+#print axioms RoofLean.Lang.runBvFallthroughProgram_sound
+
+-- Multi-wave workgroup operational semantics & barrier-epoch confluence (WorkgroupSem):
+#print axioms RoofLean.Lang.wgEpoch_readOnly_confluent
+#print axioms RoofLean.Lang.wgEpoch_ldsWrite_confluent
+#print axioms RoofLean.Lang.wgEpoch_hbmWrite_confluent
+#print axioms RoofLean.Lang.compileStmtAux_wg_steps_pingPong
+#print axioms RoofLean.Lang.runBvWorkgroupProgram_sound
+
+-- Verified Industrial 8-Wave RDNA3 128x128x32 WMMA GEMM (IndustrialWmmaGemmRdna3):
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.sync_safe
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.layout_safe
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.abi_valid
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.realizable_12waves
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.cost_bound
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.hbm_read_8x_reduction
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.industrial_lds_b128_conflict_free
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.industrialWmmaGemm_rdna3_wg_refines_hbm
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.compiled_cfgSafe
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.compiledOptimized_cfgSafe

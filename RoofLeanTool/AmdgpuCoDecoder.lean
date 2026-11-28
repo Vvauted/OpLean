@@ -488,6 +488,9 @@ structure DecodedInstr where
   waitVmcnt : Nat
   waitLgkmcnt : Nat
   waitExpcnt : Nat
+  waitVscnt : Nat := 65535
+  isWaitVscnt : Bool := false
+  isRdna3 : Bool := false
   readSb : Array Nat
   writeSb : Array Nat
   readVgprs : Array Nat
@@ -505,13 +508,17 @@ structure DecodedInstr where
   deriving Repr, Inhabited
 
 def DecodedInstr.toSbOp (ins : DecodedInstr) : SbOp :=
-  if ins.isWaitcnt then
+  if ins.isWaitVscnt then
+    .waitVscnt ins.waitVscnt
+  else if ins.isWaitcnt then
     .waitcnt ins.waitVmcnt ins.waitLgkmcnt
   else if ins.isBarrier then
     .sBarrier
   else if ins.counter == "vmcnt" then
     if ins.ldsBit && ins.writeSb.isEmpty then
       .issueVmLds ins.readSb.toList
+    else if ins.isRdna3 && ins.writesHbm && ins.writeSb.isEmpty then
+      .issueVs ins.readSb.toList
     else
       .issueVm ins.readSb.toList ins.writeSb.toList ins.writesHbm
   else if ins.counter == "lgkmcnt" then
@@ -595,6 +602,8 @@ private structure DecodedOpInfo where
   waitVmcnt : Nat
   waitLgkmcnt : Nat
   waitExpcnt : Nat
+  waitVscnt : Nat
+  isWaitVscnt : Bool
   ldsOffset : Nat
   ldsWidthBytes : Nat
   dsAddrVgpr : Option Nat
@@ -740,11 +749,16 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
   let mut waitVm := 65535
   let mut waitLg := 65535
   let mut waitExp := 7
+  let mut waitVs := 65535
+  let mut isWaitVs := false
   if m == "s_waitcnt" && enc.hasSimm16Field then
     let (vm, lg, ex) :=
       if isRdna3 then decodeWaitcntSimm16Rdna3 (getField "SIMM16")
       else decodeWaitcntSimm16 (getField "SIMM16")
     waitVm := vm; waitLg := lg; waitExp := ex
+  else if m == "s_waitcnt_vscnt" && enc.hasSimm16Field then
+    waitVs := decodeWaitcntVscntRdna3 (getField "SIMM16")
+    isWaitVs := true
 
   let mut ldsOff := 0
   let mut ldsWidth := 0
@@ -767,6 +781,7 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
     readAgprs := ra.toArray, writeAgprs := wa.toArray
     readSgprs := rs.toArray, writeSgprs := ws.toArray
     ldsBit := ldsBit, waitVmcnt := waitVm, waitLgkmcnt := waitLg, waitExpcnt := waitExp
+    waitVscnt := waitVs, isWaitVscnt := isWaitVs
     ldsOffset := ldsOff, ldsWidthBytes := ldsWidth, dsAddrVgpr := dsAddr
   }
 
@@ -858,6 +873,7 @@ def Cdna3XmlDecoder.decodeOne (dec : Cdna3XmlDecoder) (code : ByteArray) (offset
       isMfma := ins.isMfma, isWaitcnt := ins.isWaitcnt, isBarrier := ins.isBarrier
       branchTarget := branchTarget?
       waitVmcnt := info.waitVmcnt, waitLgkmcnt := info.waitLgkmcnt, waitExpcnt := info.waitExpcnt
+      waitVscnt := info.waitVscnt, isWaitVscnt := info.isWaitVscnt, isRdna3 := isRdna3
       readSb := info.readSb, writeSb := info.writeSb
       readVgprs := info.readVgprs, writeVgprs := info.writeVgprs
       readAgprs := info.readAgprs, writeAgprs := info.writeAgprs

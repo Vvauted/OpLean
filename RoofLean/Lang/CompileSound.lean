@@ -66,28 +66,28 @@ private lemma absStepNext_valu (rs ws : List ℕ) (a : AbsScoreboard) :
     absStepNext a (.valuOrMfma rs ws) = a := rfl
 
 /-- Structural invariant slice matching condition at block offset `base`. -/
-def BlocksMatch (cfg : SbCfg) (inv : List AbsScoreboard) (base : ℕ)
+def BlocksMatch (arch : String) (cfg : SbCfg) (inv : List AbsScoreboard) (base : ℕ)
     (blocks : List Cdna3Block) (invSlice : List AbsScoreboard) : Prop :=
   invSlice.length = blocks.length ∧
   ∀ i : ℕ, i < blocks.length →
-    (∃ b, blocks[i]? = some b ∧ cfg[base + i]? = some b.toBasicBlock) ∧
+    (∃ b, blocks[i]? = some b ∧ cfg[base + i]? = some (b.toBasicBlockFor arch)) ∧
     (∃ a, invSlice[i]? = some a ∧ inv[base + i]? = some a)
 
 namespace BlocksMatch
 
-lemma head {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
+lemma head {arch : String} {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
     {b : Cdna3Block} {bs : List Cdna3Block} {a : AbsScoreboard} {as : List AbsScoreboard}
-    (hm : BlocksMatch cfg inv base (b :: bs) (a :: as)) :
-    cfg[base]? = some b.toBasicBlock ∧ inv[base]? = some a := by
+    (hm : BlocksMatch arch cfg inv base (b :: bs) (a :: as)) :
+    cfg[base]? = some (b.toBasicBlockFor arch) ∧ inv[base]? = some a := by
   obtain ⟨⟨b', hb', hcfg⟩, ⟨a', ha', hinv⟩⟩ := hm.2 0 (by simp)
   simp at hb' ha'
   subst hb' ha'
   simpa using ⟨hcfg, hinv⟩
 
-lemma tail {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
+lemma tail {arch : String} {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
     {b : Cdna3Block} {bs : List Cdna3Block} {a : AbsScoreboard} {as : List AbsScoreboard}
-    (hm : BlocksMatch cfg inv base (b :: bs) (a :: as)) :
-    BlocksMatch cfg inv (base + 1) bs as := by
+    (hm : BlocksMatch arch cfg inv base (b :: bs) (a :: as)) :
+    BlocksMatch arch cfg inv (base + 1) bs as := by
   refine ⟨by simpa using hm.1, fun i hi => ?_⟩
   obtain ⟨⟨b', hb', hcfg⟩, ⟨a', ha', hinv⟩⟩ := hm.2 (i + 1) (by simpa using Nat.succ_lt_succ hi)
   have hb'' : bs[i]? = some b' := by simpa using hb'
@@ -96,11 +96,11 @@ lemma tail {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
   rw [heq]
   exact ⟨⟨b', hb'', hcfg⟩, ⟨a', ha'', hinv⟩⟩
 
-lemma append_left {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
+lemma append_left {arch : String} {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
     {bs₁ bs₂ : List Cdna3Block} {as₁ as₂ : List AbsScoreboard}
     (hlen : as₁.length = bs₁.length)
-    (hm : BlocksMatch cfg inv base (bs₁ ++ bs₂) (as₁ ++ as₂)) :
-    BlocksMatch cfg inv base bs₁ as₁ := by
+    (hm : BlocksMatch arch cfg inv base (bs₁ ++ bs₂) (as₁ ++ as₂)) :
+    BlocksMatch arch cfg inv base bs₁ as₁ := by
   refine ⟨hlen, fun i hi => ?_⟩
   have hilt : i < (bs₁ ++ bs₂).length := by simp; omega
   obtain ⟨⟨b', hb', hcfg⟩, ⟨a', ha', hinv⟩⟩ := hm.2 i hilt
@@ -109,11 +109,11 @@ lemma append_left {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
   rw [List.getElem?_append_left hialt] at ha'
   exact ⟨⟨b', hb', hcfg⟩, ⟨a', ha', hinv⟩⟩
 
-lemma append_right {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
+lemma append_right {arch : String} {cfg : SbCfg} {inv : List AbsScoreboard} {base : ℕ}
     {bs₁ bs₂ : List Cdna3Block} {as₁ as₂ : List AbsScoreboard}
     (hlen : as₁.length = bs₁.length)
-    (hm : BlocksMatch cfg inv base (bs₁ ++ bs₂) (as₁ ++ as₂)) :
-    BlocksMatch cfg inv (base + bs₁.length) bs₂ as₂ := by
+    (hm : BlocksMatch arch cfg inv base (bs₁ ++ bs₂) (as₁ ++ as₂)) :
+    BlocksMatch arch cfg inv (base + bs₁.length) bs₂ as₂ := by
   have hlen2 : as₂.length = bs₂.length := by
     have h := hm.1
     simp only [List.length_append] at h
@@ -159,14 +159,14 @@ private lemma checkEdgeSuccs_pair {aOut : AbsScoreboard} {inv : List AbsScoreboa
   simp [checkEdgeSuccs, hs₁, hle₁, hs₂, hle₂]
 
 /-- Compositional invariant synthesis and block-verification theorem for `compileStmtAux`. -/
-theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
-    (h : GSyncTriple pre s post) :
+theorem compileStmtAux_sync_inv (arch : String) {pre post : AbsScoreboard} {s : GStmt}
+    (h : GSyncTripleArch arch pre s post) :
     ∃ (entryInv : AbsScoreboard) (invSlice : List AbsScoreboard),
       invSlice.length = compileStmtLen s ∧
       invSlice[0]? = some entryInv ∧
       absLe pre entryInv = true ∧
       (∀ (base exitId : ℕ) (cfg : SbCfg) (inv : List AbsScoreboard) (exitInv : AbsScoreboard),
-        BlocksMatch cfg inv base (compileStmtAux base exitId s) invSlice →
+        BlocksMatch arch cfg inv base (compileStmtAux base exitId s) invSlice →
         inv[exitId]? = some exitInv →
         absLe post exitInv = true →
         ∀ pc, base ≤ pc → pc < base + compileStmtLen s →
@@ -179,8 +179,8 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
       subst hpc
       obtain ⟨hcfg, hinv⟩ := hm.head
       refine checkBlock_of_parts hcfg hinv ?_ ?_
-      · simp [Cdna3Block.toBasicBlock, Cdna3Instr.toSbOp, absBlockSafe, absStepSafe_nop]
-      · simp only [Cdna3Block.toBasicBlock, Cdna3Instr.toSbOp, List.map_cons, List.map_nil,
+      · simp [Cdna3Block.toBasicBlockFor, Cdna3Instr.toSbOpFor, absBlockSafe, absStepSafe_nop]
+      · simp only [Cdna3Block.toBasicBlockFor, Cdna3Instr.toSbOpFor, List.map_cons, List.map_nil,
                    absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
         exact checkEdgeSuccs_singleton hexit hle
   | comment pre tag =>
@@ -190,14 +190,14 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
       subst hpc
       obtain ⟨hcfg, hinv⟩ := hm.head
       refine checkBlock_of_parts hcfg hinv ?_ ?_
-      · simp [Cdna3Block.toBasicBlock, Cdna3Instr.toSbOp, absBlockSafe, absStepSafe_nop]
-      · simp only [Cdna3Block.toBasicBlock, Cdna3Instr.toSbOp, List.map_cons, List.map_nil,
+      · simp [Cdna3Block.toBasicBlockFor, Cdna3Instr.toSbOpFor, absBlockSafe, absStepSafe_nop]
+      · simp only [Cdna3Block.toBasicBlockFor, Cdna3Instr.toSbOpFor, List.map_cons, List.map_nil,
                    absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
         exact checkEdgeSuccs_singleton hexit hle
   | atomic pre s op hop hsafe =>
-      obtain ⟨ins, hins, hsbe⟩ := compileAtomicInstr?_sound s op hop
+      obtain ⟨ins, hins, hsbe⟩ := compileAtomicInstr?_sound_for arch s op hop
       have hlen1 : compileStmtLen s = 1 := by
-        cases s <;> simp [GStmt.atomicSbOp?] at hop <;> rfl
+        cases s <;> simp [GStmt.atomicSbOpFor?] at hop <;> rfl
       refine ⟨pre, [pre], by simp [hlen1], rfl, absLe_refl pre, ?_⟩
       intro base exitId cfg inv exitInv hm hexit hle pc hlo hhi
       have hpc : pc = base := by omega
@@ -205,18 +205,18 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
       have hcomp : compileStmtAux base exitId s =
           [{ id := base, label := s!"BB_{base}_{ins.mnemonic}",
              instrs := ins :: branchEnd exitId, succs := [exitId] }] := by
-        cases s <;> simp [GStmt.atomicSbOp?] at hop <;>
+        cases s <;> simp [GStmt.atomicSbOpFor?] at hop <;>
           simp [compileStmtAux, hins]
       rw [hcomp] at hm
       obtain ⟨hcfg, hinv⟩ := hm.head
       refine checkBlock_of_parts hcfg hinv ?_ ?_
-      · simp only [Cdna3Block.toBasicBlock, branchEnd, List.map_cons, List.map_nil]
+      · simp only [Cdna3Block.toBasicBlockFor, branchEnd, List.map_cons, List.map_nil]
         rw [hsbe]
-        simp only [Cdna3Instr.toSbOp, absBlockSafe, Bool.and_eq_true]
+        simp only [Cdna3Instr.toSbOpFor, absBlockSafe, Bool.and_eq_true]
         exact ⟨hsafe, absStepSafe_nop _, trivial⟩
-      · simp only [Cdna3Block.toBasicBlock, branchEnd, List.map_cons, List.map_nil]
+      · simp only [Cdna3Block.toBasicBlockFor, branchEnd, List.map_cons, List.map_nil]
         rw [hsbe]
-        simp only [Cdna3Instr.toSbOp, absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
+        simp only [Cdna3Instr.toSbOpFor, absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
         exact checkEdgeSuccs_singleton hexit hle
   | @seq pre mid post s₁ s₂ h₁ h₂ ih₁ ih₂ =>
       obtain ⟨e₁, slice₁, hlen₁, hhead₁, hle₁, hchk₁⟩ := ih₁
@@ -228,11 +228,11 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         exact hhead₁
       · intro base exitId cfg inv exitInv hm hexit hle pc hlo hhi
         simp only [compileStmtAux, compileStmtLen] at hm hhi
-        have hbm₁ : BlocksMatch cfg inv base (compileStmtAux base (base + compileStmtLen s₁) s₁) slice₁ :=
+        have hbm₁ : BlocksMatch arch cfg inv base (compileStmtAux base (base + compileStmtLen s₁) s₁) slice₁ :=
           hm.append_left (by rw [hlen₁, compileStmtAux_length])
         have hlen1' : (compileStmtAux base (base + compileStmtLen s₁) s₁).length = compileStmtLen s₁ :=
           compileStmtAux_length s₁ base (base + compileStmtLen s₁)
-        have hbm₂ : BlocksMatch cfg inv (base + compileStmtLen s₁)
+        have hbm₂ : BlocksMatch arch cfg inv (base + compileStmtLen s₁)
             (compileStmtAux (base + compileStmtLen s₁) exitId s₂) slice₂ := by
           simpa [hlen1'] using hm.append_right (by rw [hlen₁, compileStmtAux_length])
         have hmidInv : inv[base + compileStmtLen s₁]? = some e₂ := by
@@ -258,11 +258,11 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         simp only [compileStmtAux, compileStmtLen] at hm hhi
         obtain ⟨hcfgHdr, hinvHdr⟩ := hm.head
         have hmTail := hm.tail
-        have hbmT : BlocksMatch cfg inv (base + 1) (compileStmtAux (base + 1) exitId t) sliceT :=
+        have hbmT : BlocksMatch arch cfg inv (base + 1) (compileStmtAux (base + 1) exitId t) sliceT :=
           hmTail.append_left (by rw [hlenT, compileStmtAux_length])
         have hlenT' : (compileStmtAux (base + 1) exitId t).length = compileStmtLen t :=
           compileStmtAux_length t (base + 1) exitId
-        have hbmE : BlocksMatch cfg inv (base + 1 + compileStmtLen t)
+        have hbmE : BlocksMatch arch cfg inv (base + 1 + compileStmtLen t)
             (compileStmtAux (base + 1 + compileStmtLen t) exitId e) sliceE := by
           simpa [hlenT'] using hmTail.append_right (by rw [hlenT, compileStmtAux_length])
         have hinvThen : inv[base + 1]? = some eT := by
@@ -274,10 +274,10 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         by_cases hpc0 : pc = base
         · subst hpc0
           refine checkBlock_of_parts hcfgHdr hinvHdr ?_ ?_
-          · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+          · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                        absBlockSafe, Bool.and_eq_true]
             exact ⟨absStepSafe_scalarRead _ pre hcond, absStepSafe_nop _, absStepSafe_nop _, trivial⟩
-          · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+          · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                        absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
             exact checkEdgeSuccs_pair hinvThen hleT hinvElse hleE
         · by_cases hpcT : pc < base + 1 + compileStmtLen t
@@ -292,11 +292,11 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         simp only [compileStmtAux, compileStmtLen] at hm hhi
         obtain ⟨hcfgHdr, hinvHdr⟩ := hm.head
         have hmTail := hm.tail
-        have hbmT : BlocksMatch cfg inv (base + 1) (compileStmtAux (base + 1) exitId t) sliceT :=
+        have hbmT : BlocksMatch arch cfg inv (base + 1) (compileStmtAux (base + 1) exitId t) sliceT :=
           hmTail.append_left (by rw [hlenT, compileStmtAux_length])
         have hlenT' : (compileStmtAux (base + 1) exitId t).length = compileStmtLen t :=
           compileStmtAux_length t (base + 1) exitId
-        have hbmE : BlocksMatch cfg inv (base + 1 + compileStmtLen t)
+        have hbmE : BlocksMatch arch cfg inv (base + 1 + compileStmtLen t)
             (compileStmtAux (base + 1 + compileStmtLen t) exitId e) sliceE := by
           simpa [hlenT'] using hmTail.append_right (by rw [hlenT, compileStmtAux_length])
         have hinvThen : inv[base + 1]? = some eT := by
@@ -308,10 +308,10 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         by_cases hpc0 : pc = base
         · subst hpc0
           refine checkBlock_of_parts hcfgHdr hinvHdr ?_ ?_
-          · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+          · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                        absBlockSafe, Bool.and_eq_true]
             exact ⟨absStepSafe_scalarRead _ pre hcond, absStepSafe_nop _, absStepSafe_nop _, trivial⟩
-          · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+          · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                        absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
             exact checkEdgeSuccs_pair hinvThen hleT hinvElse hleE
         · by_cases hpcT : pc < base + 1 + compileStmtLen t
@@ -325,12 +325,12 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         simp only [compileStmtAux, compileStmtLen] at hm hhi
         obtain ⟨hcfgHdr, hinvHdr⟩ := hm.head
         have hmTail := hm.tail
-        have hbmB : BlocksMatch cfg inv (base + 1)
+        have hbmB : BlocksMatch arch cfg inv (base + 1)
             (compileStmtAux (base + 1) (base + 1 + compileStmtLen body) body) sliceB :=
           hmTail.append_left (by rw [hlenB, compileStmtAux_length])
         have hlenB' : (compileStmtAux (base + 1) (base + 1 + compileStmtLen body) body).length = compileStmtLen body :=
           compileStmtAux_length body (base + 1) (base + 1 + compileStmtLen body)
-        have hbmLatch : BlocksMatch cfg inv (base + 1 + compileStmtLen body)
+        have hbmLatch : BlocksMatch arch cfg inv (base + 1 + compileStmtLen body)
             [{ id := base + 1 + compileStmtLen body, label := s!"BB_{base + 1 + compileStmtLen body}_latch_{tag}",
                instrs := [.sAddImm1U32 iter iter, .sBranch base], succs := [base] }] [invLoop] := by
           simpa [hlenB'] using hmTail.append_right (by rw [hlenB, compileStmtAux_length])
@@ -341,10 +341,10 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         by_cases hpc0 : pc = base
         · subst hpc0
           refine checkBlock_of_parts hcfgHdr hinvHdr ?_ ?_
-          · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+          · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                        absBlockSafe, Bool.and_eq_true]
             exact ⟨absStepSafe_scalarRead2 _ _ invLoop hIter hLim, absStepSafe_nop _, absStepSafe_nop _, trivial⟩
-          · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+          · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                        absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
             exact checkEdgeSuccs_pair hinvBody hleB hexit (absLe_trans hPost hleExit)
         · by_cases hpcB : pc < base + 1 + compileStmtLen body
@@ -352,10 +352,10 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
           · have hpcL : pc = base + 1 + compileStmtLen body := by omega
             subst hpcL
             refine checkBlock_of_parts hcfgLatch hinvLatch ?_ ?_
-            · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+            · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                          absBlockSafe, Bool.and_eq_true]
               exact ⟨absStepSafe_scalarRw1 _ invLoop hIter, absStepSafe_nop _, trivial⟩
-            · simp only [Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+            · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                          absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
               exact checkEdgeSuccs_singleton hinvHdr (absLe_refl invLoop)
   | @pingPong pre inv0 inv1 post tag iter lim halfTrips prolog p0 p1 epilog
@@ -390,7 +390,7 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
           { id := latchId, label := s!"BB_{latchId}_pp_latch_{tag}",
             instrs := [.sAddImm1U32 iter iter, .sBranch hdrId],
             succs := [hdrId] }
-        have hm' : BlocksMatch cfg inv base
+        have hm' : BlocksMatch arch cfg inv base
             (blkPr ++ ([hdrBlk] ++ (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp)))))
             (slicePr ++ ([inv0] ++ (slice0 ++ (slice1 ++ ([inv0] ++ sliceEp))))) := by
           simpa [hdrId, p0Id, p1Id, latchId, epiId, blkPr, blk0, blk1, blkEp,
@@ -398,26 +398,26 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         have hlenPr' : blkPr.length = compileStmtLen prolog := compileStmtAux_length prolog _ _
         have hlen0' : blk0.length = compileStmtLen p0 := compileStmtAux_length p0 _ _
         have hlen1' : blk1.length = compileStmtLen p1 := compileStmtAux_length p1 _ _
-        have hbmPr : BlocksMatch cfg inv base blkPr slicePr :=
+        have hbmPr : BlocksMatch arch cfg inv base blkPr slicePr :=
           hm'.append_left (by omega)
-        have hmRest1 : BlocksMatch cfg inv hdrId ([hdrBlk] ++ (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp))))
+        have hmRest1 : BlocksMatch arch cfg inv hdrId ([hdrBlk] ++ (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp))))
             ([inv0] ++ (slice0 ++ (slice1 ++ ([inv0] ++ sliceEp)))) := by
           simpa [hdrId, hlenPr'] using hm'.append_right (by omega)
         obtain ⟨hcfgHdr, hinvHdr⟩ := hmRest1.head
-        have hmRest2 : BlocksMatch cfg inv p0Id (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp)))
+        have hmRest2 : BlocksMatch arch cfg inv p0Id (blk0 ++ (blk1 ++ ([latchBlk] ++ blkEp)))
             (slice0 ++ (slice1 ++ ([inv0] ++ sliceEp))) := by
           simpa [p0Id, hdrId] using hmRest1.tail
-        have hbm0 : BlocksMatch cfg inv p0Id blk0 slice0 :=
+        have hbm0 : BlocksMatch arch cfg inv p0Id blk0 slice0 :=
           hmRest2.append_left (by omega)
-        have hmRest3 : BlocksMatch cfg inv p1Id (blk1 ++ ([latchBlk] ++ blkEp))
+        have hmRest3 : BlocksMatch arch cfg inv p1Id (blk1 ++ ([latchBlk] ++ blkEp))
             (slice1 ++ ([inv0] ++ sliceEp)) := by
           simpa [p1Id, p0Id, hlen0'] using hmRest2.append_right (by omega)
-        have hbm1 : BlocksMatch cfg inv p1Id blk1 slice1 :=
+        have hbm1 : BlocksMatch arch cfg inv p1Id blk1 slice1 :=
           hmRest3.append_left (by omega)
-        have hmRest4 : BlocksMatch cfg inv latchId ([latchBlk] ++ blkEp) ([inv0] ++ sliceEp) := by
+        have hmRest4 : BlocksMatch arch cfg inv latchId ([latchBlk] ++ blkEp) ([inv0] ++ sliceEp) := by
           simpa [latchId, p1Id, hlen1'] using hmRest3.append_right (by omega)
         obtain ⟨hcfgLatch, hinvLatch⟩ := hmRest4.head
-        have hbmEp : BlocksMatch cfg inv epiId blkEp sliceEp := by
+        have hbmEp : BlocksMatch arch cfg inv epiId blkEp sliceEp := by
           simpa [epiId, latchId] using hmRest4.tail
         have hinv0Entry : inv[p0Id]? = some e0 := by
           obtain ⟨_, ⟨a, ha, haInv⟩⟩ := hbm0.2 0 (by rw [hlen0']; exact compileStmtLen_pos p0)
@@ -433,10 +433,10 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
         · by_cases hpcHdr : pc = hdrId
           · subst hpcHdr
             refine checkBlock_of_parts hcfgHdr hinvHdr ?_ ?_
-            · simp only [hdrBlk, Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+            · simp only [hdrBlk, Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                          absBlockSafe, Bool.and_eq_true]
               exact ⟨absStepSafe_scalarRead2 _ _ inv0 hIter0 hLim0, absStepSafe_nop _, absStepSafe_nop _, trivial⟩
-            · simp only [hdrBlk, Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+            · simp only [hdrBlk, Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                          absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
               exact checkEdgeSuccs_pair hinv0Entry hle0 hinvEpEntry hleEp
           · by_cases hpc0 : pc < p1Id
@@ -446,10 +446,10 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
               · by_cases hpcLatch : pc = latchId
                 · subst hpcLatch
                   refine checkBlock_of_parts hcfgLatch hinvLatch ?_ ?_
-                  · simp only [latchBlk, Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+                  · simp only [latchBlk, Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                                absBlockSafe, Bool.and_eq_true]
                     exact ⟨absStepSafe_scalarRw1 _ inv0 hIter0, absStepSafe_nop _, trivial⟩
-                  · simp only [latchBlk, Cdna3Block.toBasicBlock, List.map_cons, List.map_nil, Cdna3Instr.toSbOp,
+                  · simp only [latchBlk, Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                                absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
                     exact checkEdgeSuccs_singleton hinvHdr (absLe_refl inv0)
                 · dsimp only [epiId, latchId, p1Id, p0Id, hdrId] at *
@@ -463,12 +463,12 @@ theorem compileStmtAux_sync_inv {pre post : AbsScoreboard} {s : GStmt}
   | call _ ih => simpa [compileStmtAux, compileStmtLen] using ih
 
 /-- Shared verified compiler theorem: every synchronized `RoofLean.Lang` kernel lowers to a
-`CfgSafe` CDNA3 CFG with zero register hazards and zero LDS ordering hazards along all paths
-and unbounded loops. -/
+`CfgSafe` AMDGPU CFG (`gfx942`/`gfx1100`) with zero register hazards, zero HBM store ordering
+hazards (`vsQueue`/`vscnt` on RDNA3), and zero LDS ordering hazards along all paths and loops. -/
 theorem compileKernel_toSbCfg_safe (k : GKernel) {post : AbsScoreboard}
-    (h : GSyncTriple emptyAbs k.body post) :
+    (h : GSyncTripleArch k.arch emptyAbs k.body post) :
     CfgSafe (compileKernel k).toSbCfg := by
-  obtain ⟨entryInv, invBody, hlen, hhead, hEntryLe, hCheck⟩ := compileStmtAux_sync_inv h
+  obtain ⟨entryInv, invBody, hlen, hhead, hEntryLe, hCheck⟩ := compileStmtAux_sync_inv k.arch h
   let exitId := compileStmtLen k.body
   let inv : List AbsScoreboard := invBody ++ [post]
   let cfg : SbCfg := (compileKernel k).toSbCfg
@@ -482,7 +482,7 @@ theorem compileKernel_toSbCfg_safe (k : GKernel) {post : AbsScoreboard}
     have hb0 : ∃ b0, bodyBlocks[0]? = some b0 :=
       ⟨bodyBlocks[0]'hpos, List.getElem?_eq_getElem hpos⟩
     rcases hb0 with ⟨b0, hb0⟩
-    have hcfg0 : cfg[0]? = some b0.toBasicBlock := by
+    have hcfg0 : cfg[0]? = some (b0.toBasicBlockFor k.arch) := by
       dsimp only [cfg, compileKernel, Cdna3Program.toSbCfg]
       rw [List.map_append, List.getElem?_append_left (by rw [List.length_map]; exact hpos),
           List.getElem?_map, show (compileStmtAux 0 exitId k.body)[0]? = some b0 from hb0]
@@ -492,7 +492,7 @@ theorem compileKernel_toSbCfg_safe (k : GKernel) {post : AbsScoreboard}
       simp only [inv]
       rw [List.getElem?_append_left hposInv, hhead]
     simp [checkEntryInvariant, hcfg0, hinv0, hEntryLe]
-  have hbm : BlocksMatch cfg inv 0 bodyBlocks invBody := by
+  have hbm : BlocksMatch k.arch cfg inv 0 bodyBlocks invBody := by
     refine ⟨by omega, fun i hi => ?_⟩
     have hbi : i < bodyBlocks.length := hi
     have hii : i < invBody.length := by omega
@@ -514,7 +514,7 @@ theorem compileKernel_toSbCfg_safe (k : GKernel) {post : AbsScoreboard}
     subst hpe
     have hcfgExit : cfg[exitId]? = some { ops := [.valuOrMfma [] []], succs := [] } := by
       dsimp only [cfg, compileKernel, Cdna3Program.toSbCfg]
-      have hmlen : ((compileStmtAux 0 exitId k.body).map Cdna3Block.toBasicBlock).length = exitId := by
+      have hmlen : ((compileStmtAux 0 exitId k.body).map (Cdna3Block.toBasicBlockFor k.arch)).length = exitId := by
         simpa using hBodyLen
       rw [List.map_append, List.getElem?_append_right (le_of_eq hmlen), hmlen, Nat.sub_self]
       rfl
@@ -523,7 +523,7 @@ theorem compileKernel_toSbCfg_safe (k : GKernel) {post : AbsScoreboard}
     · simp [checkEdgeSuccs]
 
 theorem compileKernel_toSbCfg_regSafe (k : GKernel) {post : AbsScoreboard}
-    (h : GSyncTriple emptyAbs k.body post) :
+    (h : GSyncTripleArch k.arch emptyAbs k.body post) :
     CfgRegSafe (compileKernel k).toSbCfg :=
   (compileKernel_toSbCfg_safe k h).to_regSafe
 

@@ -117,79 +117,103 @@ theorem absQueueLe_trans {a b c : AbsQueue}
 
 theorem absLe_refl (a : AbsScoreboard) : absLe a a = true := by
   unfold absLe
-  rw [Bool.and_eq_true]
-  exact ⟨absQueueLe_refl a.vm, absQueueLe_refl a.lgkm⟩
+  simp only [Bool.and_eq_true]
+  exact ⟨⟨absQueueLe_refl a.vm, absQueueLe_refl a.lgkm⟩, absQueueLe_refl a.vs⟩
 
 theorem absLe_trans {a b c : AbsScoreboard}
     (hab : absLe a b = true) (hbc : absLe b c = true) : absLe a c = true := by
   unfold absLe at hab hbc ⊢
-  rw [Bool.and_eq_true] at hab hbc ⊢
-  exact ⟨absQueueLe_trans hab.1 hbc.1, absQueueLe_trans hab.2 hbc.2⟩
+  simp only [Bool.and_eq_true] at hab hbc ⊢
+  exact ⟨⟨absQueueLe_trans hab.1.1 hbc.1.1, absQueueLe_trans hab.1.2 hbc.1.2⟩,
+         absQueueLe_trans hab.2 hbc.2⟩
 
-/-- Compositional scoreboard synchronization judgment `GSyncTriple pre s post`.
-Every valid derivation guarantees hazard-free execution on the compiled CDNA3 CFG. -/
-inductive GSyncTriple : AbsScoreboard → GStmt → AbsScoreboard → Prop where
+/-- Architecture-parameterized compositional scoreboard synchronization judgment
+`GSyncTripleArch arch pre s post`.
+On `"gfx1100"` (RDNA3), global stores track `vscnt` via `.issueVs` and drain via `.waitVscnt`.
+Every valid derivation guarantees hazard-free execution on the compiled `Cdna3Program` CFG. -/
+inductive GSyncTripleArch (arch : String) : AbsScoreboard → GStmt → AbsScoreboard → Prop where
   | skip (pre : AbsScoreboard) :
-      GSyncTriple pre .skip pre
+      GSyncTripleArch arch pre .skip pre
   | comment (pre : AbsScoreboard) (tag : String) :
-      GSyncTriple pre (.comment tag) pre
+      GSyncTripleArch arch pre (.comment tag) pre
   | atomic (pre : AbsScoreboard) (s : GStmt) (op : SbOp) :
-      s.atomicSbOp? = some op →
+      s.atomicSbOpFor? arch = some op →
       absStepSafe pre op = true →
-      GSyncTriple pre s (absStepNext pre op)
+      GSyncTripleArch arch pre s (absStepNext pre op)
   | seq {pre mid post : AbsScoreboard} {s₁ s₂ : GStmt} :
-      GSyncTriple pre s₁ mid →
-      GSyncTriple mid s₂ post →
-      GSyncTriple pre (.seq s₁ s₂) post
+      GSyncTripleArch arch pre s₁ mid →
+      GSyncTripleArch arch mid s₂ post →
+      GSyncTripleArch arch pre (.seq s₁ s₂) post
   | conseq {pre pre' post' post : AbsScoreboard} {s : GStmt} :
       absLe pre pre' = true →
-      GSyncTriple pre' s post' →
+      GSyncTripleArch arch pre' s post' →
       absLe post' post = true →
-      GSyncTriple pre s post
+      GSyncTripleArch arch pre s post
   | ifScalar {pre tPost ePost post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt} :
       absAnyRegPending [2000 + cond] pre = false →
-      GSyncTriple pre t tPost →
-      GSyncTriple pre e ePost →
+      GSyncTripleArch arch pre t tPost →
+      GSyncTripleArch arch pre e ePost →
       absLe tPost post = true →
       absLe ePost post = true →
-      GSyncTriple pre (.ifScalar tag cond t e) post
+      GSyncTripleArch arch pre (.ifScalar tag cond t e) post
   | predSplit {pre tPost ePost post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt} :
       absAnyRegPending [2000 + cond] pre = false →
-      GSyncTriple pre t tPost →
-      GSyncTriple pre e ePost →
+      GSyncTripleArch arch pre t tPost →
+      GSyncTripleArch arch pre e ePost →
       absLe tPost post = true →
       absLe ePost post = true →
-      GSyncTriple pre (.predSplit tag cond t e) post
+      GSyncTripleArch arch pre (.predSplit tag cond t e) post
   | forRange {pre inv post : AbsScoreboard} {tag : String} {iter lim : ℕ}
       {trips : GDimExpr} {body : GStmt} :
       absLe pre inv = true →
       absAnyRegPending [2000 + iter] inv = false →
       absAnyRegPending [2000 + lim] inv = false →
-      GSyncTriple inv body inv →
+      GSyncTripleArch arch inv body inv →
       absLe inv post = true →
-      GSyncTriple pre (.forRange tag iter lim trips body) post
+      GSyncTripleArch arch pre (.forRange tag iter lim trips body) post
   | pingPong {pre inv0 inv1 post : AbsScoreboard} {tag : String} {iter lim : ℕ}
       {halfTrips : GDimExpr} {prolog phase0 phase1 epilog : GStmt} :
-      GSyncTriple pre prolog inv0 →
+      GSyncTripleArch arch pre prolog inv0 →
       absAnyRegPending [2000 + iter] inv0 = false →
       absAnyRegPending [2000 + lim] inv0 = false →
       absAnyRegPending [2000 + iter] inv1 = false →
-      GSyncTriple inv0 phase0 inv1 →
-      GSyncTriple inv1 phase1 inv0 →
-      GSyncTriple inv0 epilog post →
-      GSyncTriple pre (.pingPong tag iter lim halfTrips prolog phase0 phase1 epilog) post
+      GSyncTripleArch arch inv0 phase0 inv1 →
+      GSyncTripleArch arch inv1 phase1 inv0 →
+      GSyncTripleArch arch inv0 epilog post →
+      GSyncTripleArch arch pre (.pingPong tag iter lim halfTrips prolog phase0 phase1 epilog) post
   | ctaGrid {pre post : AbsScoreboard} {tag : String} {numCtas : GDimExpr}
       {waves : ℕ} {body : GStmt} :
-      GSyncTriple pre body post →
-      GSyncTriple pre (.ctaGrid tag numCtas waves body) post
+      GSyncTripleArch arch pre body post →
+      GSyncTripleArch arch pre (.ctaGrid tag numCtas waves body) post
   | call {pre post : AbsScoreboard} {nm : String} {body : GStmt} :
-      GSyncTriple pre body post →
-      GSyncTriple pre (.call nm body) post
+      GSyncTripleArch arch pre body post →
+      GSyncTripleArch arch pre (.call nm body) post
+
+/-- Default CDNA3 (`"gfx942"`) alias for `GSyncTripleArch`. -/
+abbrev GSyncTriple := GSyncTripleArch "gfx942"
 
 /-- Trace-partitioned synchronization proof tracking separate abstract scoreboards per path predicate `Bool`. -/
-structure GSyncSplit (pre : Bool → AbsScoreboard) (s : GStmt) (post : Bool → AbsScoreboard) : Prop where
-  onTrue : GSyncTriple (pre true) s (post true)
-  onFalse : GSyncTriple (pre false) s (post false)
+structure GSyncSplitArch (arch : String) (pre : Bool → AbsScoreboard) (s : GStmt)
+    (post : Bool → AbsScoreboard) : Prop where
+  onTrue : GSyncTripleArch arch (pre true) s (post true)
+  onFalse : GSyncTripleArch arch (pre false) s (post false)
+
+abbrev GSyncSplit := GSyncSplitArch "gfx942"
+
+theorem GSyncSplitArch.toTriple_predSplit {arch : String} {pre postT postE : Bool → AbsScoreboard}
+    {a0 post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt}
+    (hcond : absAnyRegPending [2000 + cond] a0 = false)
+    (h0T : absLe a0 (pre true) = true)
+    (h0F : absLe a0 (pre false) = true)
+    (ht : GSyncSplitArch arch pre t postT)
+    (he : GSyncSplitArch arch pre e postE)
+    (hleT : absLe (postT true) post = true)
+    (hleF : absLe (postE false) post = true) :
+    GSyncTripleArch arch a0 (.predSplit tag cond t e) post :=
+  GSyncTripleArch.predSplit hcond
+    (GSyncTripleArch.conseq h0T ht.onTrue (absLe_refl _))
+    (GSyncTripleArch.conseq h0F he.onFalse (absLe_refl _))
+    hleT hleF
 
 theorem GSyncSplit.toTriple_predSplit {pre postT postE : Bool → AbsScoreboard}
     {a0 post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt}
@@ -201,9 +225,6 @@ theorem GSyncSplit.toTriple_predSplit {pre postT postE : Bool → AbsScoreboard}
     (hleT : absLe (postT true) post = true)
     (hleF : absLe (postE false) post = true) :
     GSyncTriple a0 (.predSplit tag cond t e) post :=
-  GSyncTriple.predSplit hcond
-    (GSyncTriple.conseq h0T ht.onTrue (absLe_refl _))
-    (GSyncTriple.conseq h0F he.onFalse (absLe_refl _))
-    hleT hleF
+  GSyncSplitArch.toTriple_predSplit hcond h0T h0F ht he hleT hleF
 
 end RoofLean.Lang

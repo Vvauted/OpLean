@@ -93,10 +93,10 @@ private def isTrackedMemOp (op : String) : Bool :=
   op == "scratch_load_dword" || op == "scratch_store_dword"
 
 private def simulateScoreboard (instrs : Array Cdna3InstrIR) : Array AmdgpuIssue := Id.run do
-  let mut st : ScoreboardState := ⟨[], []⟩
+  let mut st : ScoreboardState := ⟨[], [], []⟩
   let mut issues : Array AmdgpuIssue := #[]
   let pendingIn (r : Nat) (s : ScoreboardState) : Bool :=
-    regPendingIn r s.vmQueue || regPendingIn r s.lgkmQueue
+    regPendingIn r s.vmQueue || regPendingIn r s.lgkmQueue || regPendingIn r s.vsQueue
 
   for ins in instrs do
     match ins.sbOp with
@@ -115,7 +115,7 @@ private def simulateScoreboard (instrs : Array Cdna3InstrIR) : Array AmdgpuIssue
             line := ins.lineNo, severity := "FAIL", code := "AMDGPU_WAITCNT_HAZARD",
             message := s!"WAW hazard on in-flight register(s) [{ws}] at {ins.op}."
           }
-    | .issueVmLds readR =>
+    | .issueVmLds readR | .issueVs readR =>
         let badR := readR.filter (pendingIn · st)
         if !badR.isEmpty then
           let rs := String.intercalate ", " (badR.map sbRegLabel)
@@ -137,7 +137,7 @@ private def simulateScoreboard (instrs : Array Cdna3InstrIR) : Array AmdgpuIssue
             line := ins.lineNo, severity := "FAIL", code := "AMDGPU_BARRIER_LDS_HAZARD",
             message := "s_barrier reached with unawaited LDS write still in lgkmcnt queue."
           }
-    | .waitcnt _ _ => pure ()
+    | .waitcnt _ _ | .waitVscnt _ => pure ()
     st := stepNext st ins.sbOp
   return issues
 
@@ -513,7 +513,7 @@ def emitAmdgpuCertLean (ir : AmdgpuKernelIR) (outPath : System.FilePath) : IO Sy
     "def sbProg : List SbOp :=",
     s!"  {sbLit}",
     "",
-    "theorem scoreboard_safe : ∃ stFinal, SbTraceSafe ⟨[], []⟩ sbProg stFinal :=",
+    "theorem scoreboard_safe : ∃ stFinal, SbTraceSafe ⟨[], [], []⟩ sbProg stFinal :=",
     "  checkScoreboard_sound sbProg (by decide)",
     "",
     "theorem no_spills : zeroSpills nativeProg = true := by decide",

@@ -112,14 +112,14 @@ theorem compileStmtAux_steps_atomicInstr {W : Nat} {prog : Cdna3Program} {base e
   have hcomp : compileStmtAux base exitId s =
       [{ id := base, label := s!"BB_{base}_{ins.mnemonic}",
          instrs := ins :: branchEnd exitId, succs := [exitId] }] := by
-    cases s <;> simp [GStmt.atomicSbOp?] at hop <;> simp [compileStmtAux, hins]
+    cases s <;> simp [GStmt.atomicSbOp?, GStmt.atomicSbOpFor?] at hop <;> simp [compileStmtAux, hins]
   rw [hcomp] at hm
   have hex : execBlockInstrs (ins :: branchEnd exitId) st = (execCdna3Instr ins st, some exitId) := by
     cases s with
     | letScalar _ sop _ _ =>
         cases sop <;> simp [compileAtomicInstr?] at hins <;> subst hins <;> rfl
     | _ =>
-        simp [GStmt.atomicSbOp?] at hop
+        simp [GStmt.atomicSbOp?, GStmt.atomicSbOpFor?] at hop
         all_goals (simp [compileAtomicInstr?] at hins; subst hins; rfl)
   exact Cdna3CfgSteps.step hm.head hex (Cdna3CfgSteps.refl _ _)
 

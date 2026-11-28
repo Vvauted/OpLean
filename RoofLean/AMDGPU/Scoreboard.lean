@@ -95,13 +95,13 @@ theorem checkScoreboardAux_iff (st : ScoreboardState) (prog : List SbOp) :
 /-- Soundness and completeness bridge: `checkScoreboard prog = true` iff `prog` is hazard-free. -/
 theorem checkScoreboard_sound (prog : List SbOp)
     (h : checkScoreboard prog = true) :
-    ∃ stFinal, SbTraceSafe ⟨[], []⟩ prog stFinal :=
-  (checkScoreboardAux_iff ⟨[], []⟩ prog).mp h
+    ∃ stFinal, SbTraceSafe ⟨[], [], []⟩ prog stFinal :=
+  (checkScoreboardAux_iff ⟨[], [], []⟩ prog).mp h
 
 theorem checkScoreboard_complete (prog : List SbOp)
-    (h : ∃ stFinal, SbTraceSafe ⟨[], []⟩ prog stFinal) :
+    (h : ∃ stFinal, SbTraceSafe ⟨[], [], []⟩ prog stFinal) :
     checkScoreboard prog = true :=
-  (checkScoreboardAux_iff ⟨[], []⟩ prog).mpr h
+  (checkScoreboardAux_iff ⟨[], [], []⟩ prog).mpr h
 
 theorem checkScoreboardRegAux_iff (st : ScoreboardState) (prog : List SbOp) :
     checkScoreboardRegAux st prog = true ↔ ∃ stFinal, SbTraceRegSafe st prog stFinal := by
@@ -126,13 +126,13 @@ theorem checkScoreboardRegAux_iff (st : ScoreboardState) (prog : List SbOp) :
 
 theorem checkScoreboardReg_sound (prog : List SbOp)
     (h : checkScoreboardReg prog = true) :
-    ∃ stFinal, SbTraceRegSafe ⟨[], []⟩ prog stFinal :=
-  (checkScoreboardRegAux_iff ⟨[], []⟩ prog).mp h
+    ∃ stFinal, SbTraceRegSafe ⟨[], [], []⟩ prog stFinal :=
+  (checkScoreboardRegAux_iff ⟨[], [], []⟩ prog).mp h
 
 theorem checkScoreboardReg_complete (prog : List SbOp)
-    (h : ∃ stFinal, SbTraceRegSafe ⟨[], []⟩ prog stFinal) :
+    (h : ∃ stFinal, SbTraceRegSafe ⟨[], [], []⟩ prog stFinal) :
     checkScoreboardReg prog = true :=
-  (checkScoreboardRegAux_iff ⟨[], []⟩ prog).mpr h
+  (checkScoreboardRegAux_iff ⟨[], [], []⟩ prog).mpr h
 
 /-! ## Parametric Double-Buffered `s_waitcnt vmcnt(1)` Pipelining Certification -/
 
@@ -199,7 +199,7 @@ private lemma check_doubleBufTail (k n : ℕ) :
 /-- Parametric certification: for ALL loop trip counts `K : ℕ`, double-buffered overlapped
 `s_waitcnt vmcnt(1)` execution never suffers a RAW, WAW, or pending-queue hazard. -/
 theorem cdna3_doublebuf_vmcnt1_safe (K : ℕ) :
-    ∃ stFinal, SbTraceSafe ⟨[], []⟩ (cdna3DoubleBufProg K) stFinal := by
+    ∃ stFinal, SbTraceSafe ⟨[], [], []⟩ (cdna3DoubleBufProg K) stFinal := by
   apply checkScoreboard_sound
   unfold checkScoreboard cdna3DoubleBufProg
   unfold checkScoreboardAux
@@ -219,11 +219,33 @@ theorem cdna3_bug_vmcnt2_fails : checkScoreboard cdna3BuggyWait2Prog = false := 
   decide
 
 theorem cdna3_bug_vmcnt2_not_safe :
-    ¬ ∃ stFinal, SbTraceSafe ⟨[], []⟩ cdna3BuggyWait2Prog stFinal := by
+    ¬ ∃ stFinal, SbTraceSafe ⟨[], [], []⟩ cdna3BuggyWait2Prog stFinal := by
   intro h
   have htrue := checkScoreboard_complete cdna3BuggyWait2Prog h
   rw [cdna3_bug_vmcnt2_fails] at htrue
   cases htrue
+
+/-- RDNA3 (`gfx1100`) vector store drain certification: `s_waitcnt_vscnt 0` empties `vsQueue`. -/
+theorem rdna3_vscnt_drain_safe :
+    ∃ stFinal,
+      SbTraceSafe ⟨[], [], []⟩ [.issueVs [0, 1], .waitVscnt 0] stFinal ∧
+      stFinal.vsQueue = [] ∧
+      hbmStorePending stFinal = false := by
+  refine ⟨⟨[], [], []⟩, ?_, rfl, by decide⟩
+  exact (checkScoreboard_sound [.issueVs [0, 1], .waitVscnt 0] (by decide)).elim fun st h => by
+    cases h with
+    | cons hs1 hrest1 =>
+        cases hrest1 with
+        | cons hs2 hnil =>
+            cases hnil
+            simpa [stepNext] using SbTraceSafe.cons hs1 (SbTraceSafe.cons hs2 (SbTraceSafe.nil _))
+
+/-- RDNA3 (`gfx1100`) counterexample: omitting `s_waitcnt_vscnt 0` leaves `vsQueue` non-empty
+and `hbmStorePending = true`, failing `absLe _ emptyAbs`. -/
+theorem rdna3_bug_missing_vscnt_leaves_store_pending :
+    hbmStorePending (([.issueVs [0, 1]] : List SbOp).foldl stepNext ⟨[], [], []⟩) = true ∧
+    absLe (absRunBlock emptyAbs [.issueVs [0, 1]]) emptyAbs = false := by
+  decide
 
 /-- Connects the hazard-free `s_waitcnt vmcnt(1)` schedule to full Max-Plus load-latency hiding
 over `T` tiles when `tLoad ≤ tMfma`. -/
