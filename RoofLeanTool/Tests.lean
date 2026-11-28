@@ -746,6 +746,50 @@ private def testEmitCertificationManifest (repoRoot : System.FilePath) : IO Unit
       let optInstrs := ((entry.getObjVal? "opt_instrs").toOption.bind fun v => (v.getNat?).toOption).getD 0
       assertTrue (optInstrs > 0 && optInstrs ≤ rawInstrs) s!"{slug}: 0 < opt_instrs ({optInstrs}) <= raw_instrs ({rawInstrs})"
 
+private def testExportLlmAndRecursiveCorpusScan (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let corpusDir := repoRoot / "tests" / "corpus" / "aiter_gfx942"
+  IO.FS.withTempDir fun tmpDir => do
+    -- 1. Export LLM bundle on a CfgRegSafe kernel and verify its generated stub passes live Lean!
+    let provedCo := corpusDir / "bf16gemm_fp32bf16_tn_32x64_bshuffle_splitk.co"
+    let expProved ← exportLlmBundle provedCo (tmpDir / "llm_out") isaPath true
+    assertEq expProved.verdict "PROVED_CFG_REG_SAFE" "exportLlm proved verdict"
+    assertTrue (← (System.FilePath.mk expProved.contextJsonPath).pathExists) "context.json exists"
+    assertTrue (← (System.FilePath.mk expProved.promptMdPath).pathExists) "prompt.md exists"
+    let stubPath := System.FilePath.mk expProved.stubLeanPath
+    assertTrue (← stubPath.pathExists) "stub.lean exists"
+    let ctxRaw ← IO.FS.readFile (System.FilePath.mk expProved.contextJsonPath)
+    let ctxJson ← match Lean.Json.parse ctxRaw with
+      | .ok j => pure j
+      | .error e => throw (IO.userError s!"exportLlm context.json parse error: {e}")
+    let schemaVer := ((ctxJson.getObjVal? "schema_version").toOption.bind fun v => (v.getNat?).toOption).getD 0
+    assertEq schemaVer 1 "exportLlm schema_version"
+    let blks := ((ctxJson.getObjVal? "blocks").toOption.bind fun v => (v.getArr?).toOption).getD #[]
+    assertTrue (!blks.isEmpty) "exportLlm blocks non-empty"
+    let (okStub, stubOut) ← runLeanCert stubPath repoRoot
+    assertTrue okStub s!"exportLlm proved stub live Lean failed: {stubOut}"
+
+    -- 2. Export LLM bundle on a FAIL hazard kernel and check counterexample disassembly slice
+    let failCo := corpusDir / "all_reduce.co"
+    let expFail ← exportLlmBundle failCo (tmpDir / "llm_out") isaPath true
+    assertEq expFail.verdict "FAIL" "exportLlm fail verdict"
+    assertEq expFail.regHazardCount 8 "all_reduce regHazardCount"
+    let promptMd ← IO.FS.readFile (System.FilePath.mk expFail.promptMdPath)
+    assertTrue (promptMd.contains "Counterexample Path Disassembly") "prompt.md has counterexample disassembly"
+
+    -- 3. Test scanAmdgpuCorpus with --no-lean + json-out on corpusDir
+    let scanJsonPath := tmpDir / "scan" / "corpus_scan.json"
+    let scanReportPath := tmpDir / "scan" / "corpus_scan.md"
+    let scanRes ← scanAmdgpuCorpus corpusDir (tmpDir / "scan_certs") isaPath (some scanReportPath) false true repoRoot (some scanJsonPath)
+    assertEq scanRes.kernelCount 5 "scanAmdgpuCorpus kernelCount == 5"
+    assertTrue (← scanJsonPath.pathExists) "scan jsonOutPath exists"
+    let scanRaw ← IO.FS.readFile scanJsonPath
+    let scanJson ← match Lean.Json.parse scanRaw with
+      | .ok j => pure j
+      | .error e => throw (IO.userError s!"scanJson parse error: {e}")
+    let kc := ((scanJson.getObjVal? "kernel_count").toOption.bind fun v => (v.getNat?).toOption).getD 0
+    assertEq kc 5 "scanJson kernel_count"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -769,7 +813,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_rdna3_official_xml_encoder_roundtrip", testRdna3OfficialXmlEncoderRoundtrip),
   ("test_encode_sound_matches_xml_emitter", testEncodeSoundMatchesXmlEmitter),
   ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean),
-  ("test_emit_certification_manifest", testEmitCertificationManifest)
+  ("test_emit_certification_manifest", testEmitCertificationManifest),
+  ("test_export_llm_and_recursive_corpus_scan", testExportLlmAndRecursiveCorpusScan)
 ]
 
 end RoofLeanTool.Tests

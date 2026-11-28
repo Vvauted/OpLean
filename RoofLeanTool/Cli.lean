@@ -88,7 +88,8 @@ private def printUsage : IO Unit := do
   IO.println "  verify-amdgpu <asm_file> [--out DIR] [--json] [--no-lean]"
   IO.println "  verify-amdgpu-opt <before_s> <after_s> [--divisor N] [--out DIR] [--json] [--no-lean]"
   IO.println "  audit-amdgpu <target_file> [--isa FILE] [--out DIR] [--json] [--no-lean] [--check-relax]"
-  IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json] [--no-lean] [--check-relax]"
+  IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json-out FILE] [--json] [--no-lean] [--check-relax]"
+  IO.println "  export-llm <target_file> [--isa FILE] [--out DIR] [--json] [--check-relax]"
   IO.println "  reconcile-ncu --spec FILE [--from-csv FILE] [--max-hbm-overhead F] [--min-hbm-ratio F] [--json] [-- <cmd...>]"
   IO.println "  gen-cdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
@@ -257,14 +258,15 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
              else if res.verdict == "FAIL" then 1 else 2
 
   | "scan-amdgpu-corpus" =>
-      let pa ← match parseCliArgs rest ["--out", "--report", "--isa"] with
+      let pa ← match parseCliArgs rest ["--out", "--report", "--isa", "--json-out"] with
         | .ok x => pure x | .error e => eprintln e; return 2
       if pa.pos.size != 1 then eprintln "scan-amdgpu-corpus requires <corpus_dir>"; return 2
       let corpusDir := System.FilePath.mk pa.pos[0]!
       let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOut.toString)
       let isaTable := System.FilePath.mk (pa.getOpt "--isa" |>.getD defaultIsa.toString)
       let report? := (pa.getOpt "--report").map System.FilePath.mk
-      let res ← scanAmdgpuCorpus corpusDir outDir isaTable report? (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot
+      let jsonOut? := (pa.getOpt "--json-out").map System.FilePath.mk
+      let res ← scanAmdgpuCorpus corpusDir outDir isaTable report? (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot jsonOut?
       if pa.hasFlag "--json" then
         let outJ := Lean.Json.mkObj [
           ("corpus_dir", Lean.Json.str res.corpusDir),
@@ -272,16 +274,59 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
           ("proved_count", Lean.Json.num res.provedCount),
           ("failed_count", Lean.Json.num res.failedCount),
           ("report_path", jsonOptStr res.reportPath),
+          ("json_out_path", jsonOptStr res.jsonOutPath),
           ("results", Lean.Json.arr (res.results.map (·.toJson)))
         ]
         IO.println outJ.pretty
       else
-        IO.println s!"[rooflean] scanned {res.kernelCount} kernel(s): proved={res.provedCount}, failed={res.failedCount}"
-        for r in res.results do
-          let nm := (System.FilePath.mk r.sourcePath).fileName.getD r.sourcePath
-          IO.println s!"  - {nm}: {r.verdict} ({r.proofTarget.getD "FAIL"}, {r.instrCount} instrs, {r.blockCount} blks, waitcnt_opts={r.waitcntFindings.size}, {formatFixed r.leanElapsedS 3}s)"
+        let cSafeCnt := res.results.foldl (fun acc r => if r.verdict != "ERROR" && r.cfgSafe then acc + 1 else acc) 0
+        let cRegCnt := res.results.foldl (fun acc r => if r.verdict != "ERROR" && r.cfgRegSafe then acc + 1 else acc) 0
+        let spillCnt := res.results.foldl (fun acc r => if r.scratchBytes > 0 then acc + 1 else acc) 0
+        let waitK := res.results.foldl (fun acc r => if !r.waitcntFindings.isEmpty then acc + 1 else acc) 0
+        IO.println s!"[rooflean] scanned {res.kernelCount} kernel(s): proved={res.provedCount}, failed={res.failedCount}, cfg_safe={cSafeCnt}, cfg_reg_safe={cRegCnt}, spills={spillCnt}, waitcnt_opt_kernels={waitK}"
+        if res.kernelCount ≤ 30 then
+          for r in res.results do
+            let nm := (System.FilePath.mk r.sourcePath).fileName.getD r.sourcePath
+            IO.println s!"  - {nm}: {r.verdict} ({r.proofTarget.getD "FAIL"}, {r.instrCount} instrs, {r.blockCount} blks, waitcnt_opts={r.waitcntFindings.size}, {formatFixed r.leanElapsedS 3}s)"
+        else
+          let notable := (res.results.filter fun r =>
+            r.scratchBytes > 0 || !r.waitcntFindings.isEmpty || r.verdict == "ERROR" || r.undecodedCount > 0).extract 0 20
+          for r in notable do
+            let nm := (System.FilePath.mk r.sourcePath).fileName.getD r.sourcePath
+            IO.println s!"  - {nm}: {r.verdict} ({r.proofTarget.getD "FAIL"}, dec={formatFixed (r.decodeRate * 100.0) 1}%, scratch={r.scratchBytes}B, waitcnt_opts={r.waitcntFindings.size})"
         if let some rp := res.reportPath then IO.println s!"  report={rp}"
+        if let some jp := res.jsonOutPath then IO.println s!"  json_out={jp}"
       return if res.failedCount == 0 then 0 else 1
+
+  | "export-llm" =>
+      let pa ← match parseCliArgs rest ["--out", "--isa"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then eprintln "export-llm requires <target_file>"; return 2
+      let targetFile := System.FilePath.mk pa.pos[0]!
+      let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOut.toString)
+      let isaTable ←
+        match pa.getOpt "--isa" with
+        | some p => pure (System.FilePath.mk p)
+        | none =>
+            if (targetFile.extension.getD "").toLower == "co" then
+              let arch ← peekAmdgpuElfArch targetFile
+              if arch == "gfx1100" then
+                pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
+              else
+                pure defaultIsa
+            else
+              pure defaultIsa
+      let _ := pa.hasFlag "--check-relax"
+      let res ← exportLlmBundle targetFile outDir isaTable true
+      if pa.hasFlag "--json" then
+        IO.println res.toJson.pretty
+      else
+        IO.println s!"[rooflean] EXPORT-LLM: {res.kernelName} ({res.targetArch}, {res.verdict})"
+        IO.println s!"  instrs={res.instrCount}, blocks={res.blockCount}, reg_hazards={res.regHazardCount}, waitcnt_opts={res.waitcntFindingCount}"
+        IO.println s!"  context_json={res.contextJsonPath}"
+        IO.println s!"  prompt_md={res.promptMdPath}"
+        IO.println s!"  stub_lean={res.stubLeanPath}"
+      return 0
 
   | "reconcile-ncu" =>
       let pa ← match parseCliArgs rest ["--spec", "--from-csv", "--max-hbm-overhead", "--min-hbm-ratio"] with
