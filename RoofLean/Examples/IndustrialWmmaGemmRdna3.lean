@@ -424,30 +424,6 @@ theorem sync_safe :
   roof_sync
   roof_sync_pingpong ppInv0, ppInv1
 
-private def dropSeq : Nat → GStmt → GStmt
-  | 0, s => s
-  | n + 1, .seq _ b => dropSeq n b
-  | _, s => s
-
-private def takeSeqWith : Nat → GStmt → GStmt → GStmt
-  | 0, _, tail => tail
-  | n + 1, .seq a b, tail => .seq a (takeSeqWith n b tail)
-  | _, s, _ => s
-
-private def hasSeqDepth : Nat → GStmt → Bool
-  | 0, _ => true
-  | n + 1, .seq _ b => hasSeqDepth n b
-  | _, _ => false
-
-private lemma takeSeqWith_dropSeq_eq (n : Nat) (s : GStmt) (h : hasSeqDepth n s = true) :
-    takeSeqWith n s (dropSeq n s) = s := by
-  induction n generalizing s with
-  | zero => rfl
-  | succ k ih =>
-      cases s with
-      | seq a b => exact congrArg (GStmt.seq a) (ih b h)
-      | _ => simp [hasSeqDepth] at h
-
 private def ppProlog : GStmt :=
   match IndustrialWmmaGemmRdna3.body with
   | .ctaGrid _ _ _ (.pingPong _ _ _ _ pr _ _ _) => pr
@@ -869,52 +845,6 @@ private lemma expectedCAtAddr_eq {cPtr : BitVec 64} {stride K row col : Nat}
     rw [Nat.mul_comm row stride, Nat.mul_add_mod, Nat.mod_eq_of_lt hc]
   dsimp only
   rw [hrow, hcol]
-
--- Exact sequential split helpers for arbitrary instruction prefix lengths without dummy `.skip` blocks:
-private lemma compileStmtAux_seq_assoc (base exitId : Nat) (a b c : GStmt) :
-    compileStmtAux base exitId (.seq (.seq a b) c) =
-      compileStmtAux base exitId (.seq a (.seq b c)) := by
-  simp only [compileStmtAux, compileStmtLen, List.append_assoc, Nat.add_assoc]
-
-private def splitSeqAt : Nat → GStmt → GStmt × GStmt
-  | 0, s => (.skip, s)
-  | 1, .seq a b => (a, b)
-  | n + 2, .seq a b =>
-      let (p, t) := splitSeqAt (n + 1) b
-      (.seq a p, t)
-  | _, s => (s, .skip)
-
-private lemma compileStmtAux_splitSeqAt (n base exitId : Nat) (s : GStmt)
-    (hn : 0 < n) (hd : hasSeqDepth n s = true) :
-    compileStmtAux base exitId (.seq (splitSeqAt n s).1 (splitSeqAt n s).2) =
-      compileStmtAux base exitId s := by
-  induction n generalizing base s with
-  | zero => omega
-  | succ k ih =>
-      cases k with
-      | zero =>
-          cases s with
-          | seq a b => rfl
-          | _ => simp [hasSeqDepth] at hd
-      | succ m =>
-          cases s with
-          | seq a b =>
-              have ihb := ih (base + compileStmtLen a) b (by omega) hd
-              have hassoc := compileStmtAux_seq_assoc base exitId a (splitSeqAt (m + 1) b).1 (splitSeqAt (m + 1) b).2
-              simp only [splitSeqAt] at hassoc ⊢
-              rw [hassoc]
-              simp only [compileStmtAux]
-              congr 1
-          | _ => simp [hasSeqDepth] at hd
-
-private lemma roofWgWP_splitSeqAt {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
-    (n : Nat) (s : GStmt) (st : BvWorkgroupState NW W) {Q : BvWorkgroupState NW W → Prop}
-    (hn : 0 < n) (hd : hasSeqDepth n s = true)
-    (h : RoofWgWP prog base exitId (.seq (splitSeqAt n s).1 (splitSeqAt n s).2) st Q) :
-    RoofWgWP prog base exitId s st Q := by
-  intro hm
-  rw [← compileStmtAux_splitSeqAt n base exitId s hn hd] at hm
-  exact h hm
 
 -- Swizzle arithmetic & bitvector helpers:
 @[inline] def swizWriteByte (baseOff : Nat) (l : Fin 32) : Nat :=
@@ -1947,28 +1877,6 @@ private theorem prolog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
 -- ---------------------------------------------------------------------------
 -- Shared `lds_write` Epoch & Shared `2×4` WMMA Compute (`phase0/1` & `epilog`)
 -- ---------------------------------------------------------------------------
-
-private theorem roofWgWP_waitVm {NW W : Nat} {prog : Cdna3Program} {base exitId k : Nat}
-    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} (h : Q st) :
-    RoofWgWP prog base exitId (.waitVm k) st Q := by
-  intro hm
-  have hep := wgEpochStep_of_readOnly (fun w => waveView st w)
-    (fun w => by
-      have h1 := compileStmtAux_bv_steps_atomicInstr (s := .waitVm k) rfl rfl hm (waveView st w)
-      simpa [execBvInstr] using h1)
-    (fun _ => rfl) (fun _ => rfl)
-  exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
-
-private theorem roofWgWP_waitLgkm {NW W : Nat} {prog : Cdna3Program} {base exitId k : Nat}
-    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} (h : Q st) :
-    RoofWgWP prog base exitId (.waitLgkm k) st Q := by
-  intro hm
-  have hep := wgEpochStep_of_readOnly (fun w => waveView st w)
-    (fun w => by
-      have h1 := compileStmtAux_bv_steps_atomicInstr (s := .waitLgkm k) rfl rfl hm (waveView st w)
-      simpa [execBvInstr] using h1)
-    (fun _ => rfl) (fun _ => rfl)
-  exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
 
 private lemma bv32_swiz512_toNat (w : Fin 8) (l : Fin 32) (ldsOff : Nat) :
     (BitVec.ofNat 32 (swizWriteByte (512 * w.val) l)).toNat + ldsOff =
@@ -3031,11 +2939,11 @@ private theorem phase0_wg_wp {prog : Cdna3Program} {base exitId : Nat}
       (WgPingPongMid bm bn kLoop ti tj aPtr bPtr cPtr A B hbmInit i) := by
   have hwInv : ∀ w : Fin 8, WaveHeaderInv bm bn kLoop ti tj aPtr bPtr cPtr A B w i ((setAllWavesScc st true).waves w) :=
     fun w => waveHeaderInv_setScc bm bn kLoop ti tj aPtr bPtr cPtr A B w i (hInv.waves_inv w) true
-  refine roofWgWP_splitSeqAt 5 ppPhase0 (setAllWavesScc st true) (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 5
   refine writeABStage_wg_wp 2 8 12 0 4096 (2 * i) ti tj rfl (by decide) A B
     (fun w l => (hwInv w).v3 l) (fun w l d hd => (hwInv w).evenA l d hd) (fun w l d hd => (hwInv w).evenB l d hd)
     (fun outLds hStage => ?_)
-  refine roofWgWP_splitSeqAt 4 (splitSeqAt 5 ppPhase0).2 _ (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 4
   refine prefetchAB_wg_wp (st := { setAllWavesScc st true with «lds» := outLds }) kLoop ti tj (2 * i + 1) 8 12 aPtr bPtr A B hbmInit (Or.inl rfl) rfl hInv.hbm_eq (by omega)
     (fun w l => hBoundA w (2 * i + 2) l (by omega))
     (fun w l => hBoundB w (2 * i + 2) l (by omega))
@@ -3112,11 +3020,11 @@ private theorem phase1_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     RoofWgWP prog base exitId ppPhase1 stM (fun stN =>
       WgPingPongInv bm bn kLoop ti tj aPtr bPtr cPtr A B hbmInit (i + 1) (bumpAllWavesIter stN 20)) := by
   have hwMid := hMid.waves_mid
-  refine roofWgWP_splitSeqAt 5 ppPhase1 stM (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 5
   refine writeABStage_wg_wp 2 16 20 8192 12288 (2 * i + 1) (ti := ti) (tj := tj) rfl (by decide) A B
     (fun w l => (hwMid w).v3 l) (fun w l d hd => (hwMid w).oddA l d hd) (fun w l d hd => (hwMid w).oddB l d hd)
     (fun outLds hStage => ?_)
-  refine roofWgWP_splitSeqAt 4 (splitSeqAt 5 ppPhase1).2 _ (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 4
   refine prefetchAB_wg_wp (st := { stM with «lds» := outLds }) kLoop ti tj (2 * i + 2) 16 20 aPtr bPtr A B hbmInit (Or.inr rfl) rfl hMid.hbm_eq (by omega)
     (fun w l => hBoundA w (2 * i + 3) l (by omega))
     (fun w l => hBoundB w (2 * i + 3) l (by omega))
@@ -3738,12 +3646,12 @@ private theorem epilog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
   have hwInv : ∀ w : Fin 8, WaveHeaderInv bm bn kLoop ti tj aPtr bPtr cPtr A B w kLoop ((setAllWavesScc stN false).waves w) :=
     fun w => waveHeaderInv_setScc bm bn kLoop ti tj aPtr bPtr cPtr A B w kLoop (hInvN.waves_inv w) false
   have hscc0 : ∀ w : Fin 8, ((setAllWavesScc stN false).waves w).scc = false := fun _ => rfl
-  refine roofWgWP_splitSeqAt 5 ppEpilog (setAllWavesScc stN false) (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 5
   refine writeABStage_wg_wp 2 8 12 0 4096 (2 * kLoop) (ti := ti) (tj := tj) rfl (by decide) A B
     (fun w l => (hwInv w).v3 l) (fun w l d hd => (hwInv w).evenA l d hd) (fun w l d hd => (hwInv w).evenB l d hd)
     (Q := fun st₁ => RoofWgWP prog (base + compileStmtLen (splitSeqAt 5 ppEpilog).1) exitId (splitSeqAt 5 ppEpilog).2 st₁ _)
     (fun outLds0 hStage0 => ?_)
-  refine roofWgWP_splitSeqAt 24 (splitSeqAt 5 ppEpilog).2 { setAllWavesScc stN false with «lds» := outLds0 } (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 24
   refine wmma2x4_wg_wp (st := { setAllWavesScc stN false with «lds» := outLds0 }) A B ti tj (2 * kLoop) 0 4096
     (fun r k => hA_val r (16 * (2 * kLoop) + k.val) (by omega))
     (fun k c => hB_val (16 * (2 * kLoop) + k.val) c (by omega))
@@ -3752,14 +3660,14 @@ private theorem epilog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     (fun w l => (hwInv w).v4 l) (fun w l => (hwInv w).v5 l) (fun w l => (hwInv w).v6 l) (fun w l => (hwInv w).v7 l)
     (fun w ms ns l ele => (hwInv w).acc ms ns l ele)
     (fun st1 hh1 _ _ hs1 hframe1 hAcc1 => ?_)
-  refine roofWgWP_splitSeqAt 5 (splitSeqAt 24 (splitSeqAt 5 ppEpilog).2).2 st1 (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 5
   refine writeABStage_wg_wp (st := st1) 0 16 20 8192 12288 (2 * kLoop + 1) (ti := ti) (tj := tj) rfl (by decide) A B
     (fun w l => by rw [hframe1 w l 3 (by decide)]; exact (hwInv w).v3 l)
     (fun w l d hd => by rw [hframe1 w l (16 + d) (by omega)]; exact (hwInv w).oddA l d hd)
     (fun w l d hd => by rw [hframe1 w l (20 + d) (by omega)]; exact (hwInv w).oddB l d hd)
     (Q := fun st₁ => RoofWgWP prog _ exitId (splitSeqAt 5 (splitSeqAt 24 (splitSeqAt 5 ppEpilog).2).2).2 st₁ _)
     (fun outLds1 hStage1 => ?_)
-  refine roofWgWP_splitSeqAt 24 (splitSeqAt 5 (splitSeqAt 24 (splitSeqAt 5 ppEpilog).2).2).2 { st1 with «lds» := outLds1 } (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 24
   refine wmma2x4_wg_wp (st := { st1 with «lds» := outLds1 }) A B ti tj (2 * kLoop + 1) 8192 12288
     (fun r k => hA_val r (16 * (2 * kLoop + 1) + k.val) (by omega))
     (fun k c => hB_val (16 * (2 * kLoop + 1) + k.val) c (by omega))
@@ -3771,7 +3679,7 @@ private theorem epilog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     (fun w l => by rw [hframe1 w l 7 (by decide)]; exact (hwInv w).v7 l)
     hAcc1
     (fun st2 hh2 _ _ hs2 hframe2 hAcc2 => ?_)
-  refine roofWgWP_splitSeqAt 13 (splitSeqAt 24 (splitSeqAt 5 (splitSeqAt 24 (splitSeqAt 5 ppEpilog).2).2).2).2 st2 (by decide) (by decide) (roofWgWP_seq ?_)
+  roof_wg_split 13
   have heqS2 : ∀ w : Fin 8, (st2.waves w).sgprs = ((setAllWavesScc stN false).waves w).sgprs :=
     fun w => (hs2 w).1.trans (hs1 w).1
   refine epilog_c_addr_wg_wp (st := st2) bm bn kLoop ti tj cPtr hti htj hDimC hNlt hTi128 hTj128
@@ -3928,12 +3836,9 @@ theorem industrialWmmaGemm_rdna3_wg_refines_hbm
         (tj * 128 + w.val * 16 + l.val % 16 + 1) * (32 * (kLoop + 1)) := by
       simp only [Nat.add_mul, Nat.one_mul]
     omega
-  refine roofWgWP_init IndustrialWmmaGemmRdna3.kernel _ ?_
-  change RoofWgWP _ _ _ (.ctaGrid _ _ _ (.pingPong _ 20 13 _ ppProlog ppPhase0 ppPhase1 ppEpilog)) _ _
-  refine roofWgWP_ctaGrid ?_
-  intro hm
-  refine compileStmtAux_wg_steps_pingPong hm
-    (WgPingPongInv bm bn kLoop ti tj aPtr bPtr cPtr A B hbmInit) kLoop _ ?_ ?_ ?_ ?_
+  roof_wg_exec
+  change RoofWgWP _ _ _ (.pingPong _ 20 13 _ ppProlog ppPhase0 ppPhase1 ppEpilog) _ _
+  roof_wg_pingpong (WgPingPongInv bm bn kLoop ti tj aPtr bPtr cPtr A B hbmInit), kLoop
   · exact prolog_wg_wp bm bn kLoop ti tj aPtr bPtr cPtr wgZ hKlt hN8 hTi128 hTj128
       hProdA hProdB hBoundA hBoundB A B hbmInit hA_mem hB_mem
   · intro i hi st hInv
@@ -3942,11 +3847,10 @@ theorem industrialWmmaGemm_rdna3_wg_refines_hbm
           BitVec.toNat_ofNat, BitVec.toNat_ofNat,
           Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt hkLlt]
       exact hi, ?_⟩
-    refine fun hm0 => ?_
-    obtain ⟨stM, h0, hMid⟩ := phase0_wg_wp bm bn kLoop ti tj i hi aPtr bPtr cPtr hBoundA hBoundB A B
-      hA_val hB_val hAccPref hbmInit hA_mem hB_mem st hInv hm0
-    exact ⟨stM, h0, phase1_wg_wp bm bn kLoop ti tj i hi hkLlt aPtr bPtr cPtr hBoundA hBoundB A B
-      hA_val hB_val hAccPref hbmInit hA_mem hB_mem stM hMid⟩
+    exact roofWgWP_mono (phase0_wg_wp bm bn kLoop ti tj i hi aPtr bPtr cPtr hBoundA hBoundB A B
+      hA_val hB_val hAccPref hbmInit hA_mem hB_mem st hInv)
+      (fun stM hMid => phase1_wg_wp bm bn kLoop ti tj i hi hkLlt aPtr bPtr cPtr hBoundA hBoundB A B
+        hA_val hB_val hAccPref hbmInit hA_mem hB_mem stM hMid)
   · intro st hDone w
     rw [(hDone.waves_inv w).s20, (hDone.waves_inv w).s13, BitVec.lt_def]
     omega
@@ -3976,6 +3880,50 @@ theorem compiled_cfgSafe : CfgSafe verified.compiled.toSbCfg :=
 elision) is hazard-free (`CfgSafe`) and semantically equivalent to `verified.compiled`. -/
 theorem compiledOptimized_cfgSafe : CfgSafe verified.compiledOptimized.toSbCfg :=
   verified.compiledOptimized_cfgSafe
+
+/-- Machine-checked end-to-end refinement on the fallthrough-elided binary `verified.compiledOptimized`. -/
+theorem industrialWmmaGemm_rdna3_opt_wg_refines_hbm
+    (bm bn kLoop ti tj : Nat) (aPtr bPtr cPtr : BitVec 64) (wgZ : BitVec 32)
+    (_hbm_pos : 0 < bm) (_hbn_pos : 0 < bn)
+    (hti : ti < bm) (htj : tj < bn)
+    (hDimA : 2 * (128 * bm) * (32 * (kLoop + 1)) < 2 ^ 32)
+    (hDimB : 2 * (128 * bn) * (32 * (kLoop + 1)) < 2 ^ 32)
+    (hDimC : 4 * (128 * bm) * (128 * bn) < 2 ^ 32)
+    (A B : Nat → Nat → Nat)
+    (hA_val : ∀ (r : Fin 128) (k : Nat), k < 32 * (kLoop + 1) → A (ti * 128 + r.val) k < 256)
+    (hB_val : ∀ (k : Nat) (c : Fin 128), k < 32 * (kLoop + 1) → B k (tj * 128 + c.val) < 256)
+    (hAcc : ∀ (row col : Fin 128),
+      (List.range (32 * (kLoop + 1))).foldl
+        (fun s k => s + A (ti * 128 + row.val) k * B k (tj * 128 + col.val)) 0 < 2 ^ 24)
+    (hbmInit : BitVec 64 → BitVec 32)
+    (hA_mem : ∀ (r : Fin 128) (p : Nat), 2 * p + 1 < 32 * (kLoop + 1) →
+      hbmInit (aPtr + BitVec.ofNat 64 (2 * ((ti * 128 + r.val) * (32 * (kLoop + 1)) + 2 * p))) =
+        packBf16Pair
+          (natToBf16Bits (A (ti * 128 + r.val) (2 * p)))
+          (natToBf16Bits (A (ti * 128 + r.val) (2 * p + 1))))
+    (hB_mem : ∀ (c : Fin 128) (p : Nat), 2 * p + 1 < 32 * (kLoop + 1) →
+      hbmInit (bPtr + BitVec.ofNat 64 (2 * ((tj * 128 + c.val) * (32 * (kLoop + 1)) + 2 * p))) =
+        packBf16Pair
+          (natToBf16Bits (B (2 * p) (tj * 128 + c.val)))
+          (natToBf16Bits (B (2 * p + 1) (tj * 128 + c.val)))) :
+    let K := 32 * (kLoop + 1)
+    let M := 128 * bm
+    let N := 128 * bn
+    let ka := mkKernarg aPtr bPtr cPtr
+      (BitVec.ofNat 32 M) (BitVec.ofNat 32 N) (BitVec.ofNat 32 K) (BitVec.ofNat 32 kLoop)
+    let st₀ := abiInitBvWorkgroupState 8 32 IndustrialWmmaGemmRdna3.kernel.abi hbmInit ka
+      (BitVec.ofNat 32 tj) (BitVec.ofNat 32 ti) wgZ
+    ∃ stF : BvWorkgroupState 8 32,
+      BvWgFallthroughExec verified.compiledOptimized st₀ stF ∧
+      (∀ row col : Fin 128,
+        stF.hbm (cCellAddr64 cPtr N (ti * 128 + row.val) (tj * 128 + col.val)) =
+          natToF32Bits ((List.range K).foldl
+            (fun s k => s + A (ti * 128 + row.val) k * B k (tj * 128 + col.val)) 0)) ∧
+      (∀ memAddr : BitVec 64, ¬ cTileAddrs128 N cPtr ti tj memAddr → stF.hbm memAddr = hbmInit memAddr) := by
+  obtain ⟨stF, hexec, hres, hframe⟩ :=
+    industrialWmmaGemm_rdna3_wg_refines_hbm bm bn kLoop ti tj aPtr bPtr cPtr wgZ
+      _hbm_pos _hbn_pos hti htj hDimA hDimB hDimC A B hA_val hB_val hAcc hbmInit hA_mem hB_mem
+  exact ⟨stF, (verified.compiledOptimized_bvWgExec_iff _ stF).mp hexec, hres, hframe⟩
 
 end IndustrialWmmaGemmRdna3
 

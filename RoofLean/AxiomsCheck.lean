@@ -206,3 +206,39 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.industrialWmmaGemm_rdna3_wg_refines_hbm
 #print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.compiled_cfgSafe
 #print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.compiledOptimized_cfgSafe
+#print axioms RoofLean.Examples.IndustrialWmmaGemmRdna3.industrialWmmaGemm_rdna3_opt_wg_refines_hbm
+
+-- BitVec FMA, structured workgroup WP rules, and fallthrough elision (BitVecMachineSem, WorkgroupSem, BlockCoalesceWg, Verified):
+#print axioms RoofLean.Lang.f32Fma_nat
+#print axioms RoofLean.Lang.roofWgWP_forRange
+#print axioms RoofLean.Lang.roofWgWP_ifScalar
+#print axioms RoofLean.Lang.roofWgWP_predSplit
+#print axioms RoofLean.Lang.roofWgWP_pingPong
+#print axioms RoofLean.Lang.elideFallthrough_preserves_bvWgExec
+#print axioms RoofLean.Lang.runBvWgFallthroughProgram_sound
+#print axioms RoofLean.Lang.VerifiedKernel.compiledOptimized_bvWgExec_iff
+
+-- Verified 4-Wave RDNA3 64x64 XOR-Swizzled Transpose (SwizzledTransposeMultiWaveRdna3):
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.sync_safe
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.layout_safe
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.abi_valid
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.realizable_16waves
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.cost_bound
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.lds_conflict_free
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.swizzledTranspose64_rdna3_wg_refines_hbm
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.swizzledTranspose64_rdna3_opt_wg_refines_hbm
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.compiled_cfgSafe
+#print axioms RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.compiledOptimized_cfgSafe
+
+-- Verified 4-Wave RDNA3 Fused FMA + 128-Lane Butterfly Reduction (FusedFmaReduceRdna3):
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.sync_safe
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.layout_safe
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.abi_valid
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.realizable_16waves
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.cost_bound
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.lds_butterfly_conflict_free
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.bSum_eq_range_sum
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.fusedFmaReduce_rdna3_wg_refines_hbm
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.fusedFmaReduce_rdna3_opt_wg_refines_hbm
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.compiled_cfgSafe
+#print axioms RoofLean.Examples.FusedFmaReduceRdna3.compiledOptimized_cfgSafe

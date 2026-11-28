@@ -92,7 +92,7 @@ private def printUsage : IO Unit := do
   IO.println "  reconcile-ncu --spec FILE [--from-csv FILE] [--max-hbm-overhead F] [--min-hbm-ratio F] [--json] [-- <cmd...>]"
   IO.println "  gen-cdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
-  IO.println "  emit-co (--list | --all [--out DIR] | <kernel> [--out FILE]) [--isa FILE]"
+  IO.println "  emit-co (--list | --self-test | --all [--out DIR] [--manifest FILE] | <kernel> [--out FILE] [--manifest FILE]) [--isa FILE]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
 
 private def eprintln (s : String) : IO Unit := do

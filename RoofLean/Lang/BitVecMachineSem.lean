@@ -587,6 +587,15 @@ theorem f32Add_nat (a b : Nat) (ha : a < 2 ^ 24) (hb : b < 2 ^ 24) (hab : a + b 
       rw [hshA, hshB, hmin, hadd_shift]
       exact f32FromDyadic_nat_shift hab
 
+/-- Exact IEEE-754 FP32 FMA (`f32Add (f32Mul a b) c`) on integers `< 2 ^ 24`. -/
+theorem f32Fma_nat (a b c : Nat)
+    (ha : a < 2 ^ 24) (hb : b < 2 ^ 24) (habc : a * b + c < 2 ^ 24) :
+    f32Add (f32Mul (natToF32Bits a) (natToF32Bits b)) (natToF32Bits c) =
+      natToF32Bits (a * b + c) := by
+  have hab : a * b < 2 ^ 24 := by omega
+  have hc : c < 2 ^ 24 := by omega
+  rw [f32Mul_nat a b ha hb hab, f32Add_nat (a * b) c hab hc habc]
+
 -- ---------------------------------------------------------------------------
 -- Hardware-Faithful RDNA3 Wave32 `v_wmma_f32_16x16x16_bf16` Semantics
 -- ---------------------------------------------------------------------------

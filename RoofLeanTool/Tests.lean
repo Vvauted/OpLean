@@ -21,6 +21,8 @@ import RoofLean.Examples.SwizzledTransposeRdna3
 import RoofLean.Examples.WmmaGemmRdna3
 import RoofLean.Examples.TiledWmmaGemmRdna3
 import RoofLean.Examples.IndustrialWmmaGemmRdna3
+import RoofLean.Examples.SwizzledTransposeMultiWaveRdna3
+import RoofLean.Examples.FusedFmaReduceRdna3
 import RoofLeanTool
 
 namespace RoofLeanTool.Tests
@@ -561,7 +563,9 @@ private def testEncodeSoundMatchesXmlEmitter (repoRoot : System.FilePath) : IO U
     ("swizzled_transpose_rdna3", RoofLean.Examples.SwizzledTransposeRdna3.verified),
     ("wmma_gemm_rdna3", RoofLean.Examples.WmmaGemmRdna3.verified),
     ("tiled_wmma_gemm_rdna3", RoofLean.Examples.TiledWmmaGemmRdna3.verified),
-    ("industrial_wmma_gemm_rdna3", RoofLean.Examples.IndustrialWmmaGemmRdna3.verified)
+    ("industrial_wmma_gemm_rdna3", RoofLean.Examples.IndustrialWmmaGemmRdna3.verified),
+    ("swizzled_transpose_64_rdna3", RoofLean.Examples.SwizzledTransposeMultiWaveRdna3.verified),
+    ("fused_fma_reduce_rdna3", RoofLean.Examples.FusedFmaReduceRdna3.verified)
   ]
   let mut rdna3Instrs := 0
   let mut cdna3Instrs := 0
@@ -667,7 +671,9 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
       ("swizzled_transpose_rdna3", 1032, rdna3IsaPath, rdna3Dec),
       ("wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec),
       ("tiled_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec),
-      ("industrial_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec)
+      ("industrial_wmma_gemm_rdna3", 1032, rdna3IsaPath, rdna3Dec),
+      ("swizzled_transpose_64_rdna3", 1032, rdna3IsaPath, rdna3Dec),
+      ("fused_fma_reduce_rdna3", 1032, rdna3IsaPath, rdna3Dec)
     ]
     for (slug, expProps, isaPath, dec) in specs do
       let coPath := coOutDir / s!"{slug}_verified.co"
@@ -683,6 +689,62 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
       let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) isaPath true false repoRoot
       assertEq res.verdict "PROVED" s!"{slug} audit verdict: {res.leanOutput}"
       assertTrue res.leanChecked s!"{slug} audit leanChecked"
+
+private def isLowerHex64 (s : String) : Bool :=
+  s.length == 64 && s.toList.all fun c =>
+    ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')
+
+private def testEmitCertificationManifest (repoRoot : System.FilePath) : IO Unit := do
+  let repoBin := repoRoot / ".lake" / "build" / "bin" / "rooflean_emit"
+  let appSib? := (← IO.appPath).parent.map (· / "rooflean_emit")
+  let emitBin ← do
+    if (← repoBin.pathExists) then pure repoBin
+    else match appSib? with
+      | some sib => if (← sib.pathExists) then pure sib else pure repoBin
+      | none => pure repoBin
+  assertTrue (← emitBin.pathExists) s!"rooflean_emit binary exists at {emitBin}"
+  IO.FS.withTempDir fun tmpDir => do
+    let coOutDir := tmpDir / "verified_co"
+    let manifestPath := tmpDir / "manifest" / "cert_manifest.json"
+    let out ← IO.Process.output {
+      cmd := emitBin.toString
+      args := #["--all", "--out", coOutDir.toString, "--manifest", manifestPath.toString]
+      cwd := some repoRoot
+    }
+    assertEq out.exitCode (0 : UInt32) s!"rooflean_emit --manifest exit 0: {out.stderr}"
+    assertTrue (← manifestPath.pathExists) s!"manifest exists at {manifestPath}"
+    let rawJson ← IO.FS.readFile manifestPath
+    let doc ← match Lean.Json.parse rawJson with
+      | .ok j => pure j
+      | .error e => throw (IO.userError s!"Manifest JSON parse error: {e}")
+    let schemaVer := ((doc.getObjVal? "schema_version").toOption.bind fun v => (v.getNat?).toOption).getD 0
+    assertEq schemaVer 1 "manifest schema_version"
+    let kernelCount := ((doc.getObjVal? "kernel_count").toOption.bind fun v => (v.getNat?).toOption).getD 0
+    assertEq kernelCount 11 "manifest kernel_count"
+    let kernels ← match (doc.getObjVal? "kernels").toOption.bind fun v => (v.getArr?).toOption with
+      | some arr => pure arr
+      | none => throw (IO.userError "Manifest missing kernels array")
+    assertEq kernels.size 11 "manifest kernels.size"
+    for entry in kernels do
+      let slug := ((entry.getObjVal? "slug").toOption.bind fun v => (v.getStr?).toOption).getD "<missing>"
+      let outPathStr ← match (entry.getObjVal? "out_path").toOption.bind fun v => (v.getStr?).toOption with
+        | some s => pure s
+        | none => throw (IO.userError s!"{slug}: missing out_path")
+      let coSha := ((entry.getObjVal? "co_sha256").toOption.bind fun v => (v.getStr?).toOption).getD ""
+      let kdSha := ((entry.getObjVal? "kd_sha256").toOption.bind fun v => (v.getStr?).toOption).getD ""
+      assertTrue (isLowerHex64 coSha) s!"{slug}: valid 64-hex co_sha256"
+      assertTrue (isLowerHex64 kdSha) s!"{slug}: valid 64-hex kd_sha256"
+      let actualCoBytes ← IO.FS.readBinFile (System.FilePath.mk outPathStr)
+      assertEq coSha (sha256Hex actualCoBytes) s!"{slug}: co_sha256 matches on-disk .co"
+      let decRate := ((entry.getObjVal? "decode_rate").toOption.bind fun v => (v.getNum?).toOption).map (·.toFloat)
+      assertEq decRate (some 1.0) s!"{slug}: decode_rate == 1.0"
+      let mnemMatch := ((entry.getObjVal? "mnemonics_match").toOption.bind fun v => (v.getBool?).toOption).getD false
+      assertTrue mnemMatch s!"{slug}: mnemonics_match == true"
+      let scrBytes := ((entry.getObjVal? "scratch_bytes").toOption.bind fun v => (v.getNat?).toOption).getD 999
+      assertEq scrBytes 0 s!"{slug}: scratch_bytes == 0"
+      let rawInstrs := ((entry.getObjVal? "raw_instrs").toOption.bind fun v => (v.getNat?).toOption).getD 0
+      let optInstrs := ((entry.getObjVal? "opt_instrs").toOption.bind fun v => (v.getNat?).toOption).getD 0
+      assertTrue (optInstrs > 0 && optInstrs ≤ rawInstrs) s!"{slug}: 0 < opt_instrs ({optInstrs}) <= raw_instrs ({rawInstrs})"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
@@ -706,7 +768,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_official_rdna3_isa_table_provenance", testOfficialRdna3IsaTableProvenance),
   ("test_rdna3_official_xml_encoder_roundtrip", testRdna3OfficialXmlEncoderRoundtrip),
   ("test_encode_sound_matches_xml_emitter", testEncodeSoundMatchesXmlEmitter),
-  ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean)
+  ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean),
+  ("test_emit_certification_manifest", testEmitCertificationManifest)
 ]
 
 end RoofLeanTool.Tests

@@ -6,6 +6,7 @@ Released under Apache 2.0 license.
 module
 
 public import RoofLean.Lang.BlockCoalesce
+public import RoofLean.Lang.BlockCoalesceWg
 public import RoofLean.Lang.CompileSound
 public import RoofLean.Lang.Complexity
 public import RoofLean.Lang.Semantics
@@ -87,6 +88,12 @@ theorem compiledOptimized_bvExec_iff {W : Nat} (vk : VerifiedKernel)
     (st₀ stF : BvWaveState W) :
     BvCfgExec vk.compiled st₀ stF ↔ BvFallthroughCfgExec vk.compiledOptimized st₀ stF :=
   elideFallthrough_preserves_bvCfgExec vk.kernel st₀ stF
+
+/-- Machine-checked proof that fallthrough elision preserves schedule-universal multi-wave CFG semantics. -/
+theorem compiledOptimized_bvWgExec_iff {NW W : Nat} (vk : VerifiedKernel)
+    (st₀ stF : BvWorkgroupState NW W) :
+    BvWgExec vk.compiled st₀ stF ↔ BvWgFallthroughExec vk.compiledOptimized st₀ stF :=
+  elideFallthrough_preserves_bvWgExec vk.kernel st₀ stF
 
 /-- Machine-checked proof of zero scratch spill bytes in the optimized binary. -/
 theorem compiledOptimized_zeroSpill (vk : VerifiedKernel) :

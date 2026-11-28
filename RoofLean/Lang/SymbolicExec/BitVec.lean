@@ -320,12 +320,34 @@ theorem updWmma_vgprs_out {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc 
     exact updVgprRange_vgprs_out st _ hout l
   · simp [hW]
 
+theorem updWmma_vgprs_in_v (st : BvWaveState 32) {b c : Nat} {srcA srcB accSrc : GRegSpan}
+    {r : Nat} (hlo : b ≤ r) (hhi : r < b + 8) (l : Fin 32) :
+    (st.updWmma (GRegSpan.v b c) srcA srcB accSrc).vgprs l r =
+      wmmaDot16Bf16F32
+        (fun k => wmmaExtractBf16 st.vgprs (wmmaRowOf l (r - b)) srcA.base k.val)
+        (fun k => wmmaExtractBf16 st.vgprs (wmmaColOf l) srcB.base k.val)
+        (bvReadSpanDword st accSrc l (r - b)) :=
+  updWmma_vgprs_in st rfl hlo hhi l
+
+theorem updWmma_vgprs_out_v {W : Nat} (st : BvWaveState W) {b c : Nat} {srcA srcB accSrc : GRegSpan}
+    {r : Nat} (hout : r < b ∨ b + 8 ≤ r) (l : Fin W) :
+    (st.updWmma (GRegSpan.v b c) srcA srcB accSrc).vgprs l r = st.vgprs l r :=
+  updWmma_vgprs_out st rfl hout l
+
 theorem updWmma_sgprs {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
     (hvd : vdst.kind = .vgpr) (r : Nat) :
     (st.updWmma vdst srcA srcB accSrc).sgprs r = st.sgprs r := by
   unfold BvWaveState.updWmma execWmma16x16x16Bf16
   by_cases hW : W = 32
   · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_sgprs ..
+  · simp [hW]
+
+theorem updWmma_agprs {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
+    (hvd : vdst.kind = .vgpr) (l : Fin W) (r : Nat) :
+    (st.updWmma vdst srcA srcB accSrc).agprs l r = st.agprs l r := by
+  unfold BvWaveState.updWmma execWmma16x16x16Bf16
+  by_cases hW : W = 32
+  · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_agprs ..
   · simp [hW]
 
 theorem updWmma_hbm {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
@@ -367,6 +389,8 @@ theorem updHbm_sgprs {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32
     (st.updHbm m).sgprs r = st.sgprs r := rfl
 theorem updHbm_vgprs {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) (l : Fin W) (r : Nat) :
     (st.updHbm m).vgprs l r = st.vgprs l r := rfl
+theorem updHbm_agprs {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) (l : Fin W) (r : Nat) :
+    (st.updHbm m).agprs l r = st.agprs l r := rfl
 theorem updHbm_lds {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) (a : Nat) :
     (st.updHbm m).lds a = st.lds a := rfl
 theorem updHbm_kernarg {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) (a : Nat) :
@@ -382,6 +406,8 @@ theorem updLds_sgprs {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) (r :
     (st.updLds m).sgprs r = st.sgprs r := rfl
 theorem updLds_vgprs {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) (l : Fin W) (r : Nat) :
     (st.updLds m).vgprs l r = st.vgprs l r := rfl
+theorem updLds_agprs {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) (l : Fin W) (r : Nat) :
+    (st.updLds m).agprs l r = st.agprs l r := rfl
 theorem updLds_hbm {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) (a : BitVec 64) :
     (st.updLds m).hbm a = st.hbm a := rfl
 theorem updLds_kernarg {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) (a : Nat) :
@@ -394,6 +420,8 @@ theorem updScc_sgprs {W : Nat} (st : BvWaveState W) (b : Bool) (r : Nat) :
     (st.updScc b).sgprs r = st.sgprs r := rfl
 theorem updScc_vgprs {W : Nat} (st : BvWaveState W) (b : Bool) (l : Fin W) (r : Nat) :
     (st.updScc b).vgprs l r = st.vgprs l r := rfl
+theorem updScc_agprs {W : Nat} (st : BvWaveState W) (b : Bool) (l : Fin W) (r : Nat) :
+    (st.updScc b).agprs l r = st.agprs l r := rfl
 theorem updScc_hbm {W : Nat} (st : BvWaveState W) (b : Bool) (a : BitVec 64) :
     (st.updScc b).hbm a = st.hbm a := rfl
 theorem updScc_lds {W : Nat} (st : BvWaveState W) (b : Bool) (a : Nat) :
@@ -401,24 +429,53 @@ theorem updScc_lds {W : Nat} (st : BvWaveState W) (b : Bool) (a : Nat) :
 theorem updScc_kernarg {W : Nat} (st : BvWaveState W) (b : Bool) (a : Nat) :
     (st.updScc b).kernarg a = st.kernarg a := rfl
 
--- Bare-function field-preservation lemmas (`hbm` and `lds`) for O(1) `evalPremise` peeling:
+-- Bare-function field-preservation lemmas (`sgprs`, `vgprs`, `agprs`, `hbm`, `lds`, `kernarg`) for O(1) peeling:
+theorem updSgpr_vgprs_fn {W : Nat} (st : BvWaveState W) (dst : Nat) (v : BitVec 32) :
+    (st.updSgpr dst v).vgprs = st.vgprs := rfl
+theorem updSgpr_agprs_fn {W : Nat} (st : BvWaveState W) (dst : Nat) (v : BitVec 32) :
+    (st.updSgpr dst v).agprs = st.agprs := rfl
 theorem updSgpr_hbm_fn {W : Nat} (st : BvWaveState W) (dst : Nat) (v : BitVec 32) :
     (st.updSgpr dst v).hbm = st.hbm := rfl
 theorem updSgpr_lds_fn {W : Nat} (st : BvWaveState W) (dst : Nat) (v : BitVec 32) :
     (st.updSgpr dst v).lds = st.lds := rfl
+theorem updSgpr_kernarg_fn {W : Nat} (st : BvWaveState W) (dst : Nat) (v : BitVec 32) :
+    (st.updSgpr dst v).kernarg = st.kernarg := rfl
 
+theorem updSgprRange_vgprs_fn {W : Nat} (st : BvWaveState W) (sdst cnt baseAddr : Nat) :
+    (st.updSgprRange sdst cnt baseAddr).vgprs = st.vgprs :=
+  (updSgprRange_foldl_fields st.kernarg sdst baseAddr (List.range cnt) st).1
+theorem updSgprRange_agprs_fn {W : Nat} (st : BvWaveState W) (sdst cnt baseAddr : Nat) :
+    (st.updSgprRange sdst cnt baseAddr).agprs = st.agprs :=
+  (updSgprRange_foldl_fields st.kernarg sdst baseAddr (List.range cnt) st).2.1
 theorem updSgprRange_hbm_fn {W : Nat} (st : BvWaveState W) (sdst cnt baseAddr : Nat) :
     (st.updSgprRange sdst cnt baseAddr).hbm = st.hbm :=
   (updSgprRange_foldl_fields st.kernarg sdst baseAddr (List.range cnt) st).2.2.1
 theorem updSgprRange_lds_fn {W : Nat} (st : BvWaveState W) (sdst cnt baseAddr : Nat) :
     (st.updSgprRange sdst cnt baseAddr).lds = st.lds :=
   (updSgprRange_foldl_fields st.kernarg sdst baseAddr (List.range cnt) st).2.2.2.1
+theorem updSgprRange_kernarg_fn {W : Nat} (st : BvWaveState W) (sdst cnt baseAddr : Nat) :
+    (st.updSgprRange sdst cnt baseAddr).kernarg = st.kernarg :=
+  (updSgprRange_foldl_fields st.kernarg sdst baseAddr (List.range cnt) st).2.2.2.2.1
 
+theorem updVgpr_sgprs_fn {W : Nat} (st : BvWaveState W) (reg : Nat) (val : Fin W → BitVec 32) :
+    (st.updVgpr reg val).sgprs = st.sgprs := rfl
+theorem updVgpr_agprs_fn {W : Nat} (st : BvWaveState W) (reg : Nat) (val : Fin W → BitVec 32) :
+    (st.updVgpr reg val).agprs = st.agprs := rfl
 theorem updVgpr_hbm_fn {W : Nat} (st : BvWaveState W) (reg : Nat) (val : Fin W → BitVec 32) :
     (st.updVgpr reg val).hbm = st.hbm := rfl
 theorem updVgpr_lds_fn {W : Nat} (st : BvWaveState W) (reg : Nat) (val : Fin W → BitVec 32) :
     (st.updVgpr reg val).lds = st.lds := rfl
+theorem updVgpr_kernarg_fn {W : Nat} (st : BvWaveState W) (reg : Nat) (val : Fin W → BitVec 32) :
+    (st.updVgpr reg val).kernarg = st.kernarg := rfl
 
+theorem updVgprRange_sgprs_fn {W : Nat} (st : BvWaveState W) (vbase cnt : Nat)
+    (vals : Fin W → Nat → BitVec 32) :
+    (st.updVgprRange vbase cnt vals).sgprs = st.sgprs :=
+  (updVgprRange_foldl_fields vbase vals (List.range cnt) st).1
+theorem updVgprRange_agprs_fn {W : Nat} (st : BvWaveState W) (vbase cnt : Nat)
+    (vals : Fin W → Nat → BitVec 32) :
+    (st.updVgprRange vbase cnt vals).agprs = st.agprs :=
+  (updVgprRange_foldl_fields vbase vals (List.range cnt) st).2.1
 theorem updVgprRange_hbm_fn {W : Nat} (st : BvWaveState W) (vbase cnt : Nat)
     (vals : Fin W → Nat → BitVec 32) :
     (st.updVgprRange vbase cnt vals).hbm = st.hbm :=
@@ -427,6 +484,26 @@ theorem updVgprRange_lds_fn {W : Nat} (st : BvWaveState W) (vbase cnt : Nat)
     (vals : Fin W → Nat → BitVec 32) :
     (st.updVgprRange vbase cnt vals).lds = st.lds :=
   (updVgprRange_foldl_fields vbase vals (List.range cnt) st).2.2.2.1
+theorem updVgprRange_kernarg_fn {W : Nat} (st : BvWaveState W) (vbase cnt : Nat)
+    (vals : Fin W → Nat → BitVec 32) :
+    (st.updVgprRange vbase cnt vals).kernarg = st.kernarg :=
+  (updVgprRange_foldl_fields vbase vals (List.range cnt) st).2.2.2.2.1
+
+theorem updWmma_sgprs_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
+    (hvd : vdst.kind = .vgpr) :
+    (st.updWmma vdst srcA srcB accSrc).sgprs = st.sgprs := by
+  unfold BvWaveState.updWmma execWmma16x16x16Bf16
+  by_cases hW : W = 32
+  · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_sgprs_fn ..
+  · simp [hW]
+
+theorem updWmma_agprs_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
+    (hvd : vdst.kind = .vgpr) :
+    (st.updWmma vdst srcA srcB accSrc).agprs = st.agprs := by
+  unfold BvWaveState.updWmma execWmma16x16x16Bf16
+  by_cases hW : W = 32
+  · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_agprs_fn ..
+  · simp [hW]
 
 theorem updWmma_hbm_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
     (hvd : vdst.kind = .vgpr) :
@@ -444,14 +521,48 @@ theorem updWmma_lds_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : G
   · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_lds_fn ..
   · simp [hW]
 
+theorem updWmma_kernarg_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
+    (hvd : vdst.kind = .vgpr) :
+    (st.updWmma vdst srcA srcB accSrc).kernarg = st.kernarg := by
+  unfold BvWaveState.updWmma execWmma16x16x16Bf16
+  by_cases hW : W = 32
+  · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_kernarg_fn ..
+  · simp [hW]
+
+theorem updHbm_sgprs_fn {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) :
+    (st.updHbm m).sgprs = st.sgprs := rfl
+theorem updHbm_vgprs_fn {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) :
+    (st.updHbm m).vgprs = st.vgprs := rfl
+theorem updHbm_agprs_fn {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) :
+    (st.updHbm m).agprs = st.agprs := rfl
 theorem updHbm_lds_fn {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) :
     (st.updHbm m).lds = st.lds := rfl
+theorem updHbm_kernarg_fn {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) :
+    (st.updHbm m).kernarg = st.kernarg := rfl
+
+theorem updLds_sgprs_fn {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) :
+    (st.updLds m).sgprs = st.sgprs := rfl
+theorem updLds_vgprs_fn {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) :
+    (st.updLds m).vgprs = st.vgprs := rfl
+theorem updLds_agprs_fn {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) :
+    (st.updLds m).agprs = st.agprs := rfl
 theorem updLds_hbm_fn {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) :
     (st.updLds m).hbm = st.hbm := rfl
+theorem updLds_kernarg_fn {W : Nat} (st : BvWaveState W) (m : Nat → BitVec 32) :
+    (st.updLds m).kernarg = st.kernarg := rfl
+
+theorem updScc_sgprs_fn {W : Nat} (st : BvWaveState W) (b : Bool) :
+    (st.updScc b).sgprs = st.sgprs := rfl
+theorem updScc_vgprs_fn {W : Nat} (st : BvWaveState W) (b : Bool) :
+    (st.updScc b).vgprs = st.vgprs := rfl
+theorem updScc_agprs_fn {W : Nat} (st : BvWaveState W) (b : Bool) :
+    (st.updScc b).agprs = st.agprs := rfl
 theorem updScc_hbm_fn {W : Nat} (st : BvWaveState W) (b : Bool) :
     (st.updScc b).hbm = st.hbm := rfl
 theorem updScc_lds_fn {W : Nat} (st : BvWaveState W) (b : Bool) :
     (st.updScc b).lds = st.lds := rfl
+theorem updScc_kernarg_fn {W : Nat} (st : BvWaveState W) (b : Bool) :
+    (st.updScc b).kernarg = st.kernarg := rfl
 
 theorem abiInitBvWaveState_lds_fn {W : Nat} (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (ka : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :

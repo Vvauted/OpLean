@@ -39,6 +39,7 @@ public import RoofLean.Lang.MachineSemCore
 public import RoofLean.Lang.MachineSem
 public import RoofLean.Lang.BitVecMachineSem
 public import RoofLean.Lang.BlockCoalesce
+public import RoofLean.Lang.BlockCoalesceWg
 public import RoofLean.Lang.WorkgroupSem
 public import RoofLean.Lang.CompileSemSound
 public import RoofLean.Lang.Verified
@@ -46,6 +47,7 @@ public import RoofLean.Lang.Syntax
 public import RoofLean.Lang.SymbolicExec.Word
 public import RoofLean.Lang.SymbolicExec.BvFrame
 public import RoofLean.Lang.SymbolicExec.MemRep
+public import RoofLean.Lang.SymbolicExec.Workgroup
 public import RoofLean.Lang.Tactic
 public import RoofLean.Examples.SwizzledTranspose
 public import RoofLean.Examples.TiledMfmaGemm
@@ -56,3 +58,5 @@ public import RoofLean.Examples.SwizzledTransposeRdna3
 public import RoofLean.Examples.WmmaGemmRdna3
 public import RoofLean.Examples.TiledWmmaGemmRdna3
 public import RoofLean.Examples.IndustrialWmmaGemmRdna3
+public import RoofLean.Examples.SwizzledTransposeMultiWaveRdna3
+public import RoofLean.Examples.FusedFmaReduceRdna3

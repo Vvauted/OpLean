@@ -12,6 +12,7 @@ public import RoofLean.Lang.SymbolicExec.Word
 public import RoofLean.Lang.SymbolicExec.BvFrame
 public import RoofLean.Lang.SymbolicExec.MemRep
 public import RoofLean.Lang.SymbolicExec.BitVec
+public import RoofLean.Lang.SymbolicExec.Workgroup
 
 /-!
 # Proof Automation Tactics for `RoofLean.Lang` (`RoofLean.Lang.Tactic`)
@@ -31,6 +32,9 @@ Exported tactics:
 * `roof_layout` — decomposes & checks `GLayoutSafe` and `GRealizable` MI300X constraints.
 * `roof_vc` / `roof_vc_loop inv` — structural Hoare/WP automation on `GTotalContract`.
 * `roof_asymptotic` — applies asymptotic big-O / little-o / Roofline lemmas.
+* `roof_bv_peel`, `roof_wg_exec`, `roof_wg_split`, `roof_wg_loop`, `roof_wg_pingpong`,
+  `roof_wg_if`, `roof_wg_frame` — schedule-universal multi-wave bitvector automation
+  (`RoofLean.Lang.SymbolicExec.Workgroup`).
 -/
 
 public meta section

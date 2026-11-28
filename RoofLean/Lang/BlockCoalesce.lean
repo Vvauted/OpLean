@@ -620,7 +620,7 @@ private lemma execBvFallthrough_dropTrailingBranch {W : Nat} (nid : Nat)
           simpa [dropTrailingBranch, execBvFallthroughBlockInstrs, execBvBlockInstrs] using
             ih (execBvInstr _ st) ht'
 
-private lemma execBvBlock_elide_eq {W : Nat} (prog : Cdna3Program)
+theorem execBvBlock_elide_eq {W : Nat} (prog : Cdna3Program)
     (hTerm : ∀ b ∈ prog.blocks, EndsInTermOrBranch b.instrs)
     (pc : Nat) (st : BvWaveState W) (bOrig bElide : Cdna3Block)
     (hOrig : prog.blocks[pc]? = some bOrig)
@@ -646,7 +646,7 @@ private lemma execBvBlock_elide_eq {W : Nat} (prog : Cdna3Program)
       rw [hNxtE]
       exact execBvFallthrough_dropTrailingBranch nb.id bOrig.instrs st hbTerm
 
-private lemma bvCfgSteps_iff_fallthrough {W : Nat} (prog : Cdna3Program)
+theorem bvCfgSteps_iff_fallthrough {W : Nat} (prog : Cdna3Program)
     (hTerm : ∀ b ∈ prog.blocks, EndsInTermOrBranch b.instrs)
     (pc₀ : Nat) (st₀ : BvWaveState W) (pcF : Nat) (stF : BvWaveState W) :
     BvCfgSteps prog pc₀ st₀ pcF stF ↔

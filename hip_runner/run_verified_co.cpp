@@ -199,6 +199,18 @@ struct alignas(8) WmmaGemmRdna3Args {
 static_assert(sizeof(WmmaGemmRdna3Args) == 24,
               "WmmaGemmRdna3 kernarg ABI must be 24 bytes");
 
+// Exact AMDHSA 40-byte kernarg ABI verified by FusedFmaReduceRdna3.abi_valid
+struct alignas(8) FusedFmaReduceRdna3Args {
+  void* a_ptr;
+  void* b_ptr;
+  void* c_ptr;
+  void* out_ptr;
+  std::uint32_t mode;
+  std::uint32_t n_ctas;
+};
+static_assert(sizeof(FusedFmaReduceRdna3Args) == 40,
+              "FusedFmaReduceRdna3 kernarg ABI must be 40 bytes");
+
 inline std::uint16_t floatToBf16Exact(float f) {
   std::uint32_t u = 0;
   std::memcpy(&u, &f, sizeof(u));
@@ -854,6 +866,175 @@ bool verifyIndustrialWmmaGemmRdna3(const std::string& coPath) {
   return ok;
 }
 
+bool verifySwizzledTranspose64Rdna3(const std::string& coPath) {
+  constexpr std::uint32_t M = 256u;
+  constexpr std::uint32_t N = 256u;
+  const std::size_t elems = static_cast<std::size_t>(M) * N;
+  const std::size_t bytes = elems * sizeof(std::uint32_t);
+  std::vector<std::uint32_t> hIn(elems);
+  std::vector<std::uint32_t> hOut(elems, 0u);
+  for (std::size_t i = 0; i < elems; ++i) {
+    hIn[i] = static_cast<std::uint32_t>(i * 2654435761u) ^ 0xA5A55A5Au;
+  }
+
+  void* dIn = nullptr;
+  void* dOut = nullptr;
+  HIP_CHECK(hipMalloc(&dIn, bytes));
+  HIP_CHECK(hipMalloc(&dOut, bytes));
+  HIP_CHECK(hipMemcpy(dIn, hIn.data(), bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(dOut, 0, bytes));
+
+  hipModule_t mod = nullptr;
+  hipFunction_t fn = loadKernelFunction(coPath, "SwizzledTransposeMultiWaveRdna3", &mod);
+
+  hipEvent_t evStart = nullptr, evStop = nullptr;
+  HIP_CHECK(hipEventCreate(&evStart));
+  HIP_CHECK(hipEventCreate(&evStop));
+
+  SwizzledTransposeRdna3Args args{dIn, dOut, M, N};
+  std::size_t argSize = sizeof(args);
+  void* config[] = {
+      HIP_LAUNCH_PARAM_BUFFER_POINTER,
+      &args,
+      HIP_LAUNCH_PARAM_BUFFER_SIZE,
+      &argSize,
+      HIP_LAUNCH_PARAM_END,
+  };
+
+  HIP_CHECK(hipEventRecord(evStart, nullptr));
+  HIP_CHECK(hipModuleLaunchKernel(fn, N / 64u, M / 64u, 1u, 128u, 1u, 1u,
+                                  0u, nullptr, nullptr, config));
+  HIP_CHECK(hipEventRecord(evStop, nullptr));
+  HIP_CHECK(hipEventSynchronize(evStop));
+  float ms = 0.0f;
+  HIP_CHECK(hipEventElapsedTime(&ms, evStart, evStop));
+  HIP_CHECK(hipMemcpy(hOut.data(), dOut, bytes, hipMemcpyDeviceToHost));
+
+  for (std::uint32_t r = 0; r < M; ++r) {
+    for (std::uint32_t c = 0; c < N; ++c) {
+      std::uint32_t got = hOut[static_cast<std::size_t>(c) * M + r];
+      std::uint32_t expected = hIn[static_cast<std::size_t>(r) * N + c];
+      if (got != expected) {
+        std::cerr << "[FAIL] SwizzledTransposeMultiWaveRdna3 (" << r << "," << c
+                  << ") got=0x" << std::hex << got << " expected=0x"
+                  << expected << std::dec << "\n";
+        HIP_CHECK(hipEventDestroy(evStart));
+        HIP_CHECK(hipEventDestroy(evStop));
+        HIP_CHECK(hipModuleUnload(mod));
+        HIP_CHECK(hipFree(dIn));
+        HIP_CHECK(hipFree(dOut));
+        return false;
+      }
+    }
+  }
+
+  HIP_CHECK(hipEventDestroy(evStart));
+  HIP_CHECK(hipEventDestroy(evStop));
+  HIP_CHECK(hipModuleUnload(mod));
+  HIP_CHECK(hipFree(dIn));
+  HIP_CHECK(hipFree(dOut));
+  std::cout << "[PASS] SwizzledTransposeMultiWaveRdna3 (" << M << "x" << N
+            << ", 4-wave 128T, 64x64 XOR swizzle, elapsed=" << ms
+            << " ms) verified against Lean spec\n";
+  return true;
+}
+
+bool verifyFusedFmaReduceRdna3(const std::string& coPath) {
+  constexpr std::uint32_t G = 8u;
+  constexpr std::uint32_t ctaThreads = 128u;
+  constexpr std::uint32_t N = G * ctaThreads;
+  const std::size_t bytes = static_cast<std::size_t>(N) * sizeof(float);
+
+  std::vector<float> hA(N), hB(N), hC(N), hOut(N, 0.0f);
+  for (std::uint32_t i = 0; i < N; ++i) {
+    hA[i] = static_cast<float>((i % 5u) + 1u);
+    hB[i] = static_cast<float>(((i * 3u) % 4u) + 1u);
+    hC[i] = static_cast<float>(((i * 5u) % 5u) + 1u);
+  }
+
+  void *dA = nullptr, *dB = nullptr, *dC = nullptr, *dOut = nullptr;
+  HIP_CHECK(hipMalloc(&dA, bytes));
+  HIP_CHECK(hipMalloc(&dB, bytes));
+  HIP_CHECK(hipMalloc(&dC, bytes));
+  HIP_CHECK(hipMalloc(&dOut, bytes));
+  HIP_CHECK(hipMemcpy(dA, hA.data(), bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(dB, hB.data(), bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(dC, hC.data(), bytes, hipMemcpyHostToDevice));
+
+  hipModule_t mod = nullptr;
+  hipFunction_t fn = loadKernelFunction(coPath, "FusedFmaReduceRdna3", &mod);
+
+  hipEvent_t evStart = nullptr, evStop = nullptr;
+  HIP_CHECK(hipEventCreate(&evStart));
+  HIP_CHECK(hipEventCreate(&evStop));
+
+  float msMode1 = 0.0f;
+  float msMode0 = 0.0f;
+  bool ok = true;
+
+  for (std::uint32_t mode : {1u, 0u}) {
+    HIP_CHECK(hipMemset(dOut, 0, bytes));
+    FusedFmaReduceRdna3Args args{dA, dB, dC, dOut, mode, G};
+    std::size_t argSize = sizeof(args);
+    void* config[] = {
+        HIP_LAUNCH_PARAM_BUFFER_POINTER,
+        &args,
+        HIP_LAUNCH_PARAM_BUFFER_SIZE,
+        &argSize,
+        HIP_LAUNCH_PARAM_END,
+    };
+
+    HIP_CHECK(hipEventRecord(evStart, nullptr));
+    HIP_CHECK(hipModuleLaunchKernel(fn, G, 1u, 1u, ctaThreads, 1u, 1u,
+                                    0u, nullptr, nullptr, config));
+    HIP_CHECK(hipEventRecord(evStop, nullptr));
+    HIP_CHECK(hipEventSynchronize(evStop));
+    float ms = 0.0f;
+    HIP_CHECK(hipEventElapsedTime(&ms, evStart, evStop));
+    if (mode == 1u) {
+      msMode1 = ms;
+    } else {
+      msMode0 = ms;
+    }
+    HIP_CHECK(hipMemcpy(hOut.data(), dOut, bytes, hipMemcpyDeviceToHost));
+
+    for (std::uint32_t wg = 0; wg < G && ok; ++wg) {
+      float ctaSum = 0.0f;
+      for (std::uint32_t t = 0; t < ctaThreads; ++t) {
+        std::size_t idx = static_cast<std::size_t>(wg) * ctaThreads + t;
+        ctaSum += hA[idx] * hB[idx] + hC[idx];
+      }
+      for (std::uint32_t t = 0; t < ctaThreads; ++t) {
+        std::size_t idx = static_cast<std::size_t>(wg) * ctaThreads + t;
+        float expected = (mode != 0u) ? ctaSum : (hA[idx] * hB[idx] + hC[idx]);
+        std::uint32_t gotBits = floatToBits(hOut[idx]);
+        std::uint32_t expBits = floatToBits(expected);
+        if (gotBits != expBits) {
+          std::cerr << "[FAIL] FusedFmaReduceRdna3 (mode=" << mode << ", idx=" << idx
+                    << ") got=" << hOut[idx] << " (0x" << std::hex << gotBits
+                    << ") expected=" << expected << " (0x" << expBits << std::dec << ")\n";
+          ok = false;
+          break;
+        }
+      }
+    }
+  }
+
+  HIP_CHECK(hipEventDestroy(evStart));
+  HIP_CHECK(hipEventDestroy(evStop));
+  HIP_CHECK(hipModuleUnload(mod));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  HIP_CHECK(hipFree(dC));
+  HIP_CHECK(hipFree(dOut));
+  if (ok) {
+    std::cout << "[PASS] FusedFmaReduceRdna3 (G=" << G << ", N=" << N
+              << ", 4-wave 128T, mode=1 butterfly=" << msMode1
+              << " ms, mode=0 elemwise=" << msMode0 << " ms) bit-exact match\n";
+  }
+  return ok;
+}
+
 bool detectDeviceInfo(int dev, std::string& outName, std::string& outArch) {
   outName.clear();
   outArch.clear();
@@ -894,7 +1075,7 @@ void printUsage(const char* argv0) {
   std::cerr << "Usage:\n"
             << "  " << argv0 << " [--device <id>] --all-dir <dir>\n"
             << "  " << argv0
-            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3|tiled_wmma_gemm_rdna3|industrial_wmma_gemm_rdna3> --co <path>\n";
+            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3|tiled_wmma_gemm_rdna3|industrial_wmma_gemm_rdna3|swizzled_transpose_64_rdna3|fused_fma_reduce_rdna3> --co <path>\n";
 }
 
 }  // namespace
@@ -988,6 +1169,8 @@ int main(int argc, char** argv) {
     ok &= verifyWmmaGemmRdna3((base / "wmma_gemm_rdna3_verified.co").string());
     ok &= verifyTiledWmmaGemmRdna3((base / "tiled_wmma_gemm_rdna3_verified.co").string());
     ok &= verifyIndustrialWmmaGemmRdna3((base / "industrial_wmma_gemm_rdna3_verified.co").string());
+    ok &= verifySwizzledTranspose64Rdna3((base / "swizzled_transpose_64_rdna3_verified.co").string());
+    ok &= verifyFusedFmaReduceRdna3((base / "fused_fma_reduce_rdna3_verified.co").string());
   } else if (kernelName == "all_reduce_rdna3") {
     ok = verifyAllReduceRdna3(coPath);
   } else if (kernelName == "swizzled_transpose_rdna3") {
@@ -998,6 +1181,10 @@ int main(int argc, char** argv) {
     ok = verifyTiledWmmaGemmRdna3(coPath);
   } else if (kernelName == "industrial_wmma_gemm_rdna3") {
     ok = verifyIndustrialWmmaGemmRdna3(coPath);
+  } else if (kernelName == "swizzled_transpose_64_rdna3") {
+    ok = verifySwizzledTranspose64Rdna3(coPath);
+  } else if (kernelName == "fused_fma_reduce_rdna3") {
+    ok = verifyFusedFmaReduceRdna3(coPath);
   } else {
     std::cerr << "[run_verified_co] Unsupported kernel: " << kernelName << "\n";
     printUsage(argv[0]);

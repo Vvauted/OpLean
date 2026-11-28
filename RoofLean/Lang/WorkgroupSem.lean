@@ -126,6 +126,21 @@ theorem applyWaveResult_waves_ne {NW W : Nat} (st : BvWorkgroupState NW W) {w w'
     (applyWaveResult st w ws).waves w' = st.waves w' := by
   simp [applyWaveResult, hne]
 
+@[simp] theorem privOfWaveState_sgprs {W : Nat} (ws : BvWaveState W) :
+    (privOfWaveState ws).sgprs = ws.sgprs := rfl
+
+@[simp] theorem privOfWaveState_vgprs {W : Nat} (ws : BvWaveState W) :
+    (privOfWaveState ws).vgprs = ws.vgprs := rfl
+
+@[simp] theorem privOfWaveState_agprs {W : Nat} (ws : BvWaveState W) :
+    (privOfWaveState ws).agprs = ws.agprs := rfl
+
+@[simp] theorem privOfWaveState_scc {W : Nat} (ws : BvWaveState W) :
+    (privOfWaveState ws).scc = ws.scc := rfl
+
+@[simp] theorem privOfWaveState_waveView {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
+    privOfWaveState (waveView st w) = st.waves w := rfl
+
 /-- Initial hardware workgroup state configured by AMDHSA CP microcode for `NW` waves of width `W`:
 all waves share `hbm`, zeroed `lds`, `kernarg`, and initial scalar WG IDs; wave `w`, lane `l`
 receives flat local workitem ID `v[0] = BitVec.ofNat 32 (w.val * W + l.val)`. -/
@@ -152,6 +167,28 @@ def abiInitBvWorkgroupState (NW W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 →
 @[simp] theorem abiInitBvWorkgroupState_kernarg {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     (abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).kernarg = kernarg := rfl
+
+@[simp] theorem abiInitBvWorkgroupState_waves_sgprs {NW W : Nat} (abi : GAbiConfig)
+    (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
+    (w : Fin NW) :
+    ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).sgprs =
+      (abiInitBvWaveState W abi hbm kernarg wgX wgY wgZ).sgprs := rfl
+
+@[simp] theorem abiInitBvWorkgroupState_waves_vgprs {NW W : Nat} (abi : GAbiConfig)
+    (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
+    (w : Fin NW) (l : Fin W) (r : Nat) :
+    ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).vgprs l r =
+      if r == 0 then BitVec.ofNat 32 (w.val * W + l.val) else 0#32 := rfl
+
+@[simp] theorem abiInitBvWorkgroupState_waves_agprs {NW W : Nat} (abi : GAbiConfig)
+    (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
+    (w : Fin NW) (l : Fin W) (r : Nat) :
+    ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).agprs l r = 0#32 := rfl
+
+@[simp] theorem abiInitBvWorkgroupState_waves_scc {NW W : Nat} (abi : GAbiConfig)
+    (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
+    (w : Fin NW) :
+    ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).scc = false := rfl
 
 theorem waveView_abiInit {NW W : Nat} (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) (w : Fin NW) :
@@ -766,6 +803,14 @@ theorem roofWgWP_init {NW W : Nat} (k : GKernel) (st₀ : BvWorkgroupState NW W)
     ∃ stF, BvWgExec (compileKernel k) st₀ stF ∧ Q stF :=
   compileKernel_wg_exec_of_exists k st₀ hwp
 
+theorem roofWgWP_mono {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat} {s : GStmt}
+    {st : BvWorkgroupState NW W} {P Q : BvWorkgroupState NW W → Prop}
+    (h : RoofWgWP prog base exitId s st P) (hImpl : ∀ st', P st' → Q st') :
+    RoofWgWP prog base exitId s st Q := by
+  intro hm
+  obtain ⟨stF, hsteps, hp⟩ := h hm
+  exact ⟨stF, hsteps, hImpl stF hp⟩
+
 theorem roofWgWP_seq {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
     {s₁ s₂ : GStmt} {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
     (h : RoofWgWP prog base (base + compileStmtLen s₁) s₁ st
@@ -879,6 +924,128 @@ theorem roofWgWP_barrier {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
       simpa [execBvInstr] using h1)
     (fun _ => rfl) (fun _ => rfl)
   exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
+
+theorem roofWgWP_waitVm {NW W : Nat} {prog : Cdna3Program} {base exitId k : Nat}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} (h : Q st) :
+    RoofWgWP prog base exitId (.waitVm k) st Q := by
+  intro hm
+  have hep := wgEpochStep_of_readOnly (fun w => waveView st w)
+    (fun w => by
+      have h1 := compileStmtAux_bv_steps_atomicInstr (s := .waitVm k) rfl rfl hm (waveView st w)
+      simpa [execBvInstr] using h1)
+    (fun _ => rfl) (fun _ => rfl)
+  exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
+
+theorem roofWgWP_waitLgkm {NW W : Nat} {prog : Cdna3Program} {base exitId k : Nat}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} (h : Q st) :
+    RoofWgWP prog base exitId (.waitLgkm k) st Q := by
+  intro hm
+  have hep := wgEpochStep_of_readOnly (fun w => waveView st w)
+    (fun w => by
+      have h1 := compileStmtAux_bv_steps_atomicInstr (s := .waitLgkm k) rfl rfl hm (waveView st w)
+      simpa [execBvInstr] using h1)
+    (fun _ => rfl) (fun _ => rfl)
+  exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
+
+theorem roofWgWP_waitBoth {NW W : Nat} {prog : Cdna3Program} {base exitId vm lgkm : Nat}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} (h : Q st) :
+    RoofWgWP prog base exitId (.waitBoth vm lgkm) st Q := by
+  intro hm
+  have hep := wgEpochStep_of_readOnly (fun w => waveView st w)
+    (fun w => by
+      have h1 := compileStmtAux_bv_steps_atomicInstr (s := .waitBoth vm lgkm) rfl rfl hm (waveView st w)
+      simpa [execBvInstr] using h1)
+    (fun _ => rfl) (fun _ => rfl)
+  exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
+
+theorem roofWgWP_waitVs {NW W : Nat} {prog : Cdna3Program} {base exitId k : Nat}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} (h : Q st) :
+    RoofWgWP prog base exitId (.waitVs k) st Q := by
+  intro hm
+  have hep := wgEpochStep_of_readOnly (fun w => waveView st w)
+    (fun w => by
+      have h1 := compileStmtAux_bv_steps_atomicInstr (s := .waitVs k) rfl rfl hm (waveView st w)
+      simpa [execBvInstr] using h1)
+    (fun _ => rfl) (fun _ => rfl)
+  exact ⟨st, BvWgSteps.epoch hep (BvWgSteps.refl _ _), h⟩
+
+def dropSeq : Nat → GStmt → GStmt
+  | 0, s => s
+  | n + 1, .seq _ b => dropSeq n b
+  | _, s => s
+
+def takeSeqWith : Nat → GStmt → GStmt → GStmt
+  | 0, _, tail => tail
+  | n + 1, .seq a b, tail => .seq a (takeSeqWith n b tail)
+  | _, s, _ => s
+
+def hasSeqDepth : Nat → GStmt → Bool
+  | 0, _ => true
+  | n + 1, .seq _ b => hasSeqDepth n b
+  | _, _ => false
+
+theorem takeSeqWith_dropSeq_eq (n : Nat) (s : GStmt) (h : hasSeqDepth n s = true) :
+    takeSeqWith n s (dropSeq n s) = s := by
+  induction n generalizing s with
+  | zero => rfl
+  | succ k ih =>
+      cases s with
+      | seq a b => exact congrArg (GStmt.seq a) (ih b h)
+      | _ => simp [hasSeqDepth] at h
+
+theorem compileStmtAux_seq_assoc (base exitId : Nat) (a b c : GStmt) :
+    compileStmtAux base exitId (.seq (.seq a b) c) =
+      compileStmtAux base exitId (.seq a (.seq b c)) := by
+  simp only [compileStmtAux, compileStmtLen, List.append_assoc, Nat.add_assoc]
+
+def splitSeqAt : Nat → GStmt → GStmt × GStmt
+  | 0, s => (.skip, s)
+  | 1, .seq a b => (a, b)
+  | n + 2, .seq a b =>
+      let (p, t) := splitSeqAt (n + 1) b
+      (.seq a p, t)
+  | _, s => (s, .skip)
+
+theorem compileStmtAux_splitSeqAt (n base exitId : Nat) (s : GStmt)
+    (hn : 0 < n) (hd : hasSeqDepth n s = true) :
+    compileStmtAux base exitId (.seq (splitSeqAt n s).1 (splitSeqAt n s).2) =
+      compileStmtAux base exitId s := by
+  induction n generalizing base s with
+  | zero => omega
+  | succ k ih =>
+      cases k with
+      | zero =>
+          cases s with
+          | seq a b => rfl
+          | _ => simp [hasSeqDepth] at hd
+      | succ m =>
+          cases s with
+          | seq a b =>
+              have ihb := ih (base + compileStmtLen a) b (by omega) hd
+              have hassoc := compileStmtAux_seq_assoc base exitId a (splitSeqAt (m + 1) b).1 (splitSeqAt (m + 1) b).2
+              simp only [splitSeqAt] at hassoc ⊢
+              rw [hassoc]
+              simp only [compileStmtAux]
+              congr 1
+          | _ => simp [hasSeqDepth] at hd
+
+theorem roofWgWP_splitSeqAt {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    (n : Nat) (s : GStmt) (st : BvWorkgroupState NW W) {Q : BvWorkgroupState NW W → Prop}
+    (hn : 0 < n) (hd : hasSeqDepth n s = true)
+    (h : RoofWgWP prog base exitId (.seq (splitSeqAt n s).1 (splitSeqAt n s).2) st Q) :
+    RoofWgWP prog base exitId s st Q := by
+  intro hm
+  rw [← compileStmtAux_splitSeqAt n base exitId s hn hd] at hm
+  exact h hm
+
+theorem roofBvWP_splitSeqAt {W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    (n : Nat) (s : GStmt) (st : BvWaveState W) {Q : BvWaveState W → Prop}
+    (hn : 0 < n) (hd : hasSeqDepth n s = true)
+    (h : RoofBvWP prog base exitId (.seq (splitSeqAt n s).1 (splitSeqAt n s).2) st Q) :
+    RoofBvWP prog base exitId s st Q := by
+  intro hm
+  rw [← compileStmtAux_splitSeqAt n base exitId s hn hd] at hm
+  exact h hm
 
 /-- Lift independent single-wave `RoofBvWP` proofs whose post-states preserve `hbm` and `lds`
 into a schedule-universal `RoofWgWP` workgroup step. -/
@@ -1269,11 +1436,81 @@ theorem roofWgWP_of_hbmWrite {NW W : Nat} {prog : Cdna3Program} {base exitId : N
     BvWorkgroupState NW W :=
   { st with waves := fun w => { st.waves w with scc := b } }
 
+@[simp] theorem setAllWavesScc_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool) :
+    (setAllWavesScc st b).hbm = st.hbm := rfl
+
+@[simp] theorem setAllWavesScc_lds {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool) :
+    (setAllWavesScc st b).lds = st.lds := rfl
+
+@[simp] theorem setAllWavesScc_kernarg {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool) :
+    (setAllWavesScc st b).kernarg = st.kernarg := rfl
+
+@[simp] theorem setAllWavesScc_waves_sgprs {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
+    (w : Fin NW) : ((setAllWavesScc st b).waves w).sgprs = (st.waves w).sgprs := rfl
+
+@[simp] theorem setAllWavesScc_waves_vgprs {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
+    (w : Fin NW) : ((setAllWavesScc st b).waves w).vgprs = (st.waves w).vgprs := rfl
+
+@[simp] theorem setAllWavesScc_waves_agprs {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
+    (w : Fin NW) : ((setAllWavesScc st b).waves w).agprs = (st.waves w).agprs := rfl
+
+@[simp] theorem setAllWavesScc_waves_scc {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
+    (w : Fin NW) : ((setAllWavesScc st b).waves w).scc = b := rfl
+
+@[simp] theorem waveView_setAllWavesScc {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
+    (w : Fin NW) : waveView (setAllWavesScc st b) w = { waveView st w with scc := b } := rfl
+
 /-- Uniform workgroup state transformation applying `s_add_u32 iter, iter, 1` to every wave. -/
 @[inline] def bumpAllWavesIter {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
     BvWorkgroupState NW W :=
   { st with waves := fun w =>
       { st.waves w with sgprs := bvSetIdx (st.waves w).sgprs iter ((st.waves w).sgprs iter + 1#32) } }
+
+@[simp] theorem bumpAllWavesIter_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
+    (bumpAllWavesIter st iter).hbm = st.hbm := rfl
+
+@[simp] theorem bumpAllWavesIter_lds {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
+    (bumpAllWavesIter st iter).lds = st.lds := rfl
+
+@[simp] theorem bumpAllWavesIter_kernarg {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
+    (bumpAllWavesIter st iter).kernarg = st.kernarg := rfl
+
+@[simp] theorem bumpAllWavesIter_waves_sgprs {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat)
+    (w : Fin NW) :
+    ((bumpAllWavesIter st iter).waves w).sgprs =
+      bvSetIdx (st.waves w).sgprs iter ((st.waves w).sgprs iter + 1#32) := rfl
+
+@[simp] theorem bumpAllWavesIter_waves_sgprs_same {NW W : Nat} (st : BvWorkgroupState NW W)
+    (iter : Nat) (w : Fin NW) :
+    ((bumpAllWavesIter st iter).waves w).sgprs iter = (st.waves w).sgprs iter + 1#32 := by
+  simp [bumpAllWavesIter, bvSetIdx_same]
+
+@[simp] theorem bumpAllWavesIter_waves_sgprs_ne {NW W : Nat} (st : BvWorkgroupState NW W)
+    (iter : Nat) (w : Fin NW) {r : Nat} (hne : r ≠ iter) :
+    ((bumpAllWavesIter st iter).waves w).sgprs r = (st.waves w).sgprs r := by
+  simp [bumpAllWavesIter, bvSetIdx_of_ne _ _ hne]
+
+@[simp] theorem bumpAllWavesIter_waves_vgprs {NW W : Nat} (st : BvWorkgroupState NW W)
+    (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).vgprs = (st.waves w).vgprs := rfl
+
+@[simp] theorem bumpAllWavesIter_waves_agprs {NW W : Nat} (st : BvWorkgroupState NW W)
+    (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).agprs = (st.waves w).agprs := rfl
+
+@[simp, roof_simps] theorem bumpAllWavesIter_waves_scc {NW W : Nat} (st : BvWorkgroupState NW W)
+    (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).scc = (st.waves w).scc := rfl
+
+attribute [roof_simps]
+  waveView_hbm waveView_lds waveView_kernarg waveView_sgprs waveView_vgprs waveView_agprs waveView_scc
+  privOfWaveState_sgprs privOfWaveState_vgprs privOfWaveState_agprs privOfWaveState_scc privOfWaveState_waveView
+  abiInitBvWorkgroupState_hbm abiInitBvWorkgroupState_lds abiInitBvWorkgroupState_kernarg
+  abiInitBvWorkgroupState_waves_sgprs abiInitBvWorkgroupState_waves_vgprs
+  abiInitBvWorkgroupState_waves_agprs abiInitBvWorkgroupState_waves_scc
+  setAllWavesScc_hbm setAllWavesScc_lds setAllWavesScc_kernarg
+  setAllWavesScc_waves_sgprs setAllWavesScc_waves_vgprs setAllWavesScc_waves_agprs setAllWavesScc_waves_scc
+  waveView_setAllWavesScc
+  bumpAllWavesIter_hbm bumpAllWavesIter_lds bumpAllWavesIter_kernarg
+  bumpAllWavesIter_waves_sgprs bumpAllWavesIter_waves_sgprs_same bumpAllWavesIter_waves_sgprs_ne
+  bumpAllWavesIter_waves_vgprs bumpAllWavesIter_waves_agprs bumpAllWavesIter_waves_scc
 
 private theorem wgPingPong_loop_rem {NW W : Nat} {prog : Cdna3Program}
     {hdrId p0Id p1Id latchId epiId iter lim : Nat}
@@ -1416,6 +1653,305 @@ theorem compileStmtAux_wg_steps_pingPong {NW W : Nat} {prog : Cdna3Program} {bas
     wgPingPong_loop_rem hdrBlk latchBlk hmRest1.head rfl hmRest4.head rfl Inv n hStep' hDone n 0 stPr (Nat.zero_add n) hInv0
   obtain ⟨stF, hEpSteps, hp⟩ := hEpilog stN hInvN hmEp
   exact ⟨stF, hPrSteps.trans (hLoopSteps.trans hEpSteps), hp⟩
+
+theorem roofWgWP_pingPong {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {iter lim : Nat} {halfTrips : GDimExpr} {prolog phase0 phase1 epilog : GStmt}
+    (Inv : Nat → BvWorkgroupState NW W → Prop) (n : Nat) (st₀ : BvWorkgroupState NW W)
+    (hProlog : RoofWgWP prog base (base + compileStmtLen prolog) prolog st₀ (Inv 0))
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      (∀ w : Fin NW, (st.waves w).sgprs iter < (st.waves w).sgprs lim) ∧
+      RoofWgWP prog (base + compileStmtLen prolog + 1)
+        (base + compileStmtLen prolog + 1 + compileStmtLen phase0) phase0
+        (setAllWavesScc st true) (fun stM =>
+          RoofWgWP prog (base + compileStmtLen prolog + 1 + compileStmtLen phase0)
+            (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1)
+            phase1 stM (fun stN => Inv (i + 1) (bumpAllWavesIter stN iter))))
+    (hDone : ∀ st, Inv n st → ∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim)
+    {P : BvWorkgroupState NW W → Prop}
+    (hEpilog : ∀ stN, Inv n stN →
+      RoofWgWP prog
+        (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1 + 1)
+        exitId epilog (setAllWavesScc stN false) P) :
+    RoofWgWP prog base exitId (.pingPong tag iter lim halfTrips prolog phase0 phase1 epilog) st₀ P :=
+  fun hm => compileStmtAux_wg_steps_pingPong hm Inv n st₀ hProlog hStep hDone hEpilog
+
+private theorem wgForRange_loop_rem {NW W : Nat} {prog : Cdna3Program}
+    {hdrId bodyId latchId exitId iter lim : Nat}
+    (hdrBlk latchBlk : Cdna3Block)
+    (hhdr : prog.blocks[hdrId]? = some hdrBlk)
+    (hhdrIns : hdrBlk.instrs = [.sCmpLtU32 iter lim, .sCbranchScc1 bodyId, .sBranch exitId])
+    (hlatch : prog.blocks[latchId]? = some latchBlk)
+    (hlatchIns : latchBlk.instrs = [.sAddImm1U32 iter iter, .sBranch hdrId])
+    (Inv : Nat → BvWorkgroupState NW W → Prop) (n : Nat)
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      (∀ w : Fin NW, (st.waves w).sgprs iter < (st.waves w).sgprs lim) ∧
+      ∃ st', BvWgSteps prog bodyId (setAllWavesScc st true) latchId st' ∧
+             Inv (i + 1) (bumpAllWavesIter st' iter))
+    (hDone : ∀ st, Inv n st → ∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim) :
+    ∀ rem k st, k + rem = n → Inv k st →
+      ∃ stN, Inv n stN ∧ BvWgSteps prog hdrId st exitId (setAllWavesScc stN false) := by
+  intro rem
+  induction rem with
+  | zero =>
+      intro k st hkr hk
+      have hkn : k = n := by omega
+      subst hkn
+      have hge := hDone st hk
+      have hep : BvWgEpochStep prog hdrId exitId st (setAllWavesScc st false) := by
+        have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := hdrId) (nextPc := exitId) (st := st)
+          (fun w => { waveView st w with scc := false })
+          (fun w => by
+            have hgeW := hge w
+            have hex : execBvBlockInstrs hdrBlk.instrs (waveView st w) =
+                ({ waveView st w with scc := false }, some exitId) := by
+              simp [hhdrIns, execBvBlockInstrs, execBvInstr, hgeW]
+            exact BvCfgSteps.step hhdr hex (BvCfgSteps.refl _ _))
+          (fun _ => rfl) (fun _ => rfl)
+        simpa [setAllWavesScc, privOfWaveState] using hstep
+      exact ⟨st, hk, BvWgSteps.epoch hep (BvWgSteps.refl _ _)⟩
+  | succ r ih =>
+      intro k st hkr hk
+      have hlt : k < n := by omega
+      obtain ⟨hcmp, st', hbodySteps, hnextInv⟩ := hStep k hlt st hk
+      have hepHdr : BvWgEpochStep prog hdrId bodyId st (setAllWavesScc st true) := by
+        have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := hdrId) (nextPc := bodyId) (st := st)
+          (fun w => { waveView st w with scc := true })
+          (fun w => by
+            have hcmpW := hcmp w
+            have hexHdr : execBvBlockInstrs hdrBlk.instrs (waveView st w) =
+                ({ waveView st w with scc := true }, some bodyId) := by
+              simp [hhdrIns, execBvBlockInstrs, execBvInstr, hcmpW]
+            exact BvCfgSteps.step hhdr hexHdr (BvCfgSteps.refl _ _))
+          (fun _ => rfl) (fun _ => rfl)
+        simpa [setAllWavesScc, privOfWaveState] using hstep
+      have hepLatch : BvWgEpochStep prog latchId hdrId st' (bumpAllWavesIter st' iter) := by
+        have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := latchId) (nextPc := hdrId) (st := st')
+          (fun w => execBvInstr (.sAddImm1U32 iter iter) (waveView st' w))
+          (fun w => by
+            have hexLatch : execBvBlockInstrs latchBlk.instrs (waveView st' w) =
+                (execBvInstr (.sAddImm1U32 iter iter) (waveView st' w), some hdrId) := by
+              simp [hlatchIns, execBvBlockInstrs]
+            exact BvCfgSteps.step hlatch hexLatch (BvCfgSteps.refl _ _))
+          (fun _ => rfl) (fun _ => rfl)
+        simpa [bumpAllWavesIter, privOfWaveState, execBvInstr] using hstep
+      obtain ⟨stN, hInvN, hRest⟩ := ih (k + 1) (bumpAllWavesIter st' iter) (by omega) hnextInv
+      exact ⟨stN, hInvN,
+        BvWgSteps.epoch hepHdr (hbodySteps.trans (BvWgSteps.epoch hepLatch hRest))⟩
+
+/-- Compositional schedule-universal workgroup rule for `forRange` with uniform scalar loop
+bounds across all waves in the workgroup. -/
+theorem compileStmtAux_wg_steps_forRange {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {iter lim : Nat} {trips : GDimExpr} {body : GStmt}
+    (hm : BvProgBlocksMatch prog base
+      (compileStmtAux base exitId (.forRange tag iter lim trips body)))
+    (Inv : Nat → BvWorkgroupState NW W → Prop) (n : Nat) (st₀ : BvWorkgroupState NW W)
+    (hInit : Inv 0 st₀)
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      (∀ w : Fin NW, (st.waves w).sgprs iter < (st.waves w).sgprs lim) ∧
+      RoofWgWP prog (base + 1) (base + 1 + compileStmtLen body) body
+        (setAllWavesScc st true) (fun st' => Inv (i + 1) (bumpAllWavesIter st' iter)))
+    (hDone : ∀ st, Inv n st → ∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim) :
+    ∃ stN, Inv n stN ∧ BvWgSteps prog base st₀ exitId (setAllWavesScc stN false) := by
+  simp only [compileStmtAux] at hm
+  have hmTail := hm.tail
+  have hmBody := hmTail.append_left
+  have hmLatch := hmTail.append_right
+  rw [compileStmtAux_length] at hmLatch
+  refine wgForRange_loop_rem
+    { id := base, label := s!"BB_{base}_loop_{tag}",
+      instrs := [.sCmpLtU32 iter lim, .sCbranchScc1 (base + 1), .sBranch exitId],
+      succs := [base + 1, exitId] }
+    { id := base + 1 + compileStmtLen body,
+      label := s!"BB_{base + 1 + compileStmtLen body}_latch_{tag}",
+      instrs := [.sAddImm1U32 iter iter, .sBranch base],
+      succs := [base] }
+    hm.head rfl hmLatch.head rfl Inv n
+    (fun i hi st hinv => by
+      obtain ⟨hlt, hwp⟩ := hStep i hi st hinv
+      obtain ⟨st', hsteps, hinv1⟩ := hwp hmBody
+      exact ⟨hlt, st', hsteps, hinv1⟩)
+    hDone n 0 st₀ (Nat.zero_add n) hInit
+
+theorem roofWgWP_forRange {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {iter lim : Nat} {trips : GDimExpr} {body : GStmt}
+    (Inv : Nat → BvWorkgroupState NW W → Prop) (n : Nat) (st₀ : BvWorkgroupState NW W)
+    (hInit : Inv 0 st₀)
+    (hStep : ∀ i < n, ∀ st, Inv i st →
+      (∀ w : Fin NW, (st.waves w).sgprs iter < (st.waves w).sgprs lim) ∧
+      RoofWgWP prog (base + 1) (base + 1 + compileStmtLen body) body
+        (setAllWavesScc st true) (fun st' => Inv (i + 1) (bumpAllWavesIter st' iter)))
+    (hDone : ∀ st, Inv n st → ∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim)
+    {P : BvWorkgroupState NW W → Prop}
+    (hPost : ∀ stN, Inv n stN → P (setAllWavesScc stN false)) :
+    RoofWgWP prog base exitId (.forRange tag iter lim trips body) st₀ P := by
+  intro hm
+  obtain ⟨stN, hinv, hsteps⟩ :=
+    compileStmtAux_wg_steps_forRange hm Inv n st₀ hInit hStep hDone
+  exact ⟨setAllWavesScc stN false, hsteps, hPost stN hinv⟩
+
+theorem compileStmtAux_wg_steps_ifScalar_true {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt} {st₀ : BvWorkgroupState NW W}
+    {P : BvWorkgroupState NW W → Prop}
+    (hm : BvProgBlocksMatch prog base (compileStmtAux base exitId (.ifScalar tag cond t e)))
+    (hcond : ∀ w : Fin NW, (st₀.waves w).sgprs cond ≠ 0#32)
+    (ht : RoofWgWP prog (base + 1) exitId t (setAllWavesScc st₀ true) P) :
+    ∃ stF, BvWgSteps prog base st₀ exitId stF ∧ P stF := by
+  simp only [compileStmtAux] at hm
+  have hmHdr := hm.head
+  have hmT := hm.tail.append_left
+  have hep : BvWgEpochStep prog base (base + 1) st₀ (setAllWavesScc st₀ true) := by
+    have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := base) (nextPc := base + 1) (st := st₀)
+      (fun w => { waveView st₀ w with scc := true })
+      (fun w => by
+        have hcw := hcond w
+        have hex : execBvBlockInstrs [.sCmpLgZeroU32 cond, .sCbranchScc1 (base + 1),
+            .sBranch (base + 1 + compileStmtLen t)] (waveView st₀ w) =
+            ({ waveView st₀ w with scc := true }, some (base + 1)) := by
+          simp [execBvBlockInstrs, execBvInstr, hcw]
+        exact BvCfgSteps.step hmHdr hex (BvCfgSteps.refl _ _))
+      (fun _ => rfl) (fun _ => rfl)
+    simpa [setAllWavesScc, privOfWaveState] using hstep
+  obtain ⟨stF, hstepsT, hp⟩ := ht hmT
+  exact ⟨stF, BvWgSteps.epoch hep hstepsT, hp⟩
+
+theorem compileStmtAux_wg_steps_ifScalar_false {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt} {st₀ : BvWorkgroupState NW W}
+    {P : BvWorkgroupState NW W → Prop}
+    (hm : BvProgBlocksMatch prog base (compileStmtAux base exitId (.ifScalar tag cond t e)))
+    (hcond : ∀ w : Fin NW, (st₀.waves w).sgprs cond = 0#32)
+    (he : RoofWgWP prog (base + 1 + compileStmtLen t) exitId e (setAllWavesScc st₀ false) P) :
+    ∃ stF, BvWgSteps prog base st₀ exitId stF ∧ P stF := by
+  simp only [compileStmtAux] at hm
+  have hmHdr := hm.head
+  have hmE := hm.tail.append_right
+  rw [compileStmtAux_length] at hmE
+  have hep : BvWgEpochStep prog base (base + 1 + compileStmtLen t) st₀ (setAllWavesScc st₀ false) := by
+    have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := base)
+      (nextPc := base + 1 + compileStmtLen t) (st := st₀)
+      (fun w => { waveView st₀ w with scc := false })
+      (fun w => by
+        have hcw := hcond w
+        have hex : execBvBlockInstrs [.sCmpLgZeroU32 cond, .sCbranchScc1 (base + 1),
+            .sBranch (base + 1 + compileStmtLen t)] (waveView st₀ w) =
+            ({ waveView st₀ w with scc := false }, some (base + 1 + compileStmtLen t)) := by
+          simp [execBvBlockInstrs, execBvInstr, hcw]
+        exact BvCfgSteps.step hmHdr hex (BvCfgSteps.refl _ _))
+      (fun _ => rfl) (fun _ => rfl)
+    simpa [setAllWavesScc, privOfWaveState] using hstep
+  obtain ⟨stF, hstepsE, hp⟩ := he hmE
+  exact ⟨stF, BvWgSteps.epoch hep hstepsE, hp⟩
+
+theorem roofWgWP_ifScalar_true {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
+    (hcond : ∀ w : Fin NW, (st.waves w).sgprs cond ≠ 0#32)
+    (ht : RoofWgWP prog (base + 1) exitId t (setAllWavesScc st true) Q) :
+    RoofWgWP prog base exitId (.ifScalar tag cond t e) st Q :=
+  fun hm => compileStmtAux_wg_steps_ifScalar_true hm hcond ht
+
+theorem roofWgWP_ifScalar_false {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
+    (hcond : ∀ w : Fin NW, (st.waves w).sgprs cond = 0#32)
+    (he : RoofWgWP prog (base + 1 + compileStmtLen t) exitId e (setAllWavesScc st false) Q) :
+    RoofWgWP prog base exitId (.ifScalar tag cond t e) st Q :=
+  fun hm => compileStmtAux_wg_steps_ifScalar_false hm hcond he
+
+theorem roofWgWP_ifScalar {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
+    (hUnif : (∀ w : Fin NW, (st.waves w).sgprs cond ≠ 0#32) ∨
+             (∀ w : Fin NW, (st.waves w).sgprs cond = 0#32))
+    (hThen : (∀ w : Fin NW, (st.waves w).sgprs cond ≠ 0#32) →
+      RoofWgWP prog (base + 1) exitId t (setAllWavesScc st true) Q)
+    (hElse : (∀ w : Fin NW, (st.waves w).sgprs cond = 0#32) →
+      RoofWgWP prog (base + 1 + compileStmtLen t) exitId e (setAllWavesScc st false) Q) :
+    RoofWgWP prog base exitId (.ifScalar tag cond t e) st Q := by
+  rcases hUnif with hT | hF
+  · exact roofWgWP_ifScalar_true hT (hThen hT)
+  · exact roofWgWP_ifScalar_false hF (hElse hF)
+
+theorem compileStmtAux_wg_steps_predSplit_true {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt} {st₀ : BvWorkgroupState NW W}
+    {P : BvWorkgroupState NW W → Prop}
+    (hm : BvProgBlocksMatch prog base (compileStmtAux base exitId (.predSplit tag cond t e)))
+    (hcond : ∀ w : Fin NW, (st₀.waves w).sgprs cond ≠ 0#32)
+    (ht : RoofWgWP prog (base + 1) exitId t (setAllWavesScc st₀ true) P) :
+    ∃ stF, BvWgSteps prog base st₀ exitId stF ∧ P stF := by
+  simp only [compileStmtAux] at hm
+  have hmHdr := hm.head
+  have hmT := hm.tail.append_left
+  have hep : BvWgEpochStep prog base (base + 1) st₀ (setAllWavesScc st₀ true) := by
+    have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := base) (nextPc := base + 1) (st := st₀)
+      (fun w => { waveView st₀ w with scc := true })
+      (fun w => by
+        have hcw := hcond w
+        have hex : execBvBlockInstrs [.sCmpLgZeroU32 cond, .sCbranchScc1 (base + 1),
+            .sBranch (base + 1 + compileStmtLen t)] (waveView st₀ w) =
+            ({ waveView st₀ w with scc := true }, some (base + 1)) := by
+          simp [execBvBlockInstrs, execBvInstr, hcw]
+        exact BvCfgSteps.step hmHdr hex (BvCfgSteps.refl _ _))
+      (fun _ => rfl) (fun _ => rfl)
+    simpa [setAllWavesScc, privOfWaveState] using hstep
+  obtain ⟨stF, hstepsT, hp⟩ := ht hmT
+  exact ⟨stF, BvWgSteps.epoch hep hstepsT, hp⟩
+
+theorem compileStmtAux_wg_steps_predSplit_false {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt} {st₀ : BvWorkgroupState NW W}
+    {P : BvWorkgroupState NW W → Prop}
+    (hm : BvProgBlocksMatch prog base (compileStmtAux base exitId (.predSplit tag cond t e)))
+    (hcond : ∀ w : Fin NW, (st₀.waves w).sgprs cond = 0#32)
+    (he : RoofWgWP prog (base + 1 + compileStmtLen t) exitId e (setAllWavesScc st₀ false) P) :
+    ∃ stF, BvWgSteps prog base st₀ exitId stF ∧ P stF := by
+  simp only [compileStmtAux] at hm
+  have hmHdr := hm.head
+  have hmE := hm.tail.append_right
+  rw [compileStmtAux_length] at hmE
+  have hep : BvWgEpochStep prog base (base + 1 + compileStmtLen t) st₀ (setAllWavesScc st₀ false) := by
+    have hstep := wgEpochStep_of_readOnly (prog := prog) (pc := base)
+      (nextPc := base + 1 + compileStmtLen t) (st := st₀)
+      (fun w => { waveView st₀ w with scc := false })
+      (fun w => by
+        have hcw := hcond w
+        have hex : execBvBlockInstrs [.sCmpLgZeroU32 cond, .sCbranchScc1 (base + 1),
+            .sBranch (base + 1 + compileStmtLen t)] (waveView st₀ w) =
+            ({ waveView st₀ w with scc := false }, some (base + 1 + compileStmtLen t)) := by
+          simp [execBvBlockInstrs, execBvInstr, hcw]
+        exact BvCfgSteps.step hmHdr hex (BvCfgSteps.refl _ _))
+      (fun _ => rfl) (fun _ => rfl)
+    simpa [setAllWavesScc, privOfWaveState] using hstep
+  obtain ⟨stF, hstepsE, hp⟩ := he hmE
+  exact ⟨stF, BvWgSteps.epoch hep hstepsE, hp⟩
+
+theorem roofWgWP_predSplit_true {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
+    (hcond : ∀ w : Fin NW, (st.waves w).sgprs cond ≠ 0#32)
+    (ht : RoofWgWP prog (base + 1) exitId t (setAllWavesScc st true) Q) :
+    RoofWgWP prog base exitId (.predSplit tag cond t e) st Q :=
+  fun hm => compileStmtAux_wg_steps_predSplit_true hm hcond ht
+
+theorem roofWgWP_predSplit_false {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
+    (hcond : ∀ w : Fin NW, (st.waves w).sgprs cond = 0#32)
+    (he : RoofWgWP prog (base + 1 + compileStmtLen t) exitId e (setAllWavesScc st false) Q) :
+    RoofWgWP prog base exitId (.predSplit tag cond t e) st Q :=
+  fun hm => compileStmtAux_wg_steps_predSplit_false hm hcond he
+
+theorem roofWgWP_predSplit {NW W : Nat} {prog : Cdna3Program} {base exitId : Nat}
+    {tag : String} {cond : Nat} {t e : GStmt}
+    {st : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop}
+    (hUnif : (∀ w : Fin NW, (st.waves w).sgprs cond ≠ 0#32) ∨
+             (∀ w : Fin NW, (st.waves w).sgprs cond = 0#32))
+    (hThen : (∀ w : Fin NW, (st.waves w).sgprs cond ≠ 0#32) →
+      RoofWgWP prog (base + 1) exitId t (setAllWavesScc st true) Q)
+    (hElse : (∀ w : Fin NW, (st.waves w).sgprs cond = 0#32) →
+      RoofWgWP prog (base + 1 + compileStmtLen t) exitId e (setAllWavesScc st false) Q) :
+    RoofWgWP prog base exitId (.predSplit tag cond t e) st Q := by
+  rcases hUnif with hT | hF
+  · exact roofWgWP_predSplit_true hT (hThen hT)
+  · exact roofWgWP_predSplit_false hF (hElse hF)
 
 -- ---------------------------------------------------------------------------
 -- Executable Multi-Wave Schedule-Parameterized Simulator + Soundness
