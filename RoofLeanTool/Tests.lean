@@ -769,11 +769,17 @@ private def testExportLlmAndRecursiveCorpusScan (repoRoot : System.FilePath) : I
     let (okStub, stubOut) ← runLeanCert stubPath repoRoot
     assertTrue okStub s!"exportLlm proved stub live Lean failed: {stubOut}"
 
-    -- 2. Export LLM bundle on a FAIL hazard kernel and check counterexample disassembly slice
-    let failCo := corpusDir / "all_reduce.co"
+    -- 2. Verify all_reduce.co is provably safe under CDNA3 FeatureVmemWriteVgprInOrder,
+    --    and export LLM bundle on a real FAIL hazard kernel (fwd_hd128_bf16_causal_rtz.co)
+    let allReduceCo := corpusDir / "all_reduce.co"
+    let expAllReduce ← exportLlmBundle allReduceCo (tmpDir / "llm_out") isaPath true
+    assertTrue (expAllReduce.verdict.startsWith "PROVED_CFG_") s!"all_reduce proved verdict: {expAllReduce.verdict}"
+    assertEq expAllReduce.regHazardCount 0 "all_reduce regHazardCount == 0"
+
+    let failCo := corpusDir / "fwd_hd128_bf16_causal_rtz.co"
     let expFail ← exportLlmBundle failCo (tmpDir / "llm_out") isaPath true
     assertEq expFail.verdict "FAIL" "exportLlm fail verdict"
-    assertEq expFail.regHazardCount 8 "all_reduce regHazardCount"
+    assertEq expFail.regHazardCount 8 "fwd_hd128_bf16_causal_rtz regHazardCount"
     let promptMd ← IO.FS.readFile (System.FilePath.mk expFail.promptMdPath)
     assertTrue (promptMd.contains "Counterexample Path Disassembly") "prompt.md has counterexample disassembly"
 
@@ -789,6 +795,56 @@ private def testExportLlmAndRecursiveCorpusScan (repoRoot : System.FilePath) : I
       | .error e => throw (IO.userError s!"scanJson parse error: {e}")
     let kc := ((scanJson.getObjVal? "kernel_count").toOption.bind fun v => (v.getNat?).toOption).getD 0
     assertEq kc 5 "scanJson kernel_count"
+
+private def encodeU32PairLE (w0 w1 : Nat) : ByteArray :=
+  ByteArray.mk #[
+    UInt8.ofNat (w0 &&& 0xFF),
+    UInt8.ofNat ((w0 >>> 8) &&& 0xFF),
+    UInt8.ofNat ((w0 >>> 16) &&& 0xFF),
+    UInt8.ofNat ((w0 >>> 24) &&& 0xFF),
+    UInt8.ofNat (w1 &&& 0xFF),
+    UInt8.ofNat ((w1 >>> 8) &&& 0xFF),
+    UInt8.ofNat ((w1 >>> 16) &&& 0xFF),
+    UInt8.ofNat ((w1 >>> 24) &&& 0xFF)
+  ]
+
+private def testDecoderLiteralAndDsRead2Regression (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder isaPath
+
+  -- 1. VOP2 literal constant: `v_mul_i32_i24 v72, 80, v72` (0x0c9090ff 0x00000050)
+  -- Must NOT mis-decode LITERAL=0x50 as scalar register s80.
+  let litBytes := encodeU32PairLE 0x0c9090ff 0x00000050
+  let diLit := dec.decodeOne litBytes 0 0
+  assertTrue diLit.decodedOk "v_mul_i32_i24 literal decodedOk"
+  assertEq diLit.mnemonic "v_mul_i32_i24" "v_mul_i32_i24 mnemonic"
+  assertEq diLit.readSgprs #[] "v_mul_i32_i24 literal must not emit s80"
+  assertEq diLit.readVgprs #[72] "v_mul_i32_i24 readVgprs"
+  assertEq diLit.writeVgprs #[72] "v_mul_i32_i24 writeVgprs"
+
+  -- 2. Two-offset ENC_DS: `ds_read2_b32` with offset0=2, offset1=3 (0xd86e0302 0x0a000002)
+  -- OFFSET0=2 scales by 4B -> byte offset 8 (4B-aligned), NOT raw packed 0x0302 = 770.
+  let dsBytes := encodeU32PairLE 0xd86e0302 0x0a000002
+  let diDs := dec.decodeOne dsBytes 0 0
+  assertTrue diDs.decodedOk "ds_read2_b32 decodedOk"
+  assertEq diDs.mnemonic "ds_read2_b32" "ds_read2_b32 mnemonic"
+  assertEq diDs.ldsWidthBytes 4 "ds_read2_b32 ldsWidthBytes"
+  assertEq diDs.ldsOffset 8 "ds_read2_b32 scaled ldsOffset"
+  assertTrue (diDs.ldsOffset % 4 == 0) "ds_read2_b32 aligned mod 4"
+
+  -- 3. CDNA3 FeatureVmemWriteVgprInOrder: VMEM->VMEM WAW allowed, VMEM->VALU and LGKM->VMEM WAW rejected
+  assertTrue (RoofLean.AMDGPU.checkScoreboardReg [
+    .issueVm [10, 11] [16] false,
+    .issueVm [10, 11] [16] false
+  ]) "VMEM->VMEM WAW allowed under FeatureVmemWriteVgprInOrder"
+  assertEq (RoofLean.AMDGPU.checkScoreboardReg [
+    .issueVm [10, 11] [44] false,
+    .valuOrMfma [] [44]
+  ]) false "VMEM->VALU WAW rejected"
+  assertEq (RoofLean.AMDGPU.checkScoreboardReg [
+    .issueLgkm [10] [16] false false,
+    .issueVm [10, 11] [16] false
+  ]) false "LGKM->VMEM cross-pipe WAW rejected"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
@@ -814,7 +870,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_encode_sound_matches_xml_emitter", testEncodeSoundMatchesXmlEmitter),
   ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean),
   ("test_emit_certification_manifest", testEmitCertificationManifest),
-  ("test_export_llm_and_recursive_corpus_scan", testExportLlmAndRecursiveCorpusScan)
+  ("test_export_llm_and_recursive_corpus_scan", testExportLlmAndRecursiveCorpusScan),
+  ("test_decoder_literal_and_ds_read2_regression", testDecoderLiteralAndDsRead2Regression)
 ]
 
 end RoofLeanTool.Tests

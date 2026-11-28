@@ -302,6 +302,41 @@ lemma absAnyRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsSc
   rw [List.any_eq_true]
   exact ⟨r, hrmem, habsR⟩
 
+lemma absNonVmRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsScoreboard}
+    (hp : nonVmRegPending regs st = true) (hc : absConcretizes st a) :
+    absNonVmRegPending regs a = true := by
+  unfold nonVmRegPending at hp
+  rw [List.any_eq_true] at hp
+  obtain ⟨r, hrmem, hrp⟩ := hp
+  have hneRegs : regs ≠ [] := by
+    intro hnil
+    rw [hnil] at hrmem
+    cases hrmem
+  have hneRegsB : regs.isEmpty = false := List.isEmpty_eq_false_iff.mpr hneRegs
+  have habsR : (absRegPending r a.lgkm || absRegPending r a.vs) = true := by
+    simp only [Bool.or_eq_true] at hrp ⊢
+    rcases hrp with hlg | hvs
+    · exact Or.inl (absRegPending_sound hlg hc.2.1)
+    · exact Or.inr (absRegPending_sound hvs hc.2.2)
+  have hallFalse :
+      ¬ (a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty &&
+         a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty) = true := by
+    intro ht
+    simp only [Bool.and_eq_true] at ht
+    rcases ht with ⟨⟨⟨h3, h4⟩, h5⟩, h6⟩
+    have hlgF : absRegPending r a.lgkm = false := by simp [absRegPending, h3, h4]
+    have hvsF : absRegPending r a.vs = false := by simp [absRegPending, h5, h6]
+    rw [hlgF, hvsF] at habsR
+    cases habsR
+  have hflagF :
+      (a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty &&
+       a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty) = false :=
+    Bool.eq_false_iff.mpr hallFalse
+  unfold absNonVmRegPending
+  simp only [hneRegsB, Bool.false_eq_true, ↓reduceIte, hflagF]
+  rw [List.any_eq_true]
+  exact ⟨r, hrmem, habsR⟩
+
 lemma absLdsWritePending_sound {st : ScoreboardState} {a : AbsScoreboard}
     (hp : ldsWritePending st = true) (hc : absConcretizes st a) :
     absLdsWritePending a = true := by
@@ -328,8 +363,8 @@ theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
         rw [h1] at hr
         cases hr
       · by_contra hbad
-        have hbad' : anyRegPending w st = true := by simpa using hbad
-        have h1 := absAnyRegPending_sound hbad' hc
+        have hbad' : nonVmRegPending w st = true := by simpa using hbad
+        have h1 := absNonVmRegPending_sound hbad' hc
         have hw := hs.2
         rw [h1] at hw
         cases hw

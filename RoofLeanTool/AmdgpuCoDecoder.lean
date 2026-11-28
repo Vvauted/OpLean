@@ -654,7 +654,8 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
     if skipOp then continue
 
     let otype := op.type
-    if otype == "OPR_LABEL" || otype == "OPR_SIMM16" || otype == "OPR_SIMM32" ||
+    if fname == "LITERAL" || fname == "SIMM16" || fname == "SIMM32" ||
+       otype == "OPR_LABEL" || otype == "OPR_SIMM16" || otype == "OPR_SIMM32" ||
        otype == "OPR_SIMM8" || otype == "OPR_SIMM4" || otype == "OPR_WAITCNT" ||
        otype == "OPR_SENDMSG" || otype == "OPR_HWREG" then
       continue
@@ -766,7 +767,7 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
   if encName == "ENC_DS" then
     let off0 := getField "OFFSET0"
     let off1 := getField "OFFSET1"
-    ldsOff := (off1 <<< 8) ||| off0
+    let isTwoOff := m.contains "read2" || m.contains "write2" || m.contains "wrxchg2"
     dsAddr := some (getField "ADDR")
     if m.contains "b128" || m.contains "b96" then ldsWidth := 16
     else if m.contains "b64" then ldsWidth := 8
@@ -774,6 +775,11 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
     else if m.contains "b16" || m.contains "u16" || m.contains "i16" then ldsWidth := 2
     else if m.contains "b8" || m.contains "u8" || m.contains "i8" then ldsWidth := 1
     else ldsWidth := 4
+    if isTwoOff then
+      let scale := if m.contains "st64" then ldsWidth * 64 else ldsWidth
+      ldsOff := off0 * scale
+    else
+      ldsOff := (off1 <<< 8) ||| off0
 
   return {
     readSb := rSb, writeSb := wSb

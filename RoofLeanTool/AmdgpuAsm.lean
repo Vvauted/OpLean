@@ -97,10 +97,27 @@ private def simulateScoreboard (instrs : Array Cdna3InstrIR) : Array AmdgpuIssue
   let mut issues : Array AmdgpuIssue := #[]
   let pendingIn (r : Nat) (s : ScoreboardState) : Bool :=
     regPendingIn r s.vmQueue || regPendingIn r s.lgkmQueue || regPendingIn r s.vsQueue
+  let nonVmPendingIn (r : Nat) (s : ScoreboardState) : Bool :=
+    regPendingIn r s.lgkmQueue || regPendingIn r s.vsQueue
 
   for ins in instrs do
     match ins.sbOp with
-    | .issueVm readR writeR _ | .valuOrMfma readR writeR =>
+    | .issueVm readR writeR _ =>
+        let badR := readR.filter (pendingIn · st)
+        let badW := writeR.filter (nonVmPendingIn · st)
+        if !badR.isEmpty then
+          let rs := String.intercalate ", " (badR.map sbRegLabel)
+          issues := issues.push {
+            line := ins.lineNo, severity := "FAIL", code := "AMDGPU_WAITCNT_HAZARD",
+            message := s!"RAW hazard on in-flight register(s) [{rs}] before {ins.op} ({ins.rawLine})."
+          }
+        if !badW.isEmpty then
+          let ws := String.intercalate ", " (badW.map sbRegLabel)
+          issues := issues.push {
+            line := ins.lineNo, severity := "FAIL", code := "AMDGPU_WAITCNT_HAZARD",
+            message := s!"WAW hazard on in-flight register(s) [{ws}] at {ins.op}."
+          }
+    | .valuOrMfma readR writeR =>
         let badR := readR.filter (pendingIn · st)
         let badW := writeR.filter (pendingIn · st)
         if !badR.isEmpty then

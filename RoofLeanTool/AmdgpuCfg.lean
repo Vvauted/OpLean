@@ -894,6 +894,9 @@ private def absQueuePendingRegs (aq : AbsQueue) : List Nat := Id.run do
 private def absStatePendingRegs (a : AbsScoreboard) : List Nat :=
   dedupNat (absQueuePendingRegs a.vm ++ absQueuePendingRegs a.lgkm ++ absQueuePendingRegs a.vs)
 
+private def absStateNonVmPendingRegs (a : AbsScoreboard) : List Nat :=
+  dedupNat (absQueuePendingRegs a.lgkm ++ absQueuePendingRegs a.vs)
+
 private def slotToLean (s : AbsPendingOp) : String :=
   let regs := "[" ++ String.intercalate ", " (s.writtenRegs.map toString) ++ "]"
   let wl := if s.writesLds then "true" else "false"
@@ -1006,6 +1009,9 @@ def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
         let badR := (sbOpReads ins.sbOp).filter (pend.contains ·)
         let badW := match ins.sbOp with
           | .issueVmLds _ => []
+          | .issueVm _ _ _ =>
+              let nonVmPend := absStateNonVmPendingRegs cur
+              (sbOpWrites ins.sbOp).filter (nonVmPend.contains ·)
           | _ => (sbOpWrites ins.sbOp).filter (pend.contains ·)
         let path ← match blkPath? with
           | some p => pure p
@@ -2083,7 +2089,7 @@ def renderCorpusMarkdown (corpusDir : System.FilePath) (results : Array AuditAmd
       for r in regHazArr.extract 0 (min 50 regHazArr.size) do
         let rel := relDisplayPath corpusDir r.sourcePath
         let firstH := match r.regHazards[0]? with
-          | some h => s!"blk {h.block} `{h.loc}` `{h.mnemonic}` (pending={String.intercalate "," h.readHazards.toList})"
+          | some h => s!"blk {h.block} `{h.loc}` `{h.mnemonic}` (pending={String.intercalate "," (h.readHazards.toList ++ h.writeHazards.toList)})"
           | none => "-"
         lines := lines.push s!"| `{rel}` | {r.regHazardCount} | {r.blockCount} ({r.loopHeaders.size}) | {firstH} |"
 

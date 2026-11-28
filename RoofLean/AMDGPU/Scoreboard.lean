@@ -225,6 +225,21 @@ theorem cdna3_bug_vmcnt2_not_safe :
   rw [cdna3_bug_vmcnt2_fails] at htrue
   cases htrue
 
+/-- CDNA3 (`gfx942`) `FeatureVmemWriteVgprInOrder`: back-to-back VMEM loads targeting the same
+destination VGPR commit in issue order without requiring an intervening `s_waitcnt vmcnt(0)`. -/
+theorem cdna3_vmem_in_order_waw_safe :
+    ∃ stFinal, SbTraceSafe ⟨[], [], []⟩
+      [.issueVm cdna3AddrRegs [0] false, .issueVm cdna3AddrRegs [0] false] stFinal :=
+  checkScoreboard_sound _ (by decide)
+
+/-- Cross-pipeline WAW hazards remain forbidden: VMEM→VALU WAW (`buffer_load v44` followed by
+unawaited `v_lshrrev_b32 v44`) and LGKM→VMEM WAW (`ds_read v0` followed by `buffer_load v0`)
+both violate `SbTraceRegSafe`. -/
+theorem cdna3_cross_pipe_waw_rejected :
+    checkScoreboardReg [.issueVm cdna3AddrRegs [44] false, .valuOrMfma [] [44]] = false ∧
+    checkScoreboardReg [.issueLgkm [10] [0] false false, .issueVm cdna3AddrRegs [0] false] = false := by
+  decide
+
 /-- RDNA3 (`gfx1100`) vector store drain certification: `s_waitcnt_vscnt 0` empties `vsQueue`. -/
 theorem rdna3_vscnt_drain_safe :
     ∃ stFinal,

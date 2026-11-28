@@ -51,17 +51,25 @@ def regPendingIn (r : Nat) (q : List PendingOp) : Bool :=
 def anyRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
   regs.any (fun r => regPendingIn r st.vmQueue || regPendingIn r st.lgkmQueue || regPendingIn r st.vsQueue)
 
+/-- Pending destination check restricted to non-VMEM asynchronous pipelines (`lgkmQueue` and `vsQueue`).
+On GFX9/CDNA3 (`gfx942`) and GFX11 (`gfx1100`), hardware guarantees in-order VGPR writeback across
+same-pipeline VMEM loads (`FeatureVmemWriteVgprInOrder` in LLVM `AMDGPU.td` / `SIInsertWaitcnts.cpp`,
+AMD CDNA3 ISA §4.4), whereas cross-pipeline LGKM→VMEM WAW and VMEM→VALU WAW remain unsynchronized. -/
+def nonVmRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
+  regs.any (fun r => regPendingIn r st.lgkmQueue || regPendingIn r st.vsQueue)
+
 def ldsWritePending (st : ScoreboardState) : Bool :=
   st.lgkmQueue.any (fun op => op.writesLds) || st.vmQueue.any (fun op => op.writesLds)
 
 def hbmStorePending (st : ScoreboardState) : Bool :=
   st.vsQueue.any (fun op => op.writesHbm) || st.vmQueue.any (fun op => op.writesHbm)
 
-/-- Local register hazard check: no RAW on read registers and no WAW on destination registers. -/
+/-- Local register hazard check: no RAW on read registers, and no unsynchronized WAW on destination
+registers (allowing in-order VMEM→VMEM VGPR writeback per `FeatureVmemWriteVgprInOrder`). -/
 def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   match op with
   | .issueVm readRegs writeRegs _ =>
-      !anyRegPending readRegs st && !anyRegPending writeRegs st
+      !anyRegPending readRegs st && !nonVmRegPending writeRegs st
   | .issueVmLds readRegs =>
       !anyRegPending readRegs st
   | .issueVs readRegs =>
@@ -231,6 +239,12 @@ def absAnyRegPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
       a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty then false
   else regs.any (fun r => absRegPending r a.vm || absRegPending r a.lgkm || absRegPending r a.vs)
 
+def absNonVmRegPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
+  if regs.isEmpty then false
+  else if a.lgkm.front.isEmpty && a.lgkm.overflow.writtenRegs.isEmpty &&
+      a.vs.front.isEmpty && a.vs.overflow.writtenRegs.isEmpty then false
+  else regs.any (fun r => absRegPending r a.lgkm || absRegPending r a.vs)
+
 def absLdsWritePending (a : AbsScoreboard) : Bool :=
   absLdsPending a.lgkm || absLdsPending a.vm
 
@@ -241,7 +255,7 @@ def absHbmStorePending (a : AbsScoreboard) : Bool :=
 def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
   match op with
   | .issueVm readRegs writeRegs _ =>
-      !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
+      !absAnyRegPending readRegs a && !absNonVmRegPending writeRegs a
   | .issueVmLds readRegs =>
       !absAnyRegPending readRegs a
   | .issueVs readRegs =>
