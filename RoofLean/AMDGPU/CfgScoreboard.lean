@@ -30,24 +30,7 @@ multi-block control-flow graphs with conditional branches and unbounded back-edg
 
 namespace RoofLean.AMDGPU
 
-/-! ## Concrete CFG Execution Model (`BasicBlock` and `SbCfg` come from `ScoreboardCore`) -/
-
-/-- Concrete multi-path reachability from block `0` and empty hardware queues `⟨[], [], []⟩`. -/
-inductive CfgReachable (cfg : SbCfg) : ℕ → ScoreboardState → Prop where
-  | entry : CfgReachable cfg 0 ⟨[], [], []⟩
-  | step {pc succ : ℕ} {bb : BasicBlock} {st : ScoreboardState} :
-      CfgReachable cfg pc st →
-      cfg[pc]? = some bb →
-      succ ∈ bb.succs →
-      CfgReachable cfg succ (bb.ops.foldl stepNext st)
-
-/-- Every reachable block execution along every path and loop iteration is hazard-free (`SbTraceSafe`). -/
-def CfgSafe (cfg : SbCfg) : Prop :=
-  ∀ pc st bb, CfgReachable cfg pc st → cfg[pc]? = some bb → ∃ st', SbTraceSafe st bb.ops st'
-
-/-- Every reachable block execution along every path and loop iteration is register RAW/WAW safe. -/
-def CfgRegSafe (cfg : SbCfg) : Prop :=
-  ∀ pc st bb, CfgReachable cfg pc st → cfg[pc]? = some bb → ∃ st', SbTraceRegSafe st bb.ops st'
+/-! ## Concrete CFG Execution Model (`BasicBlock`, `SbCfg`, `CfgReachable`, `CfgSafe`, `CfgRegSafe` come from `ScoreboardCore`) -/
 
 theorem CfgSafe.to_regSafe {cfg : SbCfg} (h : CfgSafe cfg) : CfgRegSafe cfg := by
   intro pc st bb hreach hbb

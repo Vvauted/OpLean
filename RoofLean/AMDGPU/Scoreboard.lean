@@ -34,23 +34,10 @@ Core datatypes (`PendingOp`, `ScoreboardState`, `SbOp`) and executable checkers 
 `stepLdsSafe`, `stepSafe`, `stepNext`, `checkScoreboard`, `checkScoreboardReg`) live in
 `RoofLean.AMDGPU.ScoreboardCore`. -/
 
-/-! ## Decidable Checker and Propositional Hazard-Free Trace Semantics -/
+/-! ## Decidable Checker and Propositional Hazard-Free Trace Semantics
 
-/-- Inductive hazard-free execution trace over `ScoreboardState`. -/
-inductive SbTraceSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where
-  | nil (st : ScoreboardState) : SbTraceSafe st [] st
-  | cons {st st' : ScoreboardState} {op : SbOp} {rest : List SbOp} :
-      stepSafe st op = true →
-      SbTraceSafe (stepNext st op) rest st' →
-      SbTraceSafe st (op :: rest) st'
-
-/-- Inductive register RAW/WAW hazard-free execution trace over `ScoreboardState`. -/
-inductive SbTraceRegSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where
-  | nil (st : ScoreboardState) : SbTraceRegSafe st [] st
-  | cons {st st' : ScoreboardState} {op : SbOp} {rest : List SbOp} :
-      stepRegSafe st op = true →
-      SbTraceRegSafe (stepNext st op) rest st' →
-      SbTraceRegSafe st (op :: rest) st'
+`SbTraceSafe`, `SbTraceRegSafe`, `checkScoreboardAux_iff`, and `checkScoreboardRegAux_iff`
+are defined in `RoofLean.AMDGPU.ScoreboardCore`. -/
 
 theorem SbTraceSafe.to_regSafe {st st' : ScoreboardState} {prog : List SbOp}
     (h : SbTraceSafe st prog st') : SbTraceRegSafe st prog st' := by
@@ -71,27 +58,6 @@ lemma checkScoreboardAux_append (st : ScoreboardState) (xs ys : List SbOp)
       simp only [List.cons_append, checkScoreboardAux, Bool.and_eq_true, List.foldl_cons] at h1 h2 ⊢
       exact ⟨h1.1, ih (stepNext st x) h1.2 h2⟩
 
-theorem checkScoreboardAux_iff (st : ScoreboardState) (prog : List SbOp) :
-    checkScoreboardAux st prog = true ↔ ∃ stFinal, SbTraceSafe st prog stFinal := by
-  induction prog generalizing st with
-  | nil =>
-      constructor
-      · intro _; exact ⟨st, SbTraceSafe.nil st⟩
-      · intro _; rfl
-  | cons op rest ih =>
-      constructor
-      · intro h
-        unfold checkScoreboardAux at h
-        simp only [Bool.and_eq_true] at h
-        obtain ⟨stFinal, hrest⟩ := (ih (stepNext st op)).mp h.2
-        exact ⟨stFinal, SbTraceSafe.cons h.1 hrest⟩
-      · rintro ⟨stFinal, htr⟩
-        cases htr with
-        | cons hs hrest =>
-            unfold checkScoreboardAux
-            simp only [Bool.and_eq_true]
-            exact ⟨hs, (ih (stepNext st op)).mpr ⟨stFinal, hrest⟩⟩
-
 /-- Soundness and completeness bridge: `checkScoreboard prog = true` iff `prog` is hazard-free. -/
 theorem checkScoreboard_sound (prog : List SbOp)
     (h : checkScoreboard prog = true) :
@@ -102,27 +68,6 @@ theorem checkScoreboard_complete (prog : List SbOp)
     (h : ∃ stFinal, SbTraceSafe ⟨[], [], []⟩ prog stFinal) :
     checkScoreboard prog = true :=
   (checkScoreboardAux_iff ⟨[], [], []⟩ prog).mpr h
-
-theorem checkScoreboardRegAux_iff (st : ScoreboardState) (prog : List SbOp) :
-    checkScoreboardRegAux st prog = true ↔ ∃ stFinal, SbTraceRegSafe st prog stFinal := by
-  induction prog generalizing st with
-  | nil =>
-      constructor
-      · intro _; exact ⟨st, SbTraceRegSafe.nil st⟩
-      · intro _; rfl
-  | cons op rest ih =>
-      constructor
-      · intro h
-        unfold checkScoreboardRegAux at h
-        simp only [Bool.and_eq_true] at h
-        obtain ⟨stFinal, hrest⟩ := (ih (stepNext st op)).mp h.2
-        exact ⟨stFinal, SbTraceRegSafe.cons h.1 hrest⟩
-      · rintro ⟨stFinal, htr⟩
-        cases htr with
-        | cons hs hrest =>
-            unfold checkScoreboardRegAux
-            simp only [Bool.and_eq_true]
-            exact ⟨hs, (ih (stepNext st op)).mpr ⟨stFinal, hrest⟩⟩
 
 theorem checkScoreboardReg_sound (prog : List SbOp)
     (h : checkScoreboardReg prog = true) :

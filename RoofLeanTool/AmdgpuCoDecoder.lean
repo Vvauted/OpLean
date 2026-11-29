@@ -547,7 +547,9 @@ structure DecodedKernel where
   maxFlatWorkgroupSize : Nat
   textVaddr : Nat
   entryVaddr : Nat
+  funcSymVaddr : Option Nat := none
   codeSizeBytes : Nat
+  rawTextWords : Array Nat := #[]
   decodedInstrs : Array DecodedInstr
   undecodedPcs : Array (Nat × Nat)
   labelNames : Std.HashMap Nat String
@@ -1046,6 +1048,7 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
     let noteArgCount :=
       (nk.getKey? ".args" |>.bind (·.asArray?) |>.map (·.size)).getD 0
 
+    let funcSymVaddr? := (funcSyms.get? kname).map (·.1)
     let funcSize := (funcSyms.get? kname).map (·.2) |>.getD 0
     let startOff := if entryVaddr ≥ textVaddr then entryVaddr - textVaddr else 0
     let endOff :=
@@ -1071,6 +1074,11 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
       if ins.isTerminator then seenTerm := true
       rawInstrs := rawInstrs.push ins
       off := off + max 4 ins.size
+
+    let wordCnt := (off - startOff) / 4
+    let mut rawTextWords : Array Nat := Array.mkEmpty wordCnt
+    for wi in List.range wordCnt do
+      rawTextWords := rawTextWords.push (readU32LE textBytes (startOff + wi * 4))
 
     let usedV := maxRegUsed rawInstrs (·.readVgprs) (·.writeVgprs)
     let usedA := maxRegUsed rawInstrs (·.readAgprs) (·.writeAgprs)
@@ -1121,7 +1129,9 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
       maxFlatWorkgroupSize := (nk.getKey? ".max_flat_workgroup_size" |>.bind (·.asNat?)).getD 256
       textVaddr := textVaddr
       entryVaddr := entryVaddr
+      funcSymVaddr := funcSymVaddr?
       codeSizeBytes := off - startOff
+      rawTextWords := rawTextWords
       decodedInstrs := rawInstrs
       undecodedPcs := undec
       labelNames := labelsByPc

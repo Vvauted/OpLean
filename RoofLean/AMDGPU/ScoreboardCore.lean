@@ -342,4 +342,81 @@ def checkCfgRegInvariant (cfg : SbCfg) (inv : List AbsScoreboard) : Bool :=
   checkEntryInvariant cfg inv &&
   (List.range cfg.length).all (checkBlockRegInvariant cfg inv)
 
+/-! ## Propositional Hardware Scoreboard & CFG Safety Predicates (Zero-Mathlib `Init`) -/
+
+/-- Inductive hazard-free execution trace over `ScoreboardState`. -/
+inductive SbTraceSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where
+  | nil (st : ScoreboardState) : SbTraceSafe st [] st
+  | cons {st st' : ScoreboardState} {op : SbOp} {rest : List SbOp} :
+      stepSafe st op = true →
+      SbTraceSafe (stepNext st op) rest st' →
+      SbTraceSafe st (op :: rest) st'
+
+/-- Inductive register RAW/WAW hazard-free execution trace over `ScoreboardState`. -/
+inductive SbTraceRegSafe : ScoreboardState → List SbOp → ScoreboardState → Prop where
+  | nil (st : ScoreboardState) : SbTraceRegSafe st [] st
+  | cons {st st' : ScoreboardState} {op : SbOp} {rest : List SbOp} :
+      stepRegSafe st op = true →
+      SbTraceRegSafe (stepNext st op) rest st' →
+      SbTraceRegSafe st (op :: rest) st'
+
+theorem checkScoreboardAux_iff (st : ScoreboardState) (prog : List SbOp) :
+    checkScoreboardAux st prog = true ↔ ∃ stFinal, SbTraceSafe st prog stFinal := by
+  induction prog generalizing st with
+  | nil =>
+      constructor
+      · intro _; exact ⟨st, SbTraceSafe.nil st⟩
+      · intro _; rfl
+  | cons op rest ih =>
+      constructor
+      · intro h
+        unfold checkScoreboardAux at h
+        simp only [Bool.and_eq_true] at h
+        obtain ⟨stFinal, hrest⟩ := (ih (stepNext st op)).mp h.2
+        exact ⟨stFinal, SbTraceSafe.cons h.1 hrest⟩
+      · rintro ⟨stFinal, htr⟩
+        cases htr with
+        | cons hs hrest =>
+            unfold checkScoreboardAux
+            simp only [Bool.and_eq_true]
+            exact ⟨hs, (ih (stepNext st op)).mpr ⟨stFinal, hrest⟩⟩
+
+theorem checkScoreboardRegAux_iff (st : ScoreboardState) (prog : List SbOp) :
+    checkScoreboardRegAux st prog = true ↔ ∃ stFinal, SbTraceRegSafe st prog stFinal := by
+  induction prog generalizing st with
+  | nil =>
+      constructor
+      · intro _; exact ⟨st, SbTraceRegSafe.nil st⟩
+      · intro _; rfl
+  | cons op rest ih =>
+      constructor
+      · intro h
+        unfold checkScoreboardRegAux at h
+        simp only [Bool.and_eq_true] at h
+        obtain ⟨stFinal, hrest⟩ := (ih (stepNext st op)).mp h.2
+        exact ⟨stFinal, SbTraceRegSafe.cons h.1 hrest⟩
+      · rintro ⟨stFinal, htr⟩
+        cases htr with
+        | cons hs hrest =>
+            unfold checkScoreboardRegAux
+            simp only [Bool.and_eq_true]
+            exact ⟨hs, (ih (stepNext st op)).mpr ⟨stFinal, hrest⟩⟩
+
+/-- Concrete multi-path reachability from block `0` and empty hardware queues `⟨[], [], []⟩`. -/
+inductive CfgReachable (cfg : SbCfg) : Nat → ScoreboardState → Prop where
+  | entry : CfgReachable cfg 0 ⟨[], [], []⟩
+  | step {pc succ : Nat} {bb : BasicBlock} {st : ScoreboardState} :
+      CfgReachable cfg pc st →
+      cfg[pc]? = some bb →
+      succ ∈ bb.succs →
+      CfgReachable cfg succ (bb.ops.foldl stepNext st)
+
+/-- Every reachable block execution along every path and loop iteration is hazard-free (`SbTraceSafe`). -/
+def CfgSafe (cfg : SbCfg) : Prop :=
+  ∀ pc st bb, CfgReachable cfg pc st → cfg[pc]? = some bb → ∃ st', SbTraceSafe st bb.ops st'
+
+/-- Every reachable block execution along every path and loop iteration is register RAW/WAW safe. -/
+def CfgRegSafe (cfg : SbCfg) : Prop :=
+  ∀ pc st bb, CfgReachable cfg pc st → cfg[pc]? = some bb → ∃ st', SbTraceRegSafe st bb.ops st'
+
 end RoofLean.AMDGPU

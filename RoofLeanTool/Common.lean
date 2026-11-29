@@ -252,29 +252,62 @@ def checkGranlundMontgomeryMsg (d m shift : Nat) : Except String Unit :=
         let _ok := RoofLean.AMDGPU.checkGranlundMontgomeryBool d m shift
         .ok ()
 
-def runLeanCert (certPath repoRoot : System.FilePath) : IO (Bool × String) := do
-  let leanPath? ← IO.getEnv "LEAN_PATH"
-  let useDirect := match leanPath? with | some p => !p.isEmpty | none => false
+def resolveLakeLeanEnv (repoRoot : System.FilePath) : IO (Option (String × String)) := do
+  let lpOut ← IO.Process.output {
+    cmd := "lake"
+    args := #["env", "printenv", "LEAN_PATH"]
+    cwd := some repoRoot
+  }
+  let whOut ← IO.Process.output {
+    cmd := "lake"
+    args := #["env", "which", "lean"]
+    cwd := some repoRoot
+  }
+  let lp := trimStr lpOut.stdout
+  let bin := trimStr whOut.stdout
+  if lpOut.exitCode == 0 && whOut.exitCode == 0 && !lp.isEmpty && !bin.isEmpty then
+    return some (bin, lp)
+  else
+    return none
+
+def runLeanCertWithEnv (certPath repoRoot : System.FilePath)
+    (cachedEnv? : Option (String × String) := none) : IO (Bool × String) := do
   let absCert ←
     if certPath.isAbsolute then pure certPath
     else do
       let cwd ← IO.currentDir
       pure (cwd / certPath)
-  let out ←
-    if useDirect then
-      IO.Process.output {
-        cmd := "lean"
+  match cachedEnv? with
+  | some (leanBin, leanPath) =>
+      let out ← IO.Process.output {
+        cmd := leanBin
         args := #[absCert.toString]
         cwd := some repoRoot
+        env := #[("LEAN_PATH", some leanPath)]
       }
-    else
-      IO.Process.output {
-        cmd := "lake"
-        args := #["env", "lean", absCert.toString]
-        cwd := some repoRoot
-      }
-  let combined := trimStr (out.stdout ++ "\n" ++ out.stderr)
-  return (out.exitCode == 0, combined)
+      let combined := trimStr (out.stdout ++ "\n" ++ out.stderr)
+      return (out.exitCode == 0, combined)
+  | none =>
+      let leanPath? ← IO.getEnv "LEAN_PATH"
+      let useDirect := match leanPath? with | some p => !p.isEmpty | none => false
+      let out ←
+        if useDirect then
+          IO.Process.output {
+            cmd := "lean"
+            args := #[absCert.toString]
+            cwd := some repoRoot
+          }
+        else
+          IO.Process.output {
+            cmd := "lake"
+            args := #["env", "lean", absCert.toString]
+            cwd := some repoRoot
+          }
+      let combined := trimStr (out.stdout ++ "\n" ++ out.stderr)
+      return (out.exitCode == 0, combined)
+
+def runLeanCert (certPath repoRoot : System.FilePath) : IO (Bool × String) :=
+  runLeanCertWithEnv certPath repoRoot none
 
 private def findLakeRootUp (start : System.FilePath) (depth : Nat := 6) : IO (Option System.FilePath) := do
   let mut cur : System.FilePath := start

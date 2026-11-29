@@ -2,7 +2,7 @@
 
 - **Target Repository**: `https://github.com/ROCm/aiter`
 - **Audited Commit**: `5bb98ce` (`hsa/gfx942`, MI300X / CDNA3 precompiled HSACO corpus)
-- **Verification**: All three issues below survived independent adversarial red-team verification (binary instruction-word decoding, CFG/dominator reachability, scalar guard & `EXEC` mask tracking, register bank (`VGPR` vs `AGPR`) bit checking, and AMD CDNA3 ISA pipeline rules).
+- **Verification**: All five issues below survived independent adversarial red-team verification (binary instruction-word & ELF `.kd` decoding, CFG/dominator reachability, scalar guard & `EXEC` mask tracking, register bank (`VGPR` vs `AGPR`) bit checking, and AMD CDNA3 ISA asynchronous `s_waitcnt` + synchronous `s_nop` pipeline rules).
 - **Pre-/Post-Open-Source Filing Note**:
   - **Stealth mode (before flipping `RoofLean` public)**: Copy-paste the Title + Body verbatim as written — every claim is self-contained and reproducible directly from `ROCm/aiter`'s `hsa/gfx942/*.co` binaries via `llvm-objdump` and the public AMD Instinct MI300/CDNA3 ISA Reference Guide.
   - **Open-source attribution (after flipping `Vvauted/RoofLean` public)**: Optionally append at the bottom of each issue:
@@ -219,4 +219,106 @@ Under heavy HBM/L2/TA-TD contention or CWSR wave trap/resume between `0x3348` an
 
 1. Fix the `g1u1` epilogue scratch VGPR base formula for `N = 192` so epilogue temporaries start at `v45` (above the `v43..v44` activation load pair, matching `32x128`/`32x256`/`32x320`), **and**
 2. Avoid emitting the dead out-of-bounds `v11` (`offset >= 1024 > 768`) MUBUF loads in `32x192`, saving unnecessary VMEM issue slots per tile.
+````
+
+---
+
+## Issue 4 — Corrupted AMDHSA `.kd` `kernel_code_entry_byte_offset` (`0x2f80` Mid-Instruction Entry vs `0x2f00` `.text`) in 2 `fmoe` `16x128_*_pf3.co` Kernels
+
+### Title
+```text
+[Bug][gfx942][fmoe] Hardcoded 0x1100 kernel_code_entry_byte_offset in 2 16x128_*_pf3.co .kd descriptors jumps into the middle of a 64-bit s_load_dword instruction at 0x2f80
+```
+
+### Body
+````markdown
+### Summary
+
+Two precompiled `gfx942` fused-MoE HSACO binaries in `hsa/gfx942/fmoe/silu/` (commit `5bb98ce`) contain a corrupted AMDHSA Kernel Descriptor (`.kd`) `kernel_code_entry_byte_offset` (`kd + 0x10`):
+
+- `hsa/gfx942/fmoe/silu/fmoe_bf16_a16_blockscaleFp8_g1u1_vs_silu_1tg_16x128_flat_pf3.co`
+- `hsa/gfx942/fmoe/silu/fmoe_bf16_a16_blockscaleFp8_g1u1_vs_silu_1tg_emsort_16x128_pf3.co`
+
+In both ELF binaries (which contain zero `.rela` or `DT_RELA` relocations), `.rodata` (`*.kd`) is placed at virtual address `0x1e80` while `.text` (`STT_FUNC`) starts at `0x2f00` (`0x2f00 - 0x1e80 = 0x1080`). However, `kernel_code_entry_byte_offset` at `kd + 0x10` is hardcoded to `0x1100` (`4352`), causing hardware CP/SPI dispatch (`kd_vaddr + kernel_code_entry_byte_offset = 0x1e80 + 0x1100 = 0x2f80`) to enter at **`0x2f80`** — **4 bytes into the middle of an 8-byte `s_load_dword` instruction (`0x2f7c..0x2f83`)** — while skipping all `128` bytes of prologue initialization (`0x2f00..0x2f7f`).
+
+### ELF Section, Symbol & `.kd` Byte Proof
+
+Comparing the normal sibling `fmoe_bf16_a16_blockscaleFp8_g1u1_vs_silu_1tg_16x128_pf3.co` against the two broken binaries:
+
+| Binary (`hsa/gfx942/fmoe/silu/`) | `.rodata` (`*.kd` `st_value`) | `.text` (`STT_FUNC` `st_value`) | `kd + 0x10` (`entry_byte_offset`) | Hardware Dispatch PC (`kd + delta`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `..._16x128_pf3.co` (OK) | `0x11c0` | `0x2200` | `0x1040` | `0x2200` (`== STT_FUNC`) |
+| **`..._16x128_flat_pf3.co` (BUG)** | **`0x1e80`** | **`0x2f00`** | **`0x1100`** | **`0x2f80` (`!= 0x2f00`)** |
+| **`..._emsort_16x128_pf3.co` (BUG)** | **`0x1e80`** | **`0x2f00`** | **`0x1100`** | **`0x2f80` (`!= 0x2f00`)** |
+
+In `..._emsort_16x128_pf3.co`, `.text` around `0x2f74..0x2f88` and the persistent worker back-edge at `0xc7a8` are:
+
+```asm
+; Persistent worker loop target label_0074 = 0x2f74 (inside skipped [0x2f00..0x2f7f] prologue!):
+0x2f74: c0020e80 000001b0   s_load_dword s58, s[0:1], 0x1b0
+0x2f7c: c0020e40 000001a0   s_load_dword s57, s[0:1], 0x1a0   ; <-- 0x2f80 is the upper 32-bit word 0x000001a0!
+0x2f84: bf8cc07f            s_waitcnt lgkmcnt(0)
+...
+0xc7a8: bf84d9f2            s_cbranch_scc0 0x2f74             ; jumps back to 0x2f74 (< 0x2f80)
+```
+
+Similarly, in `..._16x128_flat_pf3.co`, `0x2f1c..0x2f7b` contains all `s_load_dwordx2` / `s_load_dword` kernarg pointer loads (`offsets 0x00..0xc0`), and `0x2f7c` is `c0020f40 000000d0` (`s_load_dword s61, s[0:1], 0xd0`), so dispatching at `0x2f80` executes `0x000000d0` as a VOP2 instruction with all kernarg base pointers uninitialized.
+
+### Suggested Fix
+
+Emit `.kd` via `.amdhsa_kernel <sym>` (so `llvm-mc` / `ld.lld` resolves `kernel_code_entry_byte_offset` via `R_AMDGPU_REL64` relative to `.rodata`), or recompute `STT_FUNC - kd_vaddr` (`0x1080`) whenever `.note` / `.dynsym` shifts `.rodata` to `0x1e80`.
+````
+
+---
+
+## Issue 5 — Missing CDNA3 (`gfx942`) Software `s_nop` Wait States in Hand-Written Assembly Kernels (`allreduce_*`, `pa`, `mla`, `fmoe`, `i8gemm`)
+
+### Title
+```text
+[Bug][gfx942] Missing software s_nop wait states for VALU->SGPR->VMEM (allreduce_*_N8192), VGPR->DPP & MFMA->VALU (pa/mla), M0->LDS DMA, and gfx942 VALU->SGPR->VALU hazards
+```
+
+### Body
+````markdown
+### Summary
+
+Unlike `amdclang++` C++ HIP compilation (which runs LLVM's `GCNHazardRecognizer` pass), precompiled hand-written assembly `.co` kernels (and multi-instruction `asm volatile` blocks) in `hsa/gfx942/` (commit `5bb98ce`) are assembled directly with `llvm-mc`, which performs **no software `s_nop` hazard insertion**.
+
+Auditing all `1,506` `hsa/gfx942/*.co` binaries against the **AMD Instinct MI300 / CDNA3 Shader ISA Reference Guide (§4.5, Software-Resolved Hazards)** and LLVM `GCNHazardRecognizer` (`SIDPGFX942FullSpeedModel`, `HasGFX940Insts = true`) identifies four concrete classes of missing `s_nop` wait states:
+
+### 1. Critical: `VALU writes SGPR -> VMEM reads SGPR` (`2` Wait States Instead of Mandatory `5`) in 3 `allreduce_*_N8192.co` Kernels (`56` Sites)
+
+Per CDNA3 ISA §4.5 and `GCNHazardRecognizer::checkVMEMHazards` (`VmemSgprWaitStates = 5` on all GFX9/CDNA targets), a VMEM instruction reading an `srsrc` / `soffset` SGPR written by a VALU instruction (`v_readlane_b32`) requires **5 wait states**.
+
+In `hsa/gfx942/allreduce_layernorm_N8192.co` (16 sites), `hsa/gfx942/allreduce_rmsnorm_N8192.co` (16 sites), and `hsa/gfx942/allreduce_rmsnorm_qnt_N8192.co` (24 sites), `v_readlane_b32` writes the lower 32 bits of the 64-bit IPC peer buffer descriptor **`s8`** (`s[8:11]`), followed by only **2** SALU instructions before `buffer_store_dwordx4` reads `s[8:11]`:
+
+```asm
+; allreduce_layernorm_N8192.co @ 0x374c..0x3770 (repeated 16x; same pattern @ 0x3820..0x3844 in allreduce_rmsnorm_qnt_N8192.co):
+0x374c: d2890009 000143eb   v_readlane_b32 s9, v235, 33                     ; VALU writes s9 (ptr hi)
+0x3754: d2890008 000141eb   v_readlane_b32 s8, v235, 32                     ; VALU writes s8 (ptr lo)
+0x375c: 8609ff09 0000ffff   s_and_b32 s9, s9, 0x0000ffff                    ; wait state #1
+0x3764: 8709ff09 00040000   s_or_b32 s9, s9, 0x00040000                     ; wait state #2 (3 short of 5!)
+0x376c: e07c1000 8002c4dc   buffer_store_dwordx4 v[196:199], v220, s[8:11], 0 offen ; reads stale s8!
+```
+
+**Fix**: Insert `s_nop 2` (+3 wait states, reaching 5 total) before `buffer_store_dwordx4`.
+
+### 2. `VALU writes VGPR -> DPP reads VGPR` (`0` Wait States Instead of `2`) & `4-Pass XDL MFMA -> VALU` (`5` Wait States Instead of `7`) in `pa` / `mla` / `fmoe`
+
+- **DPP Hazard (`DppVgprWaitStates = 2`, `119` kernels / `5,118` sites)**: e.g. in `hsa/gfx942/pa/pa_bf16_pertokenFp8_gqa10_1tg_4w_qlen4_msk1.co`:
+  ```asm
+  0x220c: 7fc002c1            v_mov_b32_e32 v224, -1.0
+  0x2210: 7fc002fa ff0908e0   v_mov_b32_dpp v224, v224 row_shl:8 row_mask:0xf bank_mask:0xf bound_ctrl:1 ; 0 wait states (needs s_nop 1)!
+  ```
+- **4-Pass XDL MFMA Hazard (`NumPasses + 3 = 7` wait states on `gfx942`, `150` kernels / `3,680` sites)**: On `gfx942`, `v_mfma_f32_16x16x32_fp8_fp8` (`Write4PassMAI`, `is_gfx940_xdl = 1`) requires **7 instruction wait states** (`GCNHazardRecognizer::GFX940_XDL_N_PassWriteVgprVALUMemExpReadWaitStates(4, false) = 7`, where each subsequent instruction other than `s_nop` counts as 1 instruction wait state in `SIInstrInfo::getNumWaitStates`). In `pa_bf16_pertokenFp8_gqa10_1tg_4w_qlen4_msk1.co` (`0x2da4 -> 0x2dd0`), only 5 instructions (4 MFMAs + 1 `s_waitcnt`) separate `v_mfma_f32_16x16x32_fp8_fp8 v[44:47], ...` from `v_or_b32_dpp v36, v44, v36`.
+
+### 3. `SALU writes M0 -> VMEM LDS DMA` (`0` Wait States Instead of `1`, `1,198` Kernels / `22,504` Sites)
+
+On GFX9/CDNA3 (`hasReadM0LdsDmaHazard() == true`, `ReadM0WaitStates = 1`), SALU writes to `m0` require **1 wait state** (`s_nop 0` or an independent instruction) before `buffer_load_dword ... lds`. Both hand-written ASM generators (`fmoe`, `pa`, `mla`, `bf16gemm`) and inline-ASM C++ kernels (e.g. `hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_112x256.co` at `0x231c: s_mov_b32 m0, s44 -> 0x2320: buffer_load_dword v184, s[8:11], 0 offen lds`) issue `buffer_load_dword ... lds` at 0 wait states after writing `m0`.
+
+### 4. `gfx942` Removed Hardware Interlock: `VALU writes SGPR/VCC -> VALU reads SGPR/VCC` (`0–1` Wait States Instead of `2`, `1,126` Kernels / `139,488` Sites)
+
+Unlike `gfx90a` (MI250X), `gfx942` (MI300X, `HasGFX940Insts = true`, `hasVDecCoExecHazard() == true`) removed hardware interlocks when a VALU instruction writes an SGPR/VCC and a subsequent VALU instruction reads it, requiring **`VALUWriteSGPRVALUReadWaitstates = 2`**. Hand-written kernels ported from `gfx90a` omit these wait states, e.g.:
+- `hsa/gfx942/topksoftmax/topksoftmax_12x128x4.co` (`0x1ef0 -> 0x1ef8`): `v_readlane_b32 s20, v4, 0` immediately followed (`0` wait states) by `v_mov_b32 v30, s20`.
+- `hsa/gfx942/all_reduce.co` (`0x29d8 -> 0x29e0 -> 0x29e8`): `v_cmp_u_f32 s[92:93], v40, v40` -> 1 VALU (`v_add3_u32`) -> `v_cndmask_b32 v60, v56, v58, s[92:93]` (`1` wait state instead of `2`).
 ````

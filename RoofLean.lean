@@ -26,6 +26,11 @@ public import RoofLean.AMDGPU.Cdna3
 public import RoofLean.AMDGPU.Cdna3IsaSpec
 public import RoofLean.AMDGPU.Rdna3IsaSpec
 public import RoofLean.AMDGPU.CfgScoreboard
+public import RoofLean.AMDGPU.FastCfgCert
+public import RoofLean.AMDGPU.Completeness
+public import RoofLean.AMDGPU.HardwareHazards
+public import RoofLean.AMDGPU.Cdna3FullIsaSpec
+public import RoofLean.AMDGPU.BinaryLifters
 public import RoofLean.AMDGPU.LdsAudit
 public import RoofLean.Lang.Core
 public import RoofLean.Lang.CompileCore

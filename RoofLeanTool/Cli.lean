@@ -61,7 +61,7 @@ private def parseCliArgs (args : List String) (valueFlags : List String) : Excep
           res := { res with kv := (a, v) :: res.kv }
           cur := restCur
     else if a.startsWith "-" && a != "-" then
-      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--help" || a == "-h" then
+      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--help" || a == "-h" then
         res := { res with flags := a :: res.flags }
       else
         throw s!"Unknown flag: {a}"
@@ -87,8 +87,8 @@ private def printUsage : IO Unit := do
   IO.println "  verify-opt <before_ptx> <after_ptx> [--out DIR] [--json] [--no-lean]"
   IO.println "  verify-amdgpu <asm_file> [--out DIR] [--json] [--no-lean]"
   IO.println "  verify-amdgpu-opt <before_s> <after_s> [--divisor N] [--out DIR] [--json] [--no-lean]"
-  IO.println "  audit-amdgpu <target_file> [--isa FILE] [--out DIR] [--json] [--no-lean] [--check-relax]"
-  IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json-out FILE] [--json] [--no-lean] [--check-relax]"
+  IO.println "  audit-amdgpu <target_file> [--isa FILE] [--out DIR] [--json] [--no-lean] [--check-relax] [--certify-binary]"
+  IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json-out FILE] [--json] [--no-lean] [--check-relax] [--certify-binary]"
   IO.println "  export-llm <target_file> [--isa FILE] [--out DIR] [--json] [--check-relax]"
   IO.println "  reconcile-ncu --spec FILE [--from-csv FILE] [--max-hbm-overhead F] [--min-hbm-ratio F] [--json] [-- <cmd...>]"
   IO.println "  gen-cdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
@@ -241,7 +241,7 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
                 pure defaultIsa
             else
               pure defaultIsa
-      let res ← auditAmdgpu targetFile outDir isaTable (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot
+      let res ← auditAmdgpu targetFile outDir isaTable (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot (pa.hasFlag "--certify-binary")
       if pa.hasFlag "--json" then
         IO.println res.toJson.pretty
       else
@@ -266,7 +266,7 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       let isaTable := System.FilePath.mk (pa.getOpt "--isa" |>.getD defaultIsa.toString)
       let report? := (pa.getOpt "--report").map System.FilePath.mk
       let jsonOut? := (pa.getOpt "--json-out").map System.FilePath.mk
-      let res ← scanAmdgpuCorpus corpusDir outDir isaTable report? (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot jsonOut?
+      let res ← scanAmdgpuCorpus corpusDir outDir isaTable report? (!pa.hasFlag "--no-lean") (pa.hasFlag "--check-relax") repoRoot jsonOut? (pa.hasFlag "--certify-binary")
       if pa.hasFlag "--json" then
         let outJ := Lean.Json.mkObj [
           ("corpus_dir", Lean.Json.str res.corpusDir),

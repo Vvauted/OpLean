@@ -5,6 +5,10 @@ Released under Apache 2.0 license.
 
 import Lean.Data.Json
 import RoofLean.AMDGPU.ScoreboardCore
+import RoofLean.AMDGPU.FastCfgCert
+import RoofLean.AMDGPU.Completeness
+import RoofLean.AMDGPU.HardwareHazards
+import RoofLean.AMDGPU.BinaryLifters
 import RoofLean.AMDGPU.Cdna3DecodeCore
 import RoofLean.AMDGPU.Rdna3DecodeCore
 import RoofLean.AMDGPU.Rdna3IsaSpec
@@ -846,6 +850,151 @@ private def testDecoderLiteralAndDsRead2Regression (repoRoot : System.FilePath) 
     .issueVm [10, 11] [16] false
   ]) false "LGKM->VMEM cross-pipe WAW rejected"
 
+private def testFastCfgCertAndZeroTcbBinaryLifterLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder isaPath
+  let corpusDir := repoRoot / "tests" / "corpus" / "aiter_gfx942"
+  let entries ← corpusDir.readDir
+  let coPaths := ((entries.filter fun e => (e.path.extension.getD "").toLower == "co").map (·.path)).qsort
+    fun a b => (a.fileName.getD "") < (b.fileName.getD "")
+  assertEq coPaths.size 5 "5 corpus .co files"
+  for co in coPaths do
+    let ks ← decodeAmdgpuCoWithDecoder dec co
+    let ir := cfgFromDecodedKernel ks[0]!
+    let nopSol := solveCfgNopHazards ir
+    assertTrue nopSol.liftedOk s!"{co} in-kernel liftWordsToCfgs succeeded"
+    assertTrue nopSol.sbMatchesIr s!"{co} lifted SbCfg matches host CFG block-for-block"
+
+  let repoBin := repoRoot / ".lake" / "build" / "bin" / "rooflean_emit"
+  let appSib? := (← IO.appPath).parent.map (· / "rooflean_emit")
+  let emitBin ← do
+    if (← repoBin.pathExists) then pure repoBin
+    else match appSib? with
+      | some sib => if (← sib.pathExists) then pure sib else pure repoBin
+      | none => pure repoBin
+
+  IO.FS.withTempDir fun tmpDir => do
+    let swizCo := tmpDir / "swizzled_transpose_verified.co"
+    let out ← IO.Process.output {
+      cmd := emitBin.toString
+      args := #["swizzled_transpose", "--out", swizCo.toString]
+      cwd := some repoRoot
+    }
+    assertEq out.exitCode (0 : UInt32) s!"emit swizzled_transpose: {out.stderr}"
+    let resFull ← auditAmdgpu swizCo (tmpDir / "cert_swiz") isaPath true false repoRoot true
+    assertEq resFull.verdict "PROVED" s!"swizzled_transpose --certify-binary: {resFull.leanOutput}"
+    assertTrue resFull.leanChecked "swizzled_transpose leanChecked"
+    assertTrue resFull.binaryLifted "swizzled_transpose binaryLifted"
+    assertTrue resFull.cfgNopSafe "swizzled_transpose cfgNopSafe"
+    assertTrue resFull.binaryHardwareCertified "swizzled_transpose binaryHardwareCertified"
+    let certTxt ← IO.FS.readFile (System.FilePath.mk (resFull.certPath.getD ""))
+    assertTrue (certTxt.contains "checkBinaryFullHardwareTrieSafe_sound") "uses checkBinaryFullHardwareTrieSafe_sound"
+
+    let allRedCo := corpusDir / "all_reduce.co"
+    let resAr ← auditAmdgpu allRedCo (tmpDir / "cert_ar") isaPath true false repoRoot true
+    assertEq resAr.verdict "PROVED" s!"all_reduce --certify-binary: {resAr.leanOutput}"
+    assertTrue resAr.binaryLifted "all_reduce binaryLifted"
+    assertTrue resAr.binaryHardwareCertified "all_reduce binaryHardwareCertified"
+    let arTxt ← IO.FS.readFile (System.FilePath.mk (resAr.certPath.getD ""))
+    assertTrue (arTxt.contains "checkBinarySbTrieSafe_sound") "all_reduce uses checkBinarySbTrieSafe_sound"
+
+private def testCdna3SnopHardwareHazardsVerifier (repoRoot : System.FilePath) : IO Unit := do
+  let mS20 := regsToMask [2020]
+  let mV4 := regsToMask [4]
+  let mV5 := regsToMask [5]
+  let mA0_3 := regsToMask [1000, 1001, 1002, 1003]
+
+  -- 1. SALU writes M0 -> VMEM LDS DMA (1 wait state)
+  let saluM0 := Cdna3NopKind.salu true
+  let ldsDma := Cdna3NopKind.vmem 0 mV4 0 0 0 true
+  assertEq (nopBlockSafe emptyNopWheel [saluM0, ldsDma]) false "M0->LDS DMA 0 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [saluM0, .sNop 1, ldsDma]) true "M0->LDS DMA 1 wait safe"
+
+  -- 2. VALU writes SGPR -> VALU reads SGPR (2 waits) & VMEM reads SGPR (5 waits)
+  let valuDefSg := Cdna3NopKind.valu 0 mS20 mV4 0 false false false false false false false 0
+  let valuUseSg := Cdna3NopKind.valu mS20 0 0 mV5 false false false false false false false 0
+  let vmemUseSg := Cdna3NopKind.vmem mS20 mV4 0 0 0 false
+  assertEq (nopBlockSafe emptyNopWheel [valuDefSg, .sNop 1, valuUseSg]) false "VALU->SGPR->VALU 1 wait rejected"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefSg, .sNop 2, valuUseSg]) true "VALU->SGPR->VALU 2 waits safe"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefSg, .sNop 4, vmemUseSg]) false "VALU->SGPR->VMEM 4 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefSg, .sNop 5, vmemUseSg]) true "VALU->SGPR->VMEM 5 waits safe"
+
+  -- 3. VALU writes VGPR -> DPP (2 waits), v_readlane (1 wait), v_writelane (0 waits!)
+  let valuDefVg := Cdna3NopKind.valu 0 0 0 mV4 false false false false false false false 0
+  let dppUseVg  := Cdna3NopKind.valu 0 0 mV4 mV5 false false false true false false false 0
+  let rlaneUseVg := Cdna3NopKind.valu 0 mS20 mV4 0 false false false false true false false 0
+  let wlaneDefVg := Cdna3NopKind.valu mS20 0 mV4 mV4 false false false false true false false 0
+  assertEq (nopBlockSafe emptyNopWheel [valuDefVg, .sNop 1, dppUseVg]) false "VGPR->DPP 1 wait rejected"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefVg, .sNop 2, dppUseVg]) true "VGPR->DPP 2 waits safe"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefVg, rlaneUseVg]) false "VGPR->v_readlane 0 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefVg, .sNop 1, rlaneUseVg]) true "VGPR->v_readlane 1 wait safe"
+  assertEq (nopBlockSafe emptyNopWheel [valuDefVg, wlaneDefVg]) true "VGPR->v_writelane 0 waits allowed"
+
+  -- 4. TRANS -> non-TRANS VALU (1 wait) vs TRANS -> TRANS (0 waits)
+  let transDef := Cdna3NopKind.valu 0 0 mV5 mV4 false true false false false false false 0
+  let valuUse  := Cdna3NopKind.valu 0 0 mV4 mV5 false false false false false false false 0
+  let transUse := Cdna3NopKind.valu 0 0 mV4 mV5 false true false false false false false 0
+  assertEq (nopBlockSafe emptyNopWheel [transDef, valuUse]) false "TRANS->VALU 0 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [transDef, .sNop 1, valuUse]) true "TRANS->VALU 1 wait safe"
+  assertEq (nopBlockSafe emptyNopWheel [transDef, transUse]) true "TRANS->TRANS forwarding allowed"
+
+  -- 5. XDL MFMA 2-pass (5 waits), 4-pass (7 waits), same-MFMA SrcC forwarding (0 waits), VGPR SrcC WAR (3 waits)
+  let mfma2p := Cdna3NopKind.mfma 25 2 true false mA0_3 mV4 mA0_3 false
+  let mfma4p := Cdna3NopKind.mfma 7 4 true false mA0_3 mV4 mA0_3 false
+  let mfma4pVgC := Cdna3NopKind.mfma 7 4 true false mA0_3 mV5 mV4 true
+  let readA := Cdna3NopKind.valu 0 0 mA0_3 mV5 false false false false false false false 0
+  assertEq (nopBlockSafe emptyNopWheel [mfma2p, .sNop 4, readA]) false "2-pass XDL MFMA 4 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [mfma2p, .sNop 5, readA]) true "2-pass XDL MFMA 5 waits safe"
+  assertEq (nopBlockSafe emptyNopWheel [mfma4p, .sNop 6, readA]) false "4-pass XDL MFMA 6 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [mfma4p, .sNop 7, readA]) true "4-pass XDL MFMA 7 waits safe"
+  assertEq (nopBlockSafe emptyNopWheel [mfma4p, mfma4p]) true "4-pass same-MFMA full SrcC 0 waits safe"
+  assertEq (nopBlockSafe emptyNopWheel [mfma4pVgC, .sNop 2, valuDefVg]) false "4-pass XDL VGPR SrcC WAR 2 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [mfma4pVgC, .sNop 3, valuDefVg]) true "4-pass XDL VGPR SrcC WAR 3 waits safe"
+
+  -- 6. Cyclic NopCfg across loop back-edge + real aiter .co s_nop detection
+  let badLoopCfg : NopCfg := [⟨[ldsDma, saluM0], [0]⟩]
+  let okLoopCfg  : NopCfg := [⟨[ldsDma, saluM0, .sNop 1], [0]⟩]
+  assertEq (checkCfgNopSafe badLoopCfg [emptyNopWheel]) false "cyclic M0->LDS DMA back-edge hazard rejected"
+  assertEq (checkCfgNopSafe okLoopCfg [emptyNopWheel]) true "cyclic M0->LDS DMA with s_nop safe"
+
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder isaPath
+  let corpusDir := repoRoot / "tests" / "corpus" / "aiter_gfx942"
+  let ksAr ← decodeAmdgpuCoWithDecoder dec (corpusDir / "all_reduce.co")
+  let nopAr := solveCfgNopHazards (cfgFromDecodedKernel ksAr[0]!)
+  assertEq nopAr.cfgNopSafe false "all_reduce.co has s_nop hazard on gfx942"
+  assertTrue (nopAr.nopHazards.any (·.code == "AMDGPU_SNOP_VALU_SGPR_VALU")) "all_reduce.co AMDGPU_SNOP_VALU_SGPR_VALU"
+  let ksFm ← decodeAmdgpuCoWithDecoder dec (corpusDir / "flatmm_uk_gfx9_f16f8_128x256x128_1x4x1_16x16x32.co")
+  let nopFm := solveCfgNopHazards (cfgFromDecodedKernel ksFm[0]!)
+  assertEq nopFm.cfgNopSafe false "flatmm.co has s_nop hazard on gfx942"
+  assertTrue (nopFm.nopHazards.any (·.code == "AMDGPU_SNOP_M0")) "flatmm.co AMDGPU_SNOP_M0"
+
+private def testCompletenessFailWitnessRefutationLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let loopBugPath := repoRoot / "tests" / "fixtures" / "mi300x_cfg_loop_waitcnt_bug.s"
+  let loopIr ← parseAmdgpuCfgAsm loopBugPath isaPath
+  let loopSol := solveCfgScoreboard loopIr
+  assertEq loopSol.cfgRegSafe false "loop bug cfgRegSafe == false"
+  assertTrue (!loopSol.regHazards.isEmpty) "loop bug has regHazards"
+  for h in loopSol.regHazards do
+    assertTrue h.witnessVerified s!"loop bug witnessVerified at {h.loc}"
+    let w : FailWitness := ⟨h.pathBlocks.toList, h.lastInstrCount⟩
+    assertTrue (checkRegFailWitness loopIr.toSbCfg w) "checkRegFailWitness == true on loop bug"
+    assertTrue (checkAuditRegCertificate loopIr.toSbCfg (.refutedByPath w)) "dichotomy verifies .refutedByPath"
+
+  let failCo := repoRoot / "tests" / "corpus" / "aiter_gfx942" / "fwd_hd128_bf16_causal_rtz.co"
+  IO.FS.withTempDir fun tmpDir => do
+    let failRes ← auditAmdgpu failCo (tmpDir / "audit_fail") isaPath false false repoRoot
+    assertEq failRes.verdict "FAIL" "fwd_hd128 verdict == FAIL"
+    assertEq failRes.regHazardCount 8 "fwd_hd128 regHazardCount == 8"
+    assertEq failRes.witnessVerifiedCount 8 "100% of fwd_hd128 hazards have verified FailWitness"
+    let expFail ← exportLlmBundle failCo (tmpDir / "llm_fail") isaPath true
+    let stubPath := System.FilePath.mk expFail.stubLeanPath
+    let stubTxt ← IO.FS.readFile stubPath
+    assertTrue (stubTxt.contains "theorem cfg_not_reg_safe : ¬ CfgRegSafe kernelCfg") "stub emits cfg_not_reg_safe"
+    let (okStub, stubOut) ← runLeanCert stubPath repoRoot
+    assertTrue okStub s!"live Lean check of ¬ CfgRegSafe failed: {stubOut}"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -871,7 +1020,10 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_verified_dsl_emit_and_audit_live_lean", testVerifiedDslEmitAndAuditLiveLean),
   ("test_emit_certification_manifest", testEmitCertificationManifest),
   ("test_export_llm_and_recursive_corpus_scan", testExportLlmAndRecursiveCorpusScan),
-  ("test_decoder_literal_and_ds_read2_regression", testDecoderLiteralAndDsRead2Regression)
+  ("test_decoder_literal_and_ds_read2_regression", testDecoderLiteralAndDsRead2Regression),
+  ("test_fast_cfg_cert_and_zero_tcb_binary_lifter_live_lean", testFastCfgCertAndZeroTcbBinaryLifterLiveLean),
+  ("test_cdna3_snop_hardware_hazards_verifier", testCdna3SnopHardwareHazardsVerifier),
+  ("test_completeness_fail_witness_refutation_live_lean", testCompletenessFailWitnessRefutationLiveLean)
 ]
 
 end RoofLeanTool.Tests

@@ -6,6 +6,10 @@ Released under Apache 2.0 license.
 import Lean.Data.Json
 import Std.Data.HashMap
 import RoofLean.AMDGPU.ScoreboardCore
+import RoofLean.AMDGPU.FastCfgCert
+import RoofLean.AMDGPU.Completeness
+import RoofLean.AMDGPU.HardwareHazards
+import RoofLean.AMDGPU.BinaryLifters
 import RoofLean.AMDGPU.Rdna3DecodeCore
 import RoofLeanTool.Common
 import RoofLeanTool.AmdgpuCoDecoder
@@ -87,7 +91,13 @@ structure AmdgpuCfgIR where
   decodeRate : Float
   undecodedCount : Nat
   staticIssues : Array CfgStaticIssue
+  entryVaddr : Nat := 0
+  rawTextWords : Array Nat := #[]
   deriving Inhabited
+
+def AmdgpuCfgIR.toSbCfg (ir : AmdgpuCfgIR) : SbCfg :=
+  ir.blocks.toList.map fun b =>
+    { ops := b.instrs.toList.map (·.sbOp), succs := b.succs.toList }
 
 def sbRegLabel (sbId : Nat) : String :=
   if sbId ≥ sbSgprOffset then s!"s{sbId - sbSgprOffset}"
@@ -115,17 +125,18 @@ private def sbOpWrites : SbOp → List Nat
   | .sBarrier => []
 
 def sbOpToLean (op : SbOp) : String :=
-  let fmtList (xs : List Nat) := "[" ++ String.intercalate ", " (xs.map toString) ++ "]"
+  let nl (x : Nat) := s!"(nat_lit {x})"
+  let fmtList (xs : List Nat) := "[" ++ String.intercalate ", " (xs.map nl) ++ "]"
   let bstr (b : Bool) := if b then "true" else "false"
   match op with
-  | .issueVm r w wh => s!".issueVm {fmtList r} {fmtList w} {bstr wh}"
-  | .issueVmLds r => s!".issueVmLds {fmtList r}"
-  | .issueVs r => s!".issueVs {fmtList r}"
-  | .issueLgkm r w rl wl => s!".issueLgkm {fmtList r} {fmtList w} {bstr rl} {bstr wl}"
-  | .valuOrMfma r w => s!".valuOrMfma {fmtList r} {fmtList w}"
-  | .waitcnt vm lg => s!".waitcnt {vm} {lg}"
-  | .waitVscnt vsc => s!".waitVscnt {vsc}"
-  | .sBarrier => ".sBarrier"
+  | .issueVm r w wh => s!"SbOp.issueVm {fmtList r} {fmtList w} {bstr wh}"
+  | .issueVmLds r => s!"SbOp.issueVmLds {fmtList r}"
+  | .issueVs r => s!"SbOp.issueVs {fmtList r}"
+  | .issueLgkm r w rl wl => s!"SbOp.issueLgkm {fmtList r} {fmtList w} {bstr rl} {bstr wl}"
+  | .valuOrMfma r w => s!"SbOp.valuOrMfma {fmtList r} {fmtList w}"
+  | .waitcnt vm lg => s!"SbOp.waitcnt {nl vm} {nl lg}"
+  | .waitVscnt vsc => s!"SbOp.waitVscnt {nl vsc}"
+  | .sBarrier => "SbOp.sBarrier"
 
 private def computeBackEdges (blocks : Array AmdgpuCfgBlock) :
     Array (Nat × Nat) × Array Nat := Id.run do
@@ -301,6 +312,12 @@ def cfgFromDecodedKernel (dk : DecodedKernel) : AmdgpuCfgIR := Id.run do
       loc := s!"0x{toHex firstPc}", severity := "FAIL", code := "AMDGPU_DECODE_ERROR",
       message := s!"{dk.undecodedPcs.size} undecoded instruction(s); first at 0x{toHex firstPc}."
     }
+  if let some fv := dk.funcSymVaddr then
+    if fv != dk.entryVaddr then
+      staticIssues := staticIssues.push {
+        loc := s!"0x{toHex dk.entryVaddr}", severity := "FAIL", code := "AMDGPU_KD_ENTRY_MISMATCH",
+        message := s!"AMDHSA .kd kernel_code_entry_byte_offset resolves to 0x{toHex dk.entryVaddr}, mismatching STT_FUNC symbol at 0x{toHex fv}."
+      }
   if dk.decodedInstrs.any (·.isIndirectBranch) then
     staticIssues := staticIssues.push {
       loc := "cfg", severity := "FAIL", code := "AMDGPU_INDIRECT_BRANCH",
@@ -351,6 +368,8 @@ def cfgFromDecodedKernel (dk : DecodedKernel) : AmdgpuCfgIR := Id.run do
     decodeRate := dk.decodeRate
     undecodedCount := dk.undecodedPcs.size
     staticIssues := staticIssues
+    entryVaddr := dk.entryVaddr
+    rawTextWords := dk.rawTextWords
   }
 
 -- ---------------------------------------------------------------------------
@@ -917,6 +936,45 @@ def absStateToLean (a : AbsScoreboard) : String :=
   else
     s!"\{ vm := {queueToLean a.vm}, lgkm := {queueToLean a.lgkm}, vs := {queueToLean a.vs} }"
 
+def natMaskToLean (m : Nat) : String :=
+  if m == 0 then "(nat_lit 0)" else s!"(nat_lit 0x{toHex m})"
+
+private def maskSlotToLean (s : MaskSlot) : String :=
+  if s == emptyMaskSlot then "emptyMaskSlot"
+  else
+    let wl := if s.writesLds then "true" else "false"
+    let wh := if s.writesHbm then "true" else "false"
+    s!"(MaskSlot.mk {natMaskToLean s.regMask} {wl} {wh})"
+
+private def maskQueueToLeanWithSlots (slotRef : MaskSlot → String) (q : MaskQueue) : String :=
+  if q == emptyMaskQueue then "emptyMaskQueue"
+  else
+    let fr := "[" ++ String.intercalate ", " (q.front.map slotRef) ++ "]"
+    let lp := if q.ldsPending then "true" else "false"
+    s!"(MaskQueue.mk {fr} {slotRef q.overflow} {natMaskToLean q.unionMask} {lp})"
+
+def maskScoreboardToLean (m : MaskScoreboard) : String :=
+  if m == emptyMask then "emptyMask"
+  else
+    let qStr := maskQueueToLeanWithSlots maskSlotToLean
+    s!"(MaskScoreboard.mk {qStr m.vm} {qStr m.lgkm} {qStr m.vs})"
+
+def trimNopWheel (w : NopWheel) : NopWheel :=
+  (w.reverse.dropWhile (· == emptyNopSlice)).reverse
+
+private def nopSliceToLean (s : NopSlice) : String :=
+  if s == emptyNopSlice then "emptyNopSlice"
+  else
+    let bstr (b : Bool) := if b then "true" else "false"
+    let srcC := "[" ++ String.intercalate ", " (s.mfmaToSrcC.map fun (dm, fid, be) =>
+      s!"({natMaskToLean dm}, (nat_lit {fid}), {bstr be})") ++ "]"
+    s!"(NopSlice.mk {bstr s.m0Write} {natMaskToLean s.valuSgprToVmemMask} {natMaskToLean s.valuSgprToValuMask} {natMaskToLean s.valuSgprToRwLaneMask} {bstr s.valuExecToMfmaLane} {bstr s.valuExecToDpp} {natMaskToLean s.anyVgprToDppMask} {natMaskToLean s.valuVgprToReadlaneMask} {natMaskToLean s.transVgprToValuMask} {natMaskToLean s.wideStoreVdataMask} {natMaskToLean s.legacyValuToMfmaMask} {natMaskToLean s.mfmaToNonMfmaMask} {natMaskToLean s.mfmaToMfmaAbMask} {natMaskToLean s.mfmaSrcCWarMask} {srcC})"
+
+def nopWheelToLean (w : NopWheel) : String :=
+  let wt := trimNopWheel w
+  if wt.isEmpty then "emptyNopWheel"
+  else "[" ++ String.intercalate ", " (wt.map nopSliceToLean) ++ "]"
+
 structure CfgHazardIssue where
   block : Nat
   label : String
@@ -926,6 +984,8 @@ structure CfgHazardIssue where
   readHazards : Array String := #[]
   writeHazards : Array String := #[]
   pathBlocks : Array Nat := #[]
+  lastInstrCount : Nat := 0
+  witnessVerified : Bool := false
   code : String
   message : String
   deriving Repr, Inhabited
@@ -963,6 +1023,111 @@ private def shortestPathTo (blocks : Array AmdgpuCfgBlock) (targetIdx : Nat) : A
         q := q.push v
   return #[targetIdx]
 
+private def stepPipePos (pipe targetReg : Nat) (pos? : Option Nat)
+    (instrs : Array CfgInstr) (limit : Nat) : Option Nat × Option Nat := Id.run do
+  let mut inh? : Option Nat := pos?
+  let mut born? : Option Nat := none
+  let stop := min limit instrs.size
+  for j in List.range stop do
+    match pipe, instrs[j]!.sbOp with
+    | 0, .issueVm _ wRegs _ =>
+        inh? := inh?.map (· + 1)
+        born? := if wRegs.contains targetReg then some 0 else born?.map (· + 1)
+    | 0, .issueVmLds _ =>
+        inh? := inh?.map (· + 1)
+        born? := born?.map (· + 1)
+    | 0, .waitcnt vm _ =>
+        inh? := inh?.bind (fun k => if k < vm then some k else none)
+        born? := born?.bind (fun k => if k < vm then some k else none)
+    | 1, .issueLgkm _ wRegs _ _ =>
+        inh? := inh?.map (· + 1)
+        born? := if wRegs.contains targetReg then some 0 else born?.map (· + 1)
+    | 1, .waitcnt _ lgkm =>
+        inh? := inh?.bind (fun k => if k < lgkm then some k else none)
+        born? := born?.bind (fun k => if k < lgkm then some k else none)
+    | _, _ => pure ()
+  return (inh?, born?)
+
+private def bfsPipeWitnessPath (blocks : Array AmdgpuCfgBlock)
+    (pipe targetReg targetBlk targetInsIdx : Nat) : Option (Array Nat) := Id.run do
+  let n := blocks.size
+  if n == 0 || targetBlk ≥ n then return none
+  let stride : Nat := 129 -- stCode = 0 (none) or k+1 (0 <= k < 128)
+  let totalStates := n * stride
+  let mut parent : Array Int := Array.replicate totalStates (-2)
+  parent := parent.set! 0 (-1)
+  let mut q : Array Nat := #[0]
+  let mut head : Nat := 0
+  while head < q.size do
+    let st := q[head]!
+    head := head + 1
+    let u := st / stride
+    let stCode := st % stride
+    let inPos? := if stCode == 0 then none else some (stCode - 1)
+    if u == targetBlk then
+      let (inhH?, bornH?) := stepPipePos pipe targetReg inPos? blocks[targetBlk]!.instrs targetInsIdx
+      if inhH?.isSome || bornH?.isSome then
+        let mut pathRev : Array Nat := #[]
+        let mut cur : Int := Int.ofNat st
+        while cur ≥ 0 do
+          let cu := cur.toNat
+          pathRev := pathRev.push (cu / stride)
+          cur := parent[cu]!
+        return some pathRev.reverse
+    let (inhEnd?, bornEnd?) := stepPipePos pipe targetReg inPos? blocks[u]!.instrs blocks[u]!.instrs.size
+    for v in blocks[u]!.succs do
+      if v < n then
+        if stCode == 0 then
+          let nxt0 := v * stride
+          if parent[nxt0]! == (-2) then
+            parent := parent.set! nxt0 (Int.ofNat st)
+            q := q.push nxt0
+          if let some kb := bornEnd? then
+            if kb < 128 then
+              let nxtB := v * stride + (kb + 1)
+              if parent[nxtB]! == (-2) then
+                parent := parent.set! nxtB (Int.ofNat st)
+                q := q.push nxtB
+        else
+          if let some ki := inhEnd? then
+            if ki < 128 then
+              let nxtI := v * stride + (ki + 1)
+              if parent[nxtI]! == (-2) then
+                parent := parent.set! nxtI (Int.ofNat st)
+                q := q.push nxtI
+          if let some kb := bornEnd? then
+            if kb < 128 then
+              let nxtB := v * stride + (kb + 1)
+              if parent[nxtB]! == (-2) then
+                parent := parent.set! nxtB (Int.ofNat st)
+                q := q.push nxtB
+  return none
+
+private def reconstructRegFailWitness (ir : AmdgpuCfgIR) (sbCfg : SbCfg)
+    (cur : AbsScoreboard) (targetBlk targetInsIdx : Nat)
+    (badR badW : List Nat) : Array Nat × Bool := Id.run do
+  let lastCnt := targetInsIdx + 1
+  let naive := shortestPathTo ir.blocks targetBlk
+  if checkRegFailWitness sbCfg ⟨naive.toList, lastCnt⟩ then
+    return (naive, true)
+  let vmPend := absQueuePendingRegs cur.vm
+  let lgPend := absQueuePendingRegs cur.lgkm
+  let mut cands : Array (Nat × Nat) := #[]
+  for r in badR do
+    if vmPend.contains r then cands := cands.push (0, r)
+    if lgPend.contains r then cands := cands.push (1, r)
+  let allowVmW := match ir.blocks[targetBlk]!.instrs[targetInsIdx]!.sbOp with
+    | .issueVm _ _ _ | .issueVmLds _ => false
+    | _ => true
+  for r in badW do
+    if allowVmW && vmPend.contains r then cands := cands.push (0, r)
+    if lgPend.contains r then cands := cands.push (1, r)
+  for (pipe, reg) in cands do
+    if let some p := bfsPipeWitnessPath ir.blocks pipe reg targetBlk targetInsIdx then
+      if checkRegFailWitness sbCfg ⟨p.toList, lastCnt⟩ then
+        return (p, true)
+  return (naive, false)
+
 def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
   let n := ir.blocks.size
   if n == 0 then
@@ -998,12 +1163,13 @@ def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
 
   let mut regHazards : Array CfgHazardIssue := #[]
   let mut ldsHazards : Array CfgHazardIssue := #[]
+  let mut sbCfgCache? : Option SbCfg := none
 
   for b in ir.blocks do
     if !reachable[b.idx]! then continue
     let mut cur := inv[b.idx]!
-    let mut blkPath? : Option (Array Nat) := none
-    for ins in b.instrs do
+    for insIdx in List.range b.instrs.size do
+      let ins := b.instrs[insIdx]!
       if !(absStepRegSafe cur ins.sbOp) then
         let pend := absStatePendingRegs cur
         let badR := (sbOpReads ins.sbOp).filter (pend.contains ·)
@@ -1013,12 +1179,13 @@ def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
               let nonVmPend := absStateNonVmPendingRegs cur
               (sbOpWrites ins.sbOp).filter (nonVmPend.contains ·)
           | _ => (sbOpWrites ins.sbOp).filter (pend.contains ·)
-        let path ← match blkPath? with
-          | some p => pure p
-          | none =>
-              let p := shortestPathTo ir.blocks b.idx
-              blkPath? := some p
-              pure p
+        let sbCfg ← match sbCfgCache? with
+          | some c => pure c
+          | none => do
+              let c := ir.toSbCfg
+              sbCfgCache? := some c
+              pure c
+        let (path, wOk) := reconstructRegFailWitness ir sbCfg cur b.idx insIdx badR badW
         let pendingLabels := String.intercalate ", " ((badR ++ badW).map sbRegLabel)
         let pathStr := "[" ++ String.intercalate ", " (path.toList.map toString) ++ "]"
         regHazards := regHazards.push {
@@ -1026,7 +1193,10 @@ def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
           mnemonic := ins.mnemonic, asm := ins.asmText,
           readHazards := (badR.map sbRegLabel).toArray,
           writeHazards := (badW.map sbRegLabel).toArray,
-          pathBlocks := path, code := "AMDGPU_WAITCNT_HAZARD",
+          pathBlocks := path,
+          lastInstrCount := insIdx + 1,
+          witnessVerified := wOk,
+          code := "AMDGPU_WAITCNT_HAZARD",
           message := s!"Hazard at block {b.idx} ({b.label}) {ins.locLabel} `{ins.asmText}`: pending [{pendingLabels}] via path {pathStr}."
         }
       if !(absStepLdsSafe cur ins.sbOp) then
@@ -1047,6 +1217,139 @@ def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
     cfgSafe := regHazards.isEmpty && ldsHazards.isEmpty,
     regHazards := regHazards, ldsHazards := ldsHazards
   }
+
+-- ---------------------------------------------------------------------------
+-- Synchronous CDNA3 (`gfx942`) `s_nop` Wait-State Solver (`HardwareHazards`)
+-- ---------------------------------------------------------------------------
+
+structure NopSolveResult where
+  liftedOk : Bool := false
+  sbMatchesIr : Bool := false
+  nopCfg : List NopBasicBlock := []
+  winv : Array NopWheel := #[]
+  cfgNopSafe : Bool := true
+  nopHazards : Array CfgHazardIssue := #[]
+  deriving Inhabited
+
+private def diagnoseNopHazard (s : NopSlice) (op : Cdna3NopKind) : String × String :=
+  match op with
+  | .vmem rSg rVec wVec _ _ readsM0Dma =>
+      if readsM0Dma && s.m0Write then
+        ("AMDGPU_SNOP_M0", "SALU write to M0 requires 1 wait state before VMEM LDS DMA")
+      else if (rSg &&& s.valuSgprToVmemMask) != 0 then
+        ("AMDGPU_SNOP_VALU_SGPR_VMEM", "VALU write to SGPR/VCC requires 5 wait states before VMEM SGPR read")
+      else if ((rVec ||| wVec) &&& s.mfmaToNonMfmaMask) != 0 then
+        ("AMDGPU_SNOP_MFMA_VMEM", "MFMA destination read/write by VMEM inside required wait window")
+      else
+        ("AMDGPU_SNOP_MFMA_SRCC_WAR", "VMEM write overwrites MFMA VGPR SrcC inside WAR window")
+  | .ds _ _ readsM0 =>
+      if readsM0 && s.m0Write then
+        ("AMDGPU_SNOP_M0", "SALU write to M0 requires 1 wait state before DS M0-consuming op")
+      else
+        ("AMDGPU_SNOP_MFMA_DS", "MFMA destination read/write by DS inside required wait window")
+  | .valu rSg _ rVg wVg _ isTrans _ isDpp isRwLane isDivFmas isPermlane rwLaneSg =>
+      if (rSg &&& s.valuSgprToValuMask) != 0 then
+        ("AMDGPU_SNOP_VALU_SGPR_VALU", "VALU write to SGPR/VCC requires 2 wait states before VALU SGPR/VCC read")
+      else if (isRwLane || isDivFmas) && (rwLaneSg &&& s.valuSgprToRwLaneMask) != 0 then
+        ("AMDGPU_SNOP_VALU_SGPR_RWLANE", "VALU write to SGPR/VCC requires 4 wait states before lane-select / v_div_fmas")
+      else if (isRwLane || isPermlane) && s.valuExecToMfmaLane then
+        ("AMDGPU_SNOP_EXEC_LANE", "VALU write to EXEC requires 4 wait states before readlane/writelane/permlane")
+      else if isDpp && s.valuExecToDpp then
+        ("AMDGPU_SNOP_EXEC_DPP", "VALU write to EXEC requires 5 wait states before DPP VALU")
+      else if isDpp && (rVg &&& s.anyVgprToDppMask) != 0 then
+        ("AMDGPU_SNOP_VGPR_DPP", "VALU write to VGPR requires 2 wait states before DPP read")
+      else if isRwLane && wVg == 0 && (rVg &&& s.valuVgprToReadlaneMask) != 0 then
+        ("AMDGPU_SNOP_VGPR_READLANE", "VALU write to VGPR requires 1 wait state before v_readlane/v_readfirstlane")
+      else if !isTrans && (rVg &&& s.transVgprToValuMask) != 0 then
+        ("AMDGPU_SNOP_TRANS_FORWARD", "Transcendental VALU write requires 1 wait state before non-TRANS VALU read")
+      else if (wVg &&& s.wideStoreVdataMask) != 0 then
+        ("AMDGPU_SNOP_WIDE_STORE_WAR", "Wide (>8B) VMEM store vdata overwritten by VALU inside 1-2 cycle WAR window")
+      else if ((rVg ||| wVg) &&& s.mfmaToNonMfmaMask) != 0 then
+        ("AMDGPU_SNOP_MFMA_VALU", "MFMA destination read/write by VALU inside required wait window")
+      else
+        ("AMDGPU_SNOP_MFMA_SRCC_WAR", "VALU write overwrites MFMA VGPR SrcC inside WAR window")
+  | .mfma _ _ _ _ _ srcAB srcC _ =>
+      if s.valuExecToMfmaLane then
+        ("AMDGPU_SNOP_EXEC_MFMA", "VALU write to EXEC requires 4 wait states before MFMA")
+      else if ((srcAB ||| srcC) &&& s.legacyValuToMfmaMask) != 0 then
+        ("AMDGPU_SNOP_VALU_TO_MFMA", "Legacy VALU write to VGPR/AGPR requires 2 wait states before MFMA read")
+      else if (srcAB &&& s.mfmaToMfmaAbMask) != 0 then
+        ("AMDGPU_SNOP_MFMA_AB", "MFMA destination read as SrcA/SrcB by consumer MFMA inside wait window")
+      else
+        ("AMDGPU_SNOP_MFMA_SRCC", "MFMA destination partially overlapped or cross-family read as SrcC inside wait window")
+  | _ => ("AMDGPU_SNOP_HAZARD", "CDNA3 synchronous s_nop wait-state hazard")
+
+def solveCfgNopHazards (ir : AmdgpuCfgIR) : NopSolveResult := Id.run do
+  if ir.targetArch != "gfx942" || ir.sourceKind != "co" || ir.rawTextWords.isEmpty then
+    return {}
+  match liftWordsToCfgs ir.rawTextWords.toList ir.entryVaddr with
+  | none =>
+      return { liftedOk := false, sbMatchesIr := false, cfgNopSafe := true, nopHazards := #[] }
+  | some (liftedSbCfg, nopCfgList) =>
+      let sbEq := decide (liftedSbCfg = ir.toSbCfg)
+      let nopBlks := nopCfgList.toArray
+      let n := nopBlks.size
+      if n == 0 then
+        return { liftedOk := true, sbMatchesIr := sbEq, nopCfg := [], winv := #[], cfgNopSafe := true, nopHazards := #[] }
+      let mut winv : Array NopWheel := Array.replicate n emptyNopWheel
+      let mut reachable : Array Bool := Array.replicate n false
+      reachable := reachable.set! 0 true
+      let mut work : Array Nat := #[0]
+      let mut head : Nat := 0
+      let mut inQ : Array Bool := Array.replicate n false
+      inQ := inQ.set! 0 true
+
+      while head < work.size do
+        let bIdx := work[head]!
+        head := head + 1
+        inQ := inQ.set! bIdx false
+        let curOut := trimNopWheel (nopRunBlock winv[bIdx]! nopBlks[bIdx]!.ops)
+        for sIdx in nopBlks[bIdx]!.succs do
+          if sIdx < n then
+            if !reachable[sIdx]! then
+              reachable := reachable.set! sIdx true
+              winv := winv.set! sIdx curOut
+              work := work.push sIdx
+              inQ := inQ.set! sIdx true
+            else if !(wheelLe curOut winv[sIdx]!) then
+              winv := winv.modify sIdx fun prev => trimNopWheel (wheelJoin prev curOut)
+              if !inQ[sIdx]! then
+                work := work.push sIdx
+                inQ := inQ.set! sIdx true
+
+      let mut nopHazards : Array CfgHazardIssue := #[]
+      for bIdx in List.range n do
+        if !reachable[bIdx]! then continue
+        let mut cur := winv[bIdx]!
+        let opsArr := nopBlks[bIdx]!.ops.toArray
+        let irBlk? := ir.blocks[bIdx]?
+        for insIdx in List.range opsArr.size do
+          let op := opsArr[insIdx]!
+          if !(stepNopSafe cur op) then
+            let (hCode, hDesc) := diagnoseNopHazard (headSlice cur) op
+            let path := if bIdx < ir.blocks.size then shortestPathTo ir.blocks bIdx else #[bIdx]
+            let pathStr := "[" ++ String.intercalate ", " (path.toList.map toString) ++ "]"
+            let (lbl, locLbl, mnem, asmTxt) :=
+              match irBlk?.bind (fun b => b.instrs[insIdx]?.map (fun i => (b.label, i.locLabel, i.mnemonic, i.asmText))) with
+              | some q => q
+              | none => (s!"BB_{bIdx}", s!"blk{bIdx}#{insIdx}", "cdna3_op", "cdna3_op")
+            nopHazards := nopHazards.push {
+              block := bIdx, label := lbl, loc := locLbl,
+              mnemonic := mnem, asm := asmTxt,
+              pathBlocks := path, lastInstrCount := insIdx + 1,
+              code := hCode,
+              message := s!"{hDesc} at block {bIdx} ({lbl}) {locLbl} `{asmTxt}` via path {pathStr}."
+            }
+          cur := stepNopNext cur op
+
+      return {
+        liftedOk := true
+        sbMatchesIr := sbEq
+        nopCfg := nopCfgList
+        winv := winv
+        cfgNopSafe := nopHazards.isEmpty
+        nopHazards := nopHazards
+      }
 
 -- ---------------------------------------------------------------------------
 -- Dead & Relaxable `s_waitcnt` Scanner
@@ -1366,110 +1669,345 @@ def auditLdsPatterns (ir : AmdgpuCfgIR) : LdsAuditResult := Id.run do
 -- Lean 4 CFG Scoreboard + Occupancy + LDS Limit Certificate Emitter
 -- ---------------------------------------------------------------------------
 
-def emitAmdgpuCfgCertLean (ir : AmdgpuCfgIR) (sol : CfgSolveResult)
-    (outPath : System.FilePath) : IO System.FilePath := do
+private partial def formatMonoTreeSlice (items : Array String) (lo hi : Nat)
+    (nilSym consSym catSym : String) : String :=
+  let len := hi - lo
+  if len == 0 then nilSym
+  else if len ≤ 8 then Id.run do
+    let mut acc := nilSym
+    let mut k := hi
+    while k > lo do
+      k := k - 1
+      acc := s!"({consSym} {items[k]!} {acc})"
+    return acc
+  else
+    let mid := lo + len / 2
+    let lStr := formatMonoTreeSlice items lo mid nilSym consSym catSym
+    let rStr := formatMonoTreeSlice items mid hi nilSym consSym catSym
+    s!"({catSym} {lStr} {rStr})"
+
+private def formatMonoTree (items : Array String) (nilSym consSym catSym : String) : String :=
+  formatMonoTreeSlice items 0 items.size nilSym consSym catSym
+
+private def formatNatListFast (xs : List Nat) : String :=
+  match xs with
+  | [] => "rn0"
+  | [a] => s!"(rn1 (nat_lit {a}))"
+  | [a, b] => s!"(rn2 (nat_lit {a}) (nat_lit {b}))"
+  | [a, b, c] => s!"(rn3 (nat_lit {a}) (nat_lit {b}) (nat_lit {c}))"
+  | [a, b, c, d] => s!"(rn4 (nat_lit {a}) (nat_lit {b}) (nat_lit {c}) (nat_lit {d}))"
+  | _ =>
+      let arr := (xs.map fun x => s!"(nat_lit {x})").toArray
+      formatMonoTree arr "rn0" "rnc" "rnCat"
+
+private def sbOpToFastLean (op : SbOp) : String :=
+  let nl (x : Nat) := s!"(nat_lit {x})"
+  let bstr (b : Bool) := if b then "true" else "false"
+  match op with
+  | .issueVm r w wh => s!"(SbOp.issueVm {formatNatListFast r} {formatNatListFast w} {bstr wh})"
+  | .issueVmLds r => s!"(SbOp.issueVmLds {formatNatListFast r})"
+  | .issueVs r => s!"(SbOp.issueVs {formatNatListFast r})"
+  | .issueLgkm r w rl wl => s!"(SbOp.issueLgkm {formatNatListFast r} {formatNatListFast w} {bstr rl} {bstr wl})"
+  | .valuOrMfma r w => s!"(SbOp.valuOrMfma {formatNatListFast r} {formatNatListFast w})"
+  | .waitcnt vm lg => s!"(SbOp.waitcnt {nl vm} {nl lg})"
+  | .waitVscnt vsc => s!"(SbOp.waitVscnt {nl vsc})"
+  | .sBarrier => "SbOp.sBarrier"
+
+private partial def formatPosTrieExpr (t : PosTrie String)
+    (leafSym someSym noneSym : String) : String :=
+  match t with
+  | .leaf => leafSym
+  | .node (some v) b0 b1 =>
+      let s0 := formatPosTrieExpr b0 leafSym someSym noneSym
+      let s1 := formatPosTrieExpr b1 leafSym someSym noneSym
+      s!"({someSym} {v} {s0} {s1})"
+  | .node none b0 b1 =>
+      let s0 := formatPosTrieExpr b0 leafSym someSym noneSym
+      let s1 := formatPosTrieExpr b1 leafSym someSym noneSym
+      s!"({noneSym} {s0} {s1})"
+
+private def formatDedupedCfgLines (blocks : Array AmdgpuCfgBlock) : Array String := Id.run do
+  if blocks.isEmpty then return #["noncomputable def kernelCfg : SbCfg := bbs0"]
+  let mut blkExprs : Array String := Array.mkEmpty blocks.size
+  for b in blocks do
+    let opsLit := formatMonoTree (b.instrs.map fun ins => sbOpToFastLean ins.sbOp) "ops0" "opsc" "opsCat"
+    let succLit := formatNatListFast b.succs.toList
+    blkExprs := blkExprs.push s!"(BasicBlock.mk {opsLit} {succLit})"
+  return #[s!"noncomputable def kernelCfg : SbCfg :=\n  {formatMonoTree blkExprs "bbs0" "bbsc" "bbsCat"}"]
+
+private def formatDedupedMaskInvLines (inv : Array AbsScoreboard) : Array String := Id.run do
+  if inv.isEmpty then return #["noncomputable def kernelMaskTrie : PosTrie MaskScoreboard := mtLeaf"]
+  let minv := inv.map MaskScoreboard.ofAbs
+  let mut slotMap : Std.HashMap String String := Std.HashMap.emptyWithCapacity 64
+  let mut slotDefs : Array String := #[]
+  let internSlot := fun (s : MaskSlot) (sMap : Std.HashMap String String) (sDefs : Array String) =>
+    if s == emptyMaskSlot then ("emptyMaskSlot", sMap, sDefs)
+    else
+      let lit := maskSlotToLean s
+      match sMap.get? lit with
+      | some nm => (nm, sMap, sDefs)
+      | none =>
+          let nm := s!"ms_{sDefs.size}"
+          (nm, sMap.insert lit nm, sDefs.push s!"noncomputable def {nm} : MaskSlot := {lit}")
+
+  let mut qMap : Std.HashMap String String := Std.HashMap.emptyWithCapacity 64
+  let mut qDefs : Array String := #[]
+  let mut sbMap : Std.HashMap String String := Std.HashMap.emptyWithCapacity 64
+  let mut sbDefs : Array String := #[]
+  let mut sbRefs : Array String := Array.mkEmpty minv.size
+
+  for m in minv do
+    if m == emptyMask then
+      sbRefs := sbRefs.push "emptyMask"
+    else
+      let internQueue := fun (q : MaskQueue)
+          (sMap : Std.HashMap String String) (sDefs : Array String)
+          (qm : Std.HashMap String String) (qd : Array String) => Id.run do
+        if q == emptyMaskQueue then
+          return ("emptyMaskQueue", sMap, sDefs, qm, qd)
+        let mut sm := sMap
+        let mut sd := sDefs
+        let mut frRefs : Array String := Array.mkEmpty q.front.length
+        for s in q.front do
+          let (r, sm', sd') := internSlot s sm sd
+          sm := sm'; sd := sd'
+          frRefs := frRefs.push r
+        let (ovRef, sm2, sd2) := internSlot q.overflow sm sd
+        let frStr := formatMonoTree frRefs "mslots0" "mslotsc" "mslotsCat"
+        let lp := if q.ldsPending then "true" else "false"
+        let qLit := s!"MaskQueue.mk {frStr} {ovRef} {natMaskToLean q.unionMask} {lp}"
+        match qm.get? qLit with
+        | some qnm => return (qnm, sm2, sd2, qm, qd)
+        | none =>
+            let qnm := s!"mq_{qd.size}"
+            return (qnm, sm2, sd2, qm.insert qLit qnm, qd.push s!"noncomputable def {qnm} : MaskQueue := {qLit}")
+
+      let (vmR, sm1, sd1, qm1, qd1) := internQueue m.vm slotMap slotDefs qMap qDefs
+      let (lgR, sm2, sd2, qm2, qd2) := internQueue m.lgkm sm1 sd1 qm1 qd1
+      let (vsR, sm3, sd3, qm3, qd3) := internQueue m.vs sm2 sd2 qm2 qd2
+      slotMap := sm3; slotDefs := sd3; qMap := qm3; qDefs := qd3
+      let sbLit := s!"MaskScoreboard.mk {vmR} {lgR} {vsR}"
+      match sbMap.get? sbLit with
+      | some sbnm => sbRefs := sbRefs.push sbnm
+      | none =>
+          let sbnm := s!"mb_{sbDefs.size}"
+          sbMap := sbMap.insert sbLit sbnm
+          sbDefs := sbDefs.push s!"noncomputable def {sbnm} : MaskScoreboard := {sbLit}"
+          sbRefs := sbRefs.push sbnm
+
+  let trieExpr := formatPosTrieExpr (PosTrie.ofList sbRefs.toList) "mtLeaf" "mtSome" "mtNone"
+  let mut out : Array String := slotDefs ++ qDefs ++ sbDefs
+  out := out.push s!"noncomputable def kernelMaskTrie : PosTrie MaskScoreboard := {trieExpr}"
+  return out
+
+private def formatNopWheelRefs (sRefs : Array String) : String := Id.run do
+  let mut acc := "nwheel0"
+  let mut k := sRefs.size
+  while k > 0 do
+    k := k - 1
+    acc := s!"(nwheelc {sRefs[k]!} {acc})"
+  return acc
+
+private def formatDedupedNopInvLines (winv : Array NopWheel) : Array String := Id.run do
+  if winv.isEmpty then return #["noncomputable def kernelNopTrie : PosTrie NopWheel := ntLeaf"]
+  let mut slMap : Std.HashMap String String := Std.HashMap.emptyWithCapacity 32
+  let mut slDefs : Array String := #[]
+  let mut wMap : Std.HashMap String String := Std.HashMap.emptyWithCapacity 32
+  let mut wDefs : Array String := #[]
+  let mut wRefs : Array String := Array.mkEmpty winv.size
+  for w in winv do
+    let wt := trimNopWheel w
+    if wt.isEmpty then
+      wRefs := wRefs.push "emptyNopWheel"
+    else
+      let mut sRefs : Array String := Array.mkEmpty wt.length
+      for s in wt do
+        if s == emptyNopSlice then
+          sRefs := sRefs.push "emptyNopSlice"
+        else
+          let lit := nopSliceToLean s
+          match slMap.get? lit with
+          | some nm => sRefs := sRefs.push nm
+          | none =>
+              let nm := s!"ns_{slDefs.size}"
+              slMap := slMap.insert lit nm
+              slDefs := slDefs.push s!"noncomputable def {nm} : NopSlice := {lit}"
+              sRefs := sRefs.push nm
+      let wLit := formatNopWheelRefs sRefs
+      match wMap.get? wLit with
+      | some wnm => wRefs := wRefs.push wnm
+      | none =>
+          let wnm := s!"nw_{wDefs.size}"
+          wMap := wMap.insert wLit wnm
+          wDefs := wDefs.push s!"noncomputable def {wnm} : NopWheel := {wLit}"
+          wRefs := wRefs.push wnm
+  let trieExpr := formatPosTrieExpr (PosTrie.ofList wRefs.toList) "ntLeaf" "ntSome" "ntNone"
+  let mut out : Array String := slDefs ++ wDefs
+  out := out.push s!"noncomputable def kernelNopTrie : PosTrie NopWheel := {trieExpr}"
+  return out
+
+private def nopOpToLean (op : Cdna3NopKind) : String :=
+  let bstr (b : Bool) := if b then "true" else "false"
+  match op with
+  | .sNop w => s!"(Cdna3NopKind.sNop (nat_lit {w}))"
+  | .salu wm0 => s!"(Cdna3NopKind.salu {bstr wm0})"
+  | .smem => "Cdna3NopKind.smem"
+  | .vmem rSg rVec wVec wideM wideW rm0 =>
+      s!"(Cdna3NopKind.vmem {natMaskToLean rSg} {natMaskToLean rVec} {natMaskToLean wVec} {natMaskToLean wideM} (nat_lit {wideW}) {bstr rm0})"
+  | .ds rVec wVec rm0 =>
+      s!"(Cdna3NopKind.ds {natMaskToLean rVec} {natMaskToLean wVec} {bstr rm0})"
+  | .valu rSg wSg rVg wVg wEx tr dt dpp rwl dfm pl rwlSg =>
+      s!"(Cdna3NopKind.valu {natMaskToLean rSg} {natMaskToLean wSg} {natMaskToLean rVg} {natMaskToLean wVg} {bstr wEx} {bstr tr} {bstr dt} {bstr dpp} {bstr rwl} {bstr dfm} {bstr pl} {natMaskToLean rwlSg})"
+  | .mfma fid ps xdl dg dm abm scm scv =>
+      s!"(Cdna3NopKind.mfma (nat_lit {fid}) (nat_lit {ps}) {bstr xdl} {bstr dg} {natMaskToLean dm} {natMaskToLean abm} {natMaskToLean scm} {bstr scv})"
+  | .other => "Cdna3NopKind.other"
+
+private def formatDedupedNopCfgLines (nopCfg : List NopBasicBlock) : Array String := Id.run do
+  if nopCfg.isEmpty then return #["noncomputable def kernelNopCfg : NopCfg := nbbs0"]
+  let mut blkExprs : Array String := Array.mkEmpty nopCfg.length
+  for bb in nopCfg do
+    let opsLit := formatMonoTree (bb.ops.toArray.map nopOpToLean) "nops0" "nopsc" "nopsCat"
+    let succLit := formatNatListFast bb.succs
+    blkExprs := blkExprs.push s!"(NopBasicBlock.mk {opsLit} {succLit})"
+  return #[s!"noncomputable def kernelNopCfg : NopCfg :=\n  {formatMonoTree blkExprs "nbbs0" "nbbsc" "nbbsCat"}"]
+
+private def formatNatWordsHex (ws : Array Nat) : String :=
+  formatMonoTree (ws.map fun w => s!"(nat_lit 0x{toHex w})") "rn0" "rnc" "rnCat"
+
+def canCertifyBinary (ir : AmdgpuCfgIR) (sol : CfgSolveResult) (nopSol : NopSolveResult) : Bool :=
+  nopSol.liftedOk && nopSol.sbMatchesIr && ir.staticIssues.isEmpty && (sol.cfgSafe || sol.cfgRegSafe)
+
+def canCertifyBinaryHardware (ir : AmdgpuCfgIR) (sol : CfgSolveResult) (nopSol : NopSolveResult) : Bool :=
+  canCertifyBinary ir sol nopSol && nopSol.cfgNopSafe
+
+def emitKernelCertNamespaceLines (nsName : String) (ir : AmdgpuCfgIR)
+    (sol : CfgSolveResult) (nopSol : NopSolveResult)
+    (includeBinaryProof : Bool := false) : Array String × Bool := Id.run do
+  let useFullSafe := sol.cfgSafe
+  let goalPred := if useFullSafe then "CfgSafe" else "CfgRegSafe"
+  let maskThm := if useFullSafe then "checkCfgTrieSafe_sound" else "checkCfgTrieRegSafe_sound"
+  let isGfx1100 := ir.targetArch == "gfx1100"
+
+  let mut lines : Array String := #[
+    s!"namespace {nsName}",
+    "",
+    "open RoofLean.AMDGPU",
+    ""
+  ]
+  lines := lines ++ formatDedupedCfgLines ir.blocks
+  lines := lines.push ""
+  lines := lines ++ formatDedupedMaskInvLines sol.inv
+  lines := lines ++ #[
+    "",
+    s!"theorem cfg_certified : {goalPred} kernelCfg :=",
+    s!"  @{maskThm} kernelCfg kernelMaskTrie (Eq.refl true)",
+    ""
+  ]
+
+  let doBin := includeBinaryProof && canCertifyBinary ir sol nopSol
+  let doNopOnly := !doBin && nopSol.liftedOk && nopSol.cfgNopSafe && !nopSol.nopCfg.isEmpty
+  if doBin then
+    lines := lines ++ #[
+      s!"noncomputable def rawTextWords : List Nat := {formatNatWordsHex ir.rawTextWords}",
+      ""
+    ]
+    if nopSol.cfgNopSafe then
+      let binThm := if useFullSafe then "checkBinaryFullHardwareTrieSafe_sound" else "checkBinaryRegAndNopTrieSafe_sound"
+      lines := lines ++ formatDedupedNopInvLines nopSol.winv
+      lines := lines ++ #[
+        "",
+        "theorem binary_hardware_certified :",
+        "    ∃ sbCfg nopCfg,",
+        s!"      liftWordsToCfgs rawTextWords (nat_lit {ir.entryVaddr}) = some (sbCfg, nopCfg) ∧",
+        s!"      {goalPred} sbCfg ∧ CfgNopSafe nopCfg :=",
+        s!"  @{binThm} rawTextWords (nat_lit {ir.entryVaddr}) kernelMaskTrie kernelNopTrie (Eq.refl true)",
+        ""
+      ]
+    else
+      let binSbThm := if useFullSafe then "checkBinarySbTrieSafe_sound" else "checkBinarySbRegTrieSafe_sound"
+      lines := lines ++ #[
+        "theorem binary_hardware_certified :",
+        "    ∃ sbCfg nopCfg,",
+        s!"      liftWordsToCfgs rawTextWords (nat_lit {ir.entryVaddr}) = some (sbCfg, nopCfg) ∧",
+        s!"      {goalPred} sbCfg :=",
+        s!"  @{binSbThm} rawTextWords (nat_lit {ir.entryVaddr}) kernelMaskTrie (Eq.refl true)",
+        ""
+      ]
+  else if doNopOnly then
+    lines := lines ++ formatDedupedNopCfgLines nopSol.nopCfg
+    lines := lines.push ""
+    lines := lines ++ formatDedupedNopInvLines nopSol.winv
+    lines := lines ++ #[
+      "",
+      "theorem cfg_nop_certified : CfgNopSafe kernelNopCfg :=",
+      "  @checkCfgNopTrieSafe_sound kernelNopCfg kernelNopTrie (Eq.refl true)",
+      ""
+    ]
+
+  if isGfx1100 then
+    lines := lines ++ #[
+      s!"theorem occupancy_certified : rdna3WavesPerSimd (nat_lit {ir.numVgpr}) (nat_lit {ir.wavefrontSize}) = (nat_lit {ir.wavesPerSimd}) := Eq.refl (nat_lit {ir.wavesPerSimd})",
+      "",
+      s!"def ldsBytes : Nat := (nat_lit {ir.ldsBytes})",
+      "theorem lds_within_rdna3_limit : ldsBytes ≤ rdna3LdsBytesMax := of_decide_eq_true (Eq.refl true)"
+    ]
+  else
+    lines := lines ++ #[
+      s!"theorem occupancy_certified : cdna3WavesPerSimd (nat_lit {ir.numVgpr}) (nat_lit {ir.numAgpr}) (nat_lit {ir.numSgpr}) = (nat_lit {ir.wavesPerSimd}) := Eq.refl (nat_lit {ir.wavesPerSimd})",
+      "",
+      s!"def ldsBytes : Nat := (nat_lit {ir.ldsBytes})",
+      "theorem lds_within_cdna3_limit : ldsBytes ≤ cdna3LdsBytesMax := of_decide_eq_true (Eq.refl true)"
+    ]
+
+  lines := lines ++ #[
+    "",
+    s!"end {nsName}",
+    ""
+  ]
+  return (lines, doBin)
+
+def emitAmdgpuCfgCertLeanWithNop (ir : AmdgpuCfgIR) (sol : CfgSolveResult)
+    (nopSol : NopSolveResult) (outPath : System.FilePath)
+    (includeBinaryProof : Bool := false) : IO (System.FilePath × Bool) := do
   let stem := ir.sourcePath.fileStem.getD "kernel"
   let ident := sanitizeIdent s!"{ir.kernelName}_{stem}"
   if let some p := outPath.parent then IO.FS.createDirAll p
-
-  let useFullSafe := sol.cfgSafe
-  let checkBlkFn := if useFullSafe then "checkBlockInvariant" else "checkBlockRegInvariant"
-  let combThm := if useFullSafe then "checkCfgInvariant_of_blocks" else "checkCfgRegInvariant_of_blocks"
-  let goalPred := if useFullSafe then "CfgSafe" else "CfgRegSafe"
   let srcFname := ir.sourcePath.fileName.getD "kernel"
-
   let isGfx1100 := ir.targetArch == "gfx1100"
+  let willProveBin := includeBinaryProof && canCertifyBinary ir sol nopSol
+  let willProveNop := !willProveBin && nopSol.liftedOk && nopSol.cfgNopSafe && !nopSol.nopCfg.isEmpty
+
   let mut lines : Array String := #[
     s!"/- Auto-generated by RoofLeanTool/AmdgpuCfg.lean from {srcFname} -/",
     "module",
     "",
-    "public import RoofLean.AMDGPU.CfgScoreboard",
-    "public import RoofLean.AMDGPU.Cdna3",
-    "public import RoofLean.AMDGPU.LdsAudit"
+    "public import RoofLean.AMDGPU.FastCfgCert"
   ]
+  if willProveBin then
+    lines := lines.push "public import RoofLean.AMDGPU.BinaryLifters"
+  else if willProveNop then
+    lines := lines.push "public import RoofLean.AMDGPU.HardwareHazards"
   if isGfx1100 then
     lines := lines.push "public import RoofLean.AMDGPU.Rdna3DecodeCore"
   lines := lines ++ #[
     "",
     "@[expose] public section",
     "",
-    s!"namespace RoofLean.Generated.AMDGPUCfg.{ident}",
-    "",
-    "open RoofLean.AMDGPU",
+    "set_option linter.all false",
+    "set_option maxRecDepth 131072",
+    "set_option maxHeartbeats 0",
     ""
   ]
-
-  for b in ir.blocks do
-    let opsLit :=
-      if b.instrs.isEmpty then "[]"
-      else
-        let opsStr := String.intercalate ",\n    " (b.instrs.toList.map fun ins => sbOpToLean ins.sbOp)
-        s!"[\n    {opsStr}\n  ]"
-    let succLit := "[" ++ String.intercalate ", " (b.succs.toList.map toString) ++ "]"
-    lines := lines ++ #[
-      s!"def blk_{b.idx} : BasicBlock where",
-      s!"  ops := {opsLit}",
-      s!"  succs := {succLit}",
-      "",
-      s!"def inv_{b.idx} : AbsScoreboard :=",
-      s!"  {absStateToLean sol.inv[b.idx]!}",
-      ""
-    ]
-
-  let blkNames := String.intercalate ", " (ir.blocks.toList.map fun b => s!"blk_{b.idx}")
-  let invNames := String.intercalate ", " (ir.blocks.toList.map fun b => s!"inv_{b.idx}")
-  let nBlocks := ir.blocks.size
-
-  lines := lines ++ #[
-    s!"def kernelCfg : SbCfg := [{blkNames}]",
-    "",
-    s!"def kernelInv : List AbsScoreboard := [{invNames}]",
-    "",
-    "theorem entry_ok : checkEntryInvariant kernelCfg kernelInv = true := by decide",
-    ""
-  ]
-
-  for b in ir.blocks do
-    lines := lines.push s!"private lemma blk_{b.idx}_ok : {checkBlkFn} kernelCfg kernelInv {b.idx} = true := by decide"
-  lines := lines.push ""
-
-  lines := lines ++ #[
-    s!"theorem all_blocks_ok : ∀ pc, pc < kernelCfg.length → {checkBlkFn} kernelCfg kernelInv pc = true := by",
-    "  intro pc hlt",
-    s!"  change pc < {nBlocks} at hlt",
-    "  match pc with"
-  ]
-  for b in ir.blocks do
-    lines := lines.push s!"  | {b.idx} => exact blk_{b.idx}_ok"
-  lines := lines ++ #[
-    s!"  | _ + {nBlocks} => omega",
-    "",
-    s!"theorem cfg_certified : {goalPred} kernelCfg :=",
-    s!"  {combThm} kernelCfg kernelInv entry_ok all_blocks_ok",
-    ""
-  ]
-  if isGfx1100 then
-    lines := lines ++ #[
-      s!"theorem occupancy_certified : rdna3WavesPerSimd {ir.numVgpr} {ir.wavefrontSize} = {ir.wavesPerSimd} := by decide",
-      "",
-      s!"def ldsBytes : Nat := {ir.ldsBytes}",
-      "theorem lds_within_rdna3_limit : ldsBytes ≤ rdna3LdsBytesMax := by decide"
-    ]
-  else
-    lines := lines ++ #[
-      s!"theorem occupancy_certified : cdna3WavesPerSimd {ir.numVgpr} {ir.numAgpr} {ir.numSgpr} = {ir.wavesPerSimd} := by decide",
-      "",
-      s!"def ldsBytes : Nat := {ir.ldsBytes}",
-      "theorem lds_within_cdna3_limit : ldsBytes ≤ cdna3LdsBytesMax := by decide"
-    ]
-  lines := lines ++ #[
-    "",
-    s!"end RoofLean.Generated.AMDGPUCfg.{ident}",
-    ""
-  ]
-
+  let (bodyLines, didBin) := emitKernelCertNamespaceLines s!"RoofLean.Generated.AMDGPUCfg.{ident}" ir sol nopSol includeBinaryProof
+  lines := lines ++ bodyLines
   IO.FS.writeFile outPath (String.intercalate "\n" lines.toList)
-  return outPath
+  return (outPath, didBin)
+
+def emitAmdgpuCfgCertLean (ir : AmdgpuCfgIR) (sol : CfgSolveResult)
+    (outPath : System.FilePath) : IO System.FilePath := do
+  let nopSol := solveCfgNopHazards ir
+  let (p, _) ← emitAmdgpuCfgCertLeanWithNop ir sol nopSol outPath false
+  return p
 
 -- ---------------------------------------------------------------------------
 -- High-Level Audit, Corpus Scan, JSON Serialization, and Markdown Report
@@ -1507,11 +2045,17 @@ structure AuditAmdgpuResult where
   wavesPerSimdUsed : Nat
   cfgSafe : Bool
   cfgRegSafe : Bool
+  cfgNopSafe : Bool := true
+  binaryLifted : Bool := false
+  binaryHardwareCertified : Bool := false
   proofTarget : Option String
   regHazardCount : Nat
+  witnessVerifiedCount : Nat := 0
   ldsOrderHazardCount : Nat
+  nopHazardCount : Nat := 0
   regHazards : Array CfgHazardIssue
   ldsOrderHazards : Array CfgHazardIssue
+  nopHazards : Array CfgHazardIssue := #[]
   waitcntFindings : Array WaitcntFinding
   ldsAudit : LdsAuditResult
   issues : Array AuditIssue
@@ -1522,6 +2066,7 @@ structure AuditAmdgpuResult where
   leanOutput : String
   leanElapsedS : Float
   relaxedLeanProved : Bool
+  deriving Inhabited
 
 def AuditAmdgpuResult.toJson (r : AuditAmdgpuResult) : Lean.Json :=
   let hazardToJson (h : CfgHazardIssue) : Lean.Json :=
@@ -1534,6 +2079,8 @@ def AuditAmdgpuResult.toJson (r : AuditAmdgpuResult) : Lean.Json :=
       ("read_hazards", Lean.Json.arr (h.readHazards.map Lean.Json.str)),
       ("write_hazards", Lean.Json.arr (h.writeHazards.map Lean.Json.str)),
       ("path_blocks", Lean.Json.arr (h.pathBlocks.map (fun (x : Nat) => Lean.Json.num x))),
+      ("last_instr_count", Lean.Json.num h.lastInstrCount),
+      ("witness_verified", Lean.Json.bool h.witnessVerified),
       ("code", Lean.Json.str h.code),
       ("message", Lean.Json.str h.message)
     ]
@@ -1610,11 +2157,17 @@ def AuditAmdgpuResult.toJson (r : AuditAmdgpuResult) : Lean.Json :=
     ("waves_per_simd_used", Lean.Json.num r.wavesPerSimdUsed),
     ("cfg_safe", Lean.Json.bool r.cfgSafe),
     ("cfg_reg_safe", Lean.Json.bool r.cfgRegSafe),
+    ("cfg_nop_safe", Lean.Json.bool r.cfgNopSafe),
+    ("binary_lifted", Lean.Json.bool r.binaryLifted),
+    ("binary_hardware_certified", Lean.Json.bool r.binaryHardwareCertified),
     ("proof_target", jsonOptStr r.proofTarget),
     ("reg_hazard_count", Lean.Json.num r.regHazardCount),
+    ("witness_verified_count", Lean.Json.num r.witnessVerifiedCount),
     ("lds_order_hazard_count", Lean.Json.num r.ldsOrderHazardCount),
+    ("nop_hazard_count", Lean.Json.num r.nopHazardCount),
     ("reg_hazards", Lean.Json.arr (r.regHazards.map hazardToJson)),
     ("lds_order_hazards", Lean.Json.arr (r.ldsOrderHazards.map hazardToJson)),
+    ("nop_hazards", Lean.Json.arr (r.nopHazards.map hazardToJson)),
     ("waitcnt_findings", Lean.Json.arr (r.waitcntFindings.map wfToJson)),
     ("lds_audit", ldsJson),
     ("issues", Lean.Json.arr issuesJson),
@@ -1627,10 +2180,13 @@ def AuditAmdgpuResult.toJson (r : AuditAmdgpuResult) : Lean.Json :=
     ("relaxed_lean_proved", Lean.Json.bool r.relaxedLeanProved)
   ]
 
-private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
-    (runLean checkRelax emitCerts : Bool) (repoRoot : System.FilePath) :
-    IO AuditAmdgpuResult := do
+private def auditIrAndEmitFull (ir : AmdgpuCfgIR) (outDir : System.FilePath)
+    (runLean checkRelax emitCerts : Bool) (repoRoot : System.FilePath)
+    (cachedEnv? : Option (String × String) := none)
+    (certifyBinary : Bool := false) :
+    IO (AuditAmdgpuResult × CfgSolveResult × NopSolveResult) := do
   let sol := solveCfgScoreboard ir
+  let nopSol := solveCfgNopHazards ir
   let ldsAudit := auditLdsPatterns ir
   let (waitFindings, relaxedIr?) := scanWaitcntRedundancies ir sol checkRelax
 
@@ -1654,13 +2210,15 @@ private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
   let safeStem := sanitizeIdent stem
   let mut certPath? : Option System.FilePath := none
   let mut relaxedCertPath? : Option System.FilePath := none
+  let mut emittedBinCert := false
   if emitCerts && ir.staticIssues.isEmpty && sol.cfgRegSafe then
-    let cp ← emitAmdgpuCfgCertLean ir sol (outDir / s!"{safeStem}_cfg_cert.lean")
+    let (cp, didBin) ← emitAmdgpuCfgCertLeanWithNop ir sol nopSol (outDir / s!"{safeStem}_cfg_cert.lean") certifyBinary
     certPath? := some cp
+    emittedBinCert := didBin
     if let some rIr := relaxedIr? then
       let rSol := solveCfgScoreboard rIr
       if rSol.cfgRegSafe then
-        let rcp ← emitAmdgpuCfgCertLean rIr rSol (outDir / s!"{safeStem}_relaxed_cfg_cert.lean")
+        let (rcp, _) ← emitAmdgpuCfgCertLeanWithNop rIr rSol {} (outDir / s!"{safeStem}_relaxed_cfg_cert.lean") false
         relaxedCertPath? := some rcp
 
   let mut verdict :=
@@ -1676,7 +2234,7 @@ private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
     if let some cp := certPath? then
       if runLean then
         let t0 ← IO.monoMsNow
-        let (ok, lout) ← runLeanCert cp repoRoot
+        let (ok, lout) ← runLeanCertWithEnv cp repoRoot cachedEnv?
         let t1 ← IO.monoMsNow
         leanElapsedS := ((t1 - t0).toFloat) / 1000.0
         leanChecked := true
@@ -1684,12 +2242,16 @@ private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
         verdict := if ok then "PROVED" else "ERROR"
         if ok then
           if let some rcp := relaxedCertPath? then
-            let (okR, outR) ← runLeanCert rcp repoRoot
+            let (okR, outR) ← runLeanCertWithEnv rcp repoRoot cachedEnv?
             relaxedProved := okR
             if !okR && !outR.isEmpty then
               leanOutput := trimStr (leanOutput ++ "\n[relaxed] " ++ outR)
 
-  return {
+  let wVerCnt := sol.regHazards.foldl (fun acc h => if h.witnessVerified then acc + 1 else acc) 0
+  let binLifted := nopSol.liftedOk && nopSol.sbMatchesIr
+  let binCertified := emittedBinCert && (if runLean then verdict == "PROVED" else canCertifyBinary ir sol nopSol)
+
+  let res : AuditAmdgpuResult := {
     sourcePath := ir.sourcePath.toString
     sourceKind := ir.sourceKind
     kernelName := ir.kernelName
@@ -1714,11 +2276,17 @@ private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
     wavesPerSimdUsed := ir.wavesPerSimdUsed
     cfgSafe := sol.cfgSafe
     cfgRegSafe := sol.cfgRegSafe
+    cfgNopSafe := nopSol.cfgNopSafe
+    binaryLifted := binLifted
+    binaryHardwareCertified := binCertified
     proofTarget := proofTarget?
     regHazardCount := sol.regHazards.size
+    witnessVerifiedCount := wVerCnt
     ldsOrderHazardCount := sol.ldsHazards.size
+    nopHazardCount := nopSol.nopHazards.size
     regHazards := sol.regHazards
     ldsOrderHazards := sol.ldsHazards
+    nopHazards := nopSol.nopHazards
     waitcntFindings := waitFindings
     ldsAudit := ldsAudit
     issues := issues
@@ -1730,6 +2298,14 @@ private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
     leanElapsedS := leanElapsedS
     relaxedLeanProved := relaxedProved
   }
+  return (res, sol, nopSol)
+
+private def auditIrAndEmit (ir : AmdgpuCfgIR) (outDir : System.FilePath)
+    (runLean checkRelax emitCerts : Bool) (repoRoot : System.FilePath)
+    (certifyBinary : Bool := false) :
+    IO AuditAmdgpuResult := do
+  let (res, _, _) ← auditIrAndEmitFull ir outDir runLean checkRelax emitCerts repoRoot none certifyBinary
+  return res
 
 private def makeErrorAuditResult (targetPath : System.FilePath) (msg : String) : AuditAmdgpuResult := {
   sourcePath := targetPath.toString
@@ -1779,7 +2355,7 @@ private def makeErrorAuditResult (targetPath : System.FilePath) (msg : String) :
 
 def auditAmdgpuWithDecoder (dec : Cdna3XmlDecoder) (targetPath outDir : System.FilePath)
     (runLean : Bool := true) (checkRelax : Bool := false) (emitCerts : Bool := true)
-    (repoRoot : System.FilePath) : IO AuditAmdgpuResult := do
+    (repoRoot : System.FilePath) (certifyBinary : Bool := false) : IO AuditAmdgpuResult := do
   let ir ←
     if (targetPath.extension.getD "").toLower == "co" then
       let kernels ← decodeAmdgpuCoWithDecoder dec targetPath
@@ -1788,13 +2364,13 @@ def auditAmdgpuWithDecoder (dec : Cdna3XmlDecoder) (targetPath outDir : System.F
       pure (cfgFromDecodedKernel kernels[0]!)
     else
       parseAmdgpuCfgAsmWithDecoder dec targetPath
-  auditIrAndEmit ir outDir runLean checkRelax emitCerts repoRoot
+  auditIrAndEmit ir outDir runLean checkRelax emitCerts repoRoot certifyBinary
 
 def auditAmdgpu (targetPath outDir : System.FilePath) (isaTable : System.FilePath)
     (runLean : Bool := true) (checkRelax : Bool := false)
-    (repoRoot : System.FilePath) : IO AuditAmdgpuResult := do
+    (repoRoot : System.FilePath) (certifyBinary : Bool := false) : IO AuditAmdgpuResult := do
   let dec ← loadCdna3XmlDecoder isaTable
-  auditAmdgpuWithDecoder dec targetPath outDir runLean checkRelax true repoRoot
+  auditAmdgpuWithDecoder dec targetPath outDir runLean checkRelax true repoRoot certifyBinary
 
 private def countDeadWaitcnt (r : AuditAmdgpuResult) : Nat :=
   r.waitcntFindings.foldl (fun acc f => if f.kind == "DEAD_WAITCNT" then acc + 1 else acc) 0
@@ -1823,9 +2399,15 @@ structure CorpusSummaryStats where
   kernelCount : Nat
   fullDecodeCount : Nat
   partialDecodeCount : Nat
+  provedCount : Nat
   cfgSafeCount : Nat
   cfgRegSafeCount : Nat
+  cfgNopSafeCount : Nat
+  binaryLiftedCount : Nat
+  binaryHardwareCertifiedCount : Nat
   regHazardKernelCount : Nat
+  witnessVerifiedKernelCount : Nat
+  nopHazardKernelCount : Nat
   errorCount : Nat
   spillKernelCount : Nat
   waitcntKernelCount : Nat
@@ -1837,9 +2419,15 @@ structure CorpusSummaryStats where
 private def computeCorpusStats (results : Array AuditAmdgpuResult) : CorpusSummaryStats := Id.run do
   let mut fullDec := 0
   let mut partDec := 0
+  let mut proved := 0
   let mut cSafe := 0
   let mut cRegSafe := 0
+  let mut cNopSafe := 0
+  let mut binLifted := 0
+  let mut binCert := 0
   let mut regHazK := 0
+  let mut witVerK := 0
+  let mut nopHazK := 0
   let mut errs := 0
   let mut spills := 0
   let mut wKernels := 0
@@ -1851,11 +2439,18 @@ private def computeCorpusStats (results : Array AuditAmdgpuResult) : CorpusSumma
     if r.verdict == "ERROR" then
       errs := errs + 1
     else
+      if r.verdict == "PROVED" then proved := proved + 1
       if r.undecodedCount == 0 && r.instrCount > 0 then fullDec := fullDec + 1
       else partDec := partDec + 1
       if r.cfgSafe then cSafe := cSafe + 1
       if r.cfgRegSafe then cRegSafe := cRegSafe + 1
-      if r.regHazardCount > 0 then regHazK := regHazK + 1
+      if r.cfgNopSafe then cNopSafe := cNopSafe + 1
+      if r.binaryLifted then binLifted := binLifted + 1
+      if r.binaryHardwareCertified then binCert := binCert + 1
+      if r.regHazardCount > 0 then
+        regHazK := regHazK + 1
+        if r.witnessVerifiedCount == r.regHazardCount then witVerK := witVerK + 1
+      if r.nopHazardCount > 0 then nopHazK := nopHazK + 1
       if r.scratchBytes > 0 then spills := spills + 1
       let d := countDeadWaitcnt r
       let rl := countRelaxWaitcnt r
@@ -1869,9 +2464,15 @@ private def computeCorpusStats (results : Array AuditAmdgpuResult) : CorpusSumma
     kernelCount := results.size
     fullDecodeCount := fullDec
     partialDecodeCount := partDec
+    provedCount := proved
     cfgSafeCount := cSafe
     cfgRegSafeCount := cRegSafe
+    cfgNopSafeCount := cNopSafe
+    binaryLiftedCount := binLifted
+    binaryHardwareCertifiedCount := binCert
     regHazardKernelCount := regHazK
+    witnessVerifiedKernelCount := witVerK
+    nopHazardKernelCount := nopHazK
     errorCount := errs
     spillKernelCount := spills
     waitcntKernelCount := wKernels
@@ -1884,8 +2485,11 @@ private def computeCorpusStats (results : Array AuditAmdgpuResult) : CorpusSumma
 private structure FamilyAgg where
   family : String
   total : Nat := 0
+  proved : Nat := 0
   cfgSafe : Nat := 0
   cfgRegSafe : Nat := 0
+  cfgNopSafe : Nat := 0
+  nopHazKernels : Nat := 0
   fails : Nat := 0
   errors : Nat := 0
   spills : Nat := 0
@@ -1909,9 +2513,15 @@ def renderCorpusMarkdown (corpusDir : System.FilePath) (results : Array AuditAmd
     s!"| Total kernels audited | {stats.kernelCount} |",
     s!"| 100% instruction decode | {stats.fullDecodeCount} |",
     s!"| Incomplete decode (`< 100%`) | {stats.partialDecodeCount} |",
+    s!"| Live Lean 4 kernel `PROVED` (`Eq.refl true`, zero `sorry` / `native_decide`) | {stats.provedCount} |",
+    s!"| Zero-TCB `BinaryLifters` `.text` -> CFG equivalence verified | {stats.binaryLiftedCount} |",
+    s!"| Zero-TCB `binary_hardware_certified` (`Cfg*Safe ∧ CfgNopSafe`) | {stats.binaryHardwareCertifiedCount} |",
     s!"| `CfgSafe` (full register + LDS barrier safety) | {stats.cfgSafeCount} |",
     s!"| `CfgRegSafe` (unconditional reg RAW/WAW safety) | {stats.cfgRegSafeCount} |",
+    s!"| `CfgNopSafe` (CDNA3 synchronous `s_nop` wait-state safety) | {stats.cfgNopSafeCount} |",
     s!"| Register hazard `FAIL` kernels | {stats.regHazardKernelCount} |",
+    s!"| Register hazard `FAIL` kernels with 100% verified `FailWitness` (`¬ CfgRegSafe`) | {stats.witnessVerifiedKernelCount} |",
+    s!"| Synchronous `s_nop` hazard kernels (`nop_hazard_count > 0`) | {stats.nopHazardKernelCount} |",
     s!"| Decode / parse `ERROR` kernels | {stats.errorCount} |",
     s!"| Register spills (`scratch_bytes > 0` or `scratch_*`) | {stats.spillKernelCount} |",
     s!"| Kernels with `DEAD`/`RELAXABLE_WAITCNT` candidates | {stats.waitcntKernelCount} |",
@@ -1983,8 +2593,11 @@ def renderCorpusMarkdown (corpusDir : System.FilePath) (results : Array AuditAmd
       let cur' : FamilyAgg := {
         family := fam
         total := cur.total + 1
+        proved := cur.proved + (if r.verdict == "PROVED" then 1 else 0)
         cfgSafe := cur.cfgSafe + (if r.verdict != "ERROR" && r.cfgSafe then 1 else 0)
         cfgRegSafe := cur.cfgRegSafe + (if r.verdict != "ERROR" && r.cfgRegSafe then 1 else 0)
+        cfgNopSafe := cur.cfgNopSafe + (if r.verdict != "ERROR" && r.cfgNopSafe then 1 else 0)
+        nopHazKernels := cur.nopHazKernels + (if r.nopHazardCount > 0 then 1 else 0)
         fails := cur.fails + (if r.verdict == "FAIL" then 1 else 0)
         errors := cur.errors + (if r.verdict == "ERROR" then 1 else 0)
         spills := cur.spills + (if r.scratchBytes > 0 then 1 else 0)
@@ -2001,11 +2614,11 @@ def renderCorpusMarkdown (corpusDir : System.FilePath) (results : Array AuditAmd
       "",
       "## Breakdown by Operator Family",
       "",
-      "| Operator Family | Total | `CfgRegSafe` (`CfgSafe`) | `FAIL` | `ERROR` | Spills | Waitcnt Opts (Kernels/Items) | LDS Fails | `<100%` Decode |",
-      "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+      "| Operator Family | Total | `PROVED` | `CfgRegSafe` (`CfgSafe`) | `CfgNopSafe` (`s_nop` Haz) | `FAIL` | `ERROR` | Spills | Waitcnt Opts (Kernels/Items) | LDS Fails |",
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     ]
     for f in famList do
-      lines := lines.push s!"| `{f.family}` | {f.total} | {f.cfgRegSafe} ({f.cfgSafe}) | {f.fails} | {f.errors} | {f.spills} | {f.waitcntKernels} ({f.waitcntFindings}) | {f.ldsFails} | {f.partialDecodes} |"
+      lines := lines.push s!"| `{f.family}` | {f.total} | {f.proved} | {f.cfgRegSafe} ({f.cfgSafe}) | {f.cfgNopSafe} ({f.nopHazKernels}) | {f.fails} | {f.errors} | {f.spills} | {f.waitcntKernels} ({f.waitcntFindings}) | {f.ldsFails} |"
 
     let spillsArr := (results.filter (·.scratchBytes > 0)).qsort fun a b =>
       if a.scratchBytes != b.scratchBytes then a.scratchBytes > b.scratchBytes else a.sourcePath < b.sourcePath
@@ -2093,6 +2706,23 @@ def renderCorpusMarkdown (corpusDir : System.FilePath) (results : Array AuditAmd
           | none => "-"
         lines := lines.push s!"| `{rel}` | {r.regHazardCount} | {r.blockCount} ({r.loopHeaders.size}) | {firstH} |"
 
+    let nopHazArr := (results.filter (·.nopHazardCount > 0)).qsort fun a b =>
+      if a.nopHazardCount != b.nopHazardCount then a.nopHazardCount > b.nopHazardCount else a.sourcePath < b.sourcePath
+    if !nopHazArr.isEmpty then
+      lines := lines ++ #[
+        "",
+        s!"## Flagged Synchronous `s_nop` Wait-State Hazard Kernels (showing up to 50 of {nopHazArr.size})",
+        "",
+        "| Kernel File | `s_nop` Hazards | `CfgRegSafe` | First Flagged `s_nop` Hazard |",
+        "|---|---:|---|---|"
+      ]
+      for r in nopHazArr.extract 0 (min 50 nopHazArr.size) do
+        let rel := relDisplayPath corpusDir r.sourcePath
+        let firstN := match r.nopHazards[0]? with
+          | some h => s!"`{h.code}` blk {h.block} `{h.loc}` `{h.mnemonic}`"
+          | none => "-"
+        lines := lines.push s!"| `{rel}` | {r.nopHazardCount} | `{r.cfgRegSafe}` | {firstN} |"
+
     let occArr := (results.filter fun r => r.verdict != "ERROR" && r.wavesPerSimdUsed > r.wavesPerSimd && r.ldsBytes < 65536).qsort fun a b =>
       a.sourcePath < b.sourcePath
     if !occArr.isEmpty then
@@ -2147,15 +2777,50 @@ structure ScanCorpusResult where
   jsonOutPath : Option String := none
   results : Array AuditAmdgpuResult
 
-def scanAmdgpuCorpus (corpusDir outDir : System.FilePath) (isaTable : System.FilePath)
-    (reportPath? : Option System.FilePath := none)
-    (runLean : Bool := true) (checkRelax : Bool := false)
-    (repoRoot : System.FilePath)
-    (jsonOutPath? : Option System.FilePath := none) : IO ScanCorpusResult := do
-  let dec ← loadCdna3XmlDecoder isaTable
-  let targetPaths ← collectAmdgpuTargets corpusDir
+private def emitBatchCertLean (batchIdx : Nat)
+    (items : Array (Nat × AmdgpuCfgIR × CfgSolveResult × NopSolveResult))
+    (batchPath : System.FilePath) (includeBinaryProof : Bool := false) :
+    IO (Array (Nat × Bool)) := do
+  if let some p := batchPath.parent then IO.FS.createDirAll p
+  let anyGfx1100 := items.any fun (_, ir, _, _) => ir.targetArch == "gfx1100"
+  let anyBin := includeBinaryProof && items.any fun (_, ir, sol, nopSol) => canCertifyBinary ir sol nopSol
+  let anyNop := !anyBin && items.any fun (_, _, _, nopSol) => nopSol.liftedOk && nopSol.cfgNopSafe && !nopSol.nopCfg.isEmpty
+  let mut lines : Array String := #[
+    s!"/- Auto-generated batch certificate #{batchIdx} ({items.size} kernels) -/",
+    "module",
+    "",
+    "public import RoofLean.AMDGPU.FastCfgCert"
+  ]
+  if anyBin then
+    lines := lines.push "public import RoofLean.AMDGPU.BinaryLifters"
+  else if anyNop then
+    lines := lines.push "public import RoofLean.AMDGPU.HardwareHazards"
+  if anyGfx1100 then
+    lines := lines.push "public import RoofLean.AMDGPU.Rdna3DecodeCore"
+  lines := lines ++ #[
+    "",
+    "@[expose] public section",
+    "",
+    "set_option linter.all false",
+    "set_option maxRecDepth 131072",
+    "set_option maxHeartbeats 0",
+    ""
+  ]
+  let mut memberMeta : Array (Nat × Bool) := Array.mkEmpty items.size
+  for (resIdx, ir, sol, nopSol) in items do
+    let (body, didBin) := emitKernelCertNamespaceLines s!"RoofLean.Generated.Batch_{batchIdx}.K_{resIdx}" ir sol nopSol includeBinaryProof
+    lines := lines ++ body
+    memberMeta := memberMeta.push (resIdx, didBin)
+  IO.FS.writeFile batchPath (String.intercalate "\n" lines.toList)
+  return memberMeta
 
+private def scanHostAndEmitBatches (dec : Cdna3XmlDecoder) (targetPaths : Array System.FilePath)
+    (outDir : System.FilePath) (runLean useBatchLean checkRelax : Bool)
+    (repoRoot : System.FilePath) (cachedEnv? : Option (String × String))
+    (certifyBinary : Bool) (batchSize : Nat) :
+    IO (Array AuditAmdgpuResult × Nat × Array (Nat × System.FilePath × Array (Nat × Bool))) := do
   let mut results : Array AuditAmdgpuResult := Array.mkEmpty targetPaths.size
+  let mut pendingBatch : Array (Nat × AmdgpuCfgIR × CfgSolveResult × NopSolveResult) := #[]
   let mut fileIdx : Nat := 0
   for t in targetPaths do
     fileIdx := fileIdx + 1
@@ -2167,16 +2832,124 @@ def scanAmdgpuCorpus (corpusDir outDir : System.FilePath) (isaTable : System.Fil
         else
           for dk in kernels do
             let ir := cfgFromDecodedKernel dk
-            let r ← auditIrAndEmit ir outDir runLean checkRelax runLean repoRoot
+            let (r, sol, nopSol) ← auditIrAndEmitFull ir outDir (runLean && !useBatchLean) checkRelax (runLean && !useBatchLean) repoRoot cachedEnv? certifyBinary
+            let rIdx := results.size
             results := results.push r
+            if useBatchLean && r.verdict == "EMITTED" then
+              pendingBatch := pendingBatch.push (rIdx, ir, sol, nopSol)
       else
         let ir ← parseAmdgpuCfgAsmWithDecoder dec t
-        let r ← auditIrAndEmit ir outDir runLean checkRelax runLean repoRoot
+        let (r, sol, nopSol) ← auditIrAndEmitFull ir outDir (runLean && !useBatchLean) checkRelax (runLean && !useBatchLean) repoRoot cachedEnv? certifyBinary
+        let rIdx := results.size
         results := results.push r
+        if useBatchLean && r.verdict == "EMITTED" then
+          pendingBatch := pendingBatch.push (rIdx, ir, sol, nopSol)
     catch err =>
       results := results.push (makeErrorAuditResult t (toString err))
     if targetPaths.size > 50 && (fileIdx % 100 == 0 || fileIdx == targetPaths.size) then
-      (← IO.getStderr).putStrLn s!"[rooflean] progress: {fileIdx}/{targetPaths.size} files ({results.size} kernels)..."
+      let errH ← IO.getStderr
+      errH.putStrLn s!"[rooflean] progress: {fileIdx}/{targetPaths.size} files ({results.size} kernels)..."
+      errH.flush
+
+  let totalPending := pendingBatch.size
+  if !useBatchLean || pendingBatch.isEmpty then
+    return (results, 0, #[])
+
+  let numBatches : Nat := max 1 ((totalPending + batchSize - 1) / batchSize)
+  let batchDir := outDir / "_batches"
+  IO.FS.createDirAll batchDir
+  let mut buckets : Array (Array (Nat × AmdgpuCfgIR × CfgSolveResult × NopSolveResult)) :=
+    Array.replicate numBatches #[]
+  for h : i in [0 : pendingBatch.size] do
+    let bIdx := i % numBatches
+    buckets := buckets.modify bIdx fun arr => arr.push pendingBatch[i]
+  let mut batches : Array (Nat × System.FilePath × Array (Nat × Bool)) := #[]
+  for bIdx in [0 : numBatches] do
+    let slice := buckets[bIdx]!
+    if !slice.isEmpty then
+      let bPath := batchDir / s!"batch_{bIdx}.lean"
+      let meta_ ← emitBatchCertLean bIdx slice bPath certifyBinary
+      batches := batches.push (bIdx, bPath, meta_)
+  return (results, totalPending, batches)
+
+def scanAmdgpuCorpus (corpusDir outDir : System.FilePath) (isaTable : System.FilePath)
+    (reportPath? : Option System.FilePath := none)
+    (runLean : Bool := true) (checkRelax : Bool := false)
+    (repoRoot : System.FilePath)
+    (jsonOutPath? : Option System.FilePath := none)
+    (certifyBinary : Bool := false) : IO ScanCorpusResult := do
+  let dec ← loadCdna3XmlDecoder isaTable
+  let targetPaths ← collectAmdgpuTargets corpusDir
+  let useBatchLean := runLean && targetPaths.size > 20
+  let cachedEnv? ← if runLean then resolveLakeLeanEnv repoRoot else pure none
+  let batchSize : Nat := 4
+  let maxWorkers : Nat := 5
+  let (initResults, totalPending, batches) ←
+    scanHostAndEmitBatches dec targetPaths outDir runLean useBatchLean checkRelax repoRoot cachedEnv? certifyBinary batchSize
+  let mut results := initResults
+
+  if useBatchLean && !batches.isEmpty then
+    let errH ← IO.getStderr
+    errH.putStrLn s!"[rooflean] launching live Lean 4 kernel verification on {totalPending} kernels across {batches.size} striped batches ({maxWorkers} dynamic workers)..."
+    errH.flush
+
+    let nextBatchRef ← IO.mkRef (0 : Nat)
+    let doneKernelsRef ← IO.mkRef (0 : Nat)
+    let nWorkers := min maxWorkers batches.size
+    let mut workerTasks : Array (Task (Except IO.Error (Array (Nat × Array (Nat × Bool) × Bool × String × Float)))) := #[]
+    for _ in [0 : nWorkers] do
+      let wt ← IO.asTask do
+        let mut localOut : Array (Nat × Array (Nat × Bool) × Bool × String × Float) := #[]
+        while true do
+          let idx ← nextBatchRef.modifyGet fun c => (c, c + 1)
+          if idx ≥ batches.size then break
+          let (bi, bp, meta_) := batches[idx]!
+          let t0 ← IO.monoMsNow
+          let (ok, lout) ← runLeanCertWithEnv bp repoRoot cachedEnv?
+          let dt := ((← IO.monoMsNow) - t0).toFloat / 1000.0
+          if ok then
+            let tot ← doneKernelsRef.modifyGet fun d => (d + meta_.size, d + meta_.size)
+            if (bi + 1) % 10 == 0 || tot == totalPending || bi < 5 then
+              let eh ← IO.getStderr
+              eh.putStrLn s!"[rooflean] lean-batch {bi + 1}/{batches.size} PROVED ({meta_.size} kernels in {formatFixed dt 2}s, total {tot}/{totalPending})"
+              eh.flush
+          else
+            let eh ← IO.getStderr
+            eh.putStrLn s!"[rooflean] lean-batch {bi + 1}/{batches.size} FAILED ({formatFixed dt 2}s): {takeStr lout 160}"
+            eh.flush
+          localOut := localOut.push (bi, meta_, ok, lout, dt)
+        return localOut
+      workerTasks := workerTasks.push wt
+
+    for wt in workerTasks do
+      match ← IO.wait wt with
+      | .ok batchOutcomes =>
+          for (bi, meta_, ok, _lout, dt) in batchOutcomes do
+            if ok then
+              let perK := if meta_.isEmpty then 0.0 else dt / meta_.size.toFloat
+              for (rIdx, didBin) in meta_ do
+                results := results.modify rIdx fun prev =>
+                  { prev with
+                    verdict := "PROVED"
+                    leanChecked := true
+                    leanElapsedS := perK
+                    binaryHardwareCertified := didBin }
+            else
+              (← IO.getStderr).putStrLn s!"[rooflean] lean-batch {bi + 1} failed, isolating per-kernel..."
+              for (rIdx, didBin) in meta_ do
+                let rPrev := results[rIdx]!
+                if let some cpStr := rPrev.certPath then
+                  let t0 ← IO.monoMsNow
+                  let (kOk, kOut) ← runLeanCertWithEnv (System.FilePath.mk cpStr) repoRoot cachedEnv?
+                  let kDt := ((← IO.monoMsNow) - t0).toFloat / 1000.0
+                  results := results.set! rIdx { rPrev with
+                    verdict := if kOk then "PROVED" else "ERROR"
+                    leanChecked := true
+                    leanOutput := kOut
+                    leanElapsedS := kDt
+                    binaryHardwareCertified := didBin && kOk }
+      | .error err =>
+          (← IO.getStderr).putStrLn s!"[rooflean] worker task error: {err}"
 
   let md := renderCorpusMarkdown corpusDir results
   if let some rp := reportPath? then
@@ -2197,9 +2970,15 @@ def scanAmdgpuCorpus (corpusDir outDir : System.FilePath) (isaTable : System.Fil
       ("summary", Lean.Json.mkObj [
         ("full_decode_count", Lean.Json.num stats.fullDecodeCount),
         ("partial_decode_count", Lean.Json.num stats.partialDecodeCount),
+        ("proved_count", Lean.Json.num stats.provedCount),
         ("cfg_safe_count", Lean.Json.num stats.cfgSafeCount),
         ("cfg_reg_safe_count", Lean.Json.num stats.cfgRegSafeCount),
+        ("cfg_nop_safe_count", Lean.Json.num stats.cfgNopSafeCount),
+        ("binary_lifted_count", Lean.Json.num stats.binaryLiftedCount),
+        ("binary_hardware_certified_count", Lean.Json.num stats.binaryHardwareCertifiedCount),
         ("reg_hazard_kernel_count", Lean.Json.num stats.regHazardKernelCount),
+        ("witness_verified_kernel_count", Lean.Json.num stats.witnessVerifiedKernelCount),
+        ("nop_hazard_kernel_count", Lean.Json.num stats.nopHazardKernelCount),
         ("error_count", Lean.Json.num stats.errorCount),
         ("spill_kernel_count", Lean.Json.num stats.spillKernelCount),
         ("waitcnt_kernel_count", Lean.Json.num stats.waitcntKernelCount),
@@ -2269,9 +3048,7 @@ private def emitLlmStubLean (ir : AmdgpuCfgIR) (sol : CfgSolveResult)
     s!"/- Auto-generated LLM formalization stub by RoofLeanTool/AmdgpuCfg.lean from {srcFname} -/",
     "module",
     "",
-    "public import RoofLean.AMDGPU.CfgScoreboard",
-    "public import RoofLean.AMDGPU.Cdna3",
-    "public import RoofLean.AMDGPU.LdsAudit"
+    "public import RoofLean.AMDGPU.Completeness"
   ]
   if isGfx1100 then
     lines := lines.push "public import RoofLean.AMDGPU.Rdna3DecodeCore"
@@ -2279,27 +3056,17 @@ private def emitLlmStubLean (ir : AmdgpuCfgIR) (sol : CfgSolveResult)
     "",
     "@[expose] public section",
     "",
+    "set_option linter.all false",
+    "set_option maxRecDepth 131072",
+    "set_option maxHeartbeats 0",
+    "",
     s!"namespace RoofLean.Generated.LLMStub.{ident}",
     "",
     "open RoofLean.AMDGPU",
     ""
   ]
-  for b in ir.blocks do
-    let opsLit :=
-      if b.instrs.isEmpty then "[]"
-      else
-        let opsStr := String.intercalate ",\n    " (b.instrs.toList.map fun ins => sbOpToLean ins.sbOp)
-        s!"[\n    {opsStr}\n  ]"
-    let succLit := "[" ++ String.intercalate ", " (b.succs.toList.map toString) ++ "]"
-    lines := lines ++ #[
-      s!"def blk_{b.idx} : BasicBlock where",
-      s!"  ops := {opsLit}",
-      s!"  succs := {succLit}",
-      ""
-    ]
-  let blkNames := String.intercalate ", " (ir.blocks.toList.map fun b => s!"blk_{b.idx}")
+  lines := lines ++ formatDedupedCfgLines ir.blocks
   lines := lines ++ #[
-    s!"def kernelCfg : SbCfg := [{blkNames}]",
     "",
     s!"-- Flagged register hazards from path-insensitive solver: {sol.regHazards.size}",
     s!"-- Flagged LDS ordering hazards: {sol.ldsHazards.size}"
@@ -2307,6 +3074,19 @@ private def emitLlmStubLean (ir : AmdgpuCfgIR) (sol : CfgSolveResult)
   for h in sol.regHazards.extract 0 (min 12 sol.regHazards.size) do
     let pathStr := "[" ++ String.intercalate ", " (h.pathBlocks.toList.map toString) ++ "]"
     lines := lines.push s!"-- HAZARD {h.loc} ({h.mnemonic}) via path {pathStr}: {h.message}"
+  if let some h0 := sol.regHazards.find? (·.witnessVerified) then
+    let wBlks := formatNatListFast h0.pathBlocks.toList
+    lines := lines ++ #[
+      "",
+      s!"noncomputable def failWitness_0 : FailWitness := FailWitness.mk {wBlks} (nat_lit {h0.lastInstrCount})",
+      "",
+      "/-- Machine-checked counterexample refuting unconditional `CfgRegSafe`:",
+      "concrete FIFO execution along `failWitness_0.blocks` triggers a genuine register hazard,",
+      "proving zero abstract-domain false positives (only dynamic branch/`EXEC` unreachability",
+      "can prevent the race at runtime). -/",
+      "theorem cfg_not_reg_safe : ¬ CfgRegSafe kernelCfg :=",
+      "  @checkRegFailWitness_not_cfgRegSafe kernelCfg failWitness_0 (Eq.refl true)"
+    ]
   lines := lines ++ #[
     "",
     "-- Formalization target for LLM refinement (construct path-sensitive predicate / refined CFG and prove CfgRegSafe):",

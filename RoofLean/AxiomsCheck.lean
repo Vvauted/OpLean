@@ -242,3 +242,27 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms RoofLean.Examples.FusedFmaReduceRdna3.fusedFmaReduce_rdna3_opt_wg_refines_hbm
 #print axioms RoofLean.Examples.FusedFmaReduceRdna3.compiled_cfgSafe
 #print axioms RoofLean.Examples.FusedFmaReduceRdna3.compiledOptimized_cfgSafe
+
+-- Accelerated Bitmask Certificates, MOP=MFP Completeness & Counterexample Witnesses,
+-- CDNA3 Synchronous s_nop Hazards, and Zero-TCB Binary-to-CFG Lifters:
+#print axioms RoofLean.AMDGPU.checkCfgTrieSafe_sound
+#print axioms RoofLean.AMDGPU.checkCfgTrieRegSafe_sound
+#print axioms RoofLean.AMDGPU.checkCfgMaskSafe_sound
+#print axioms RoofLean.AMDGPU.checkCfgMaskRegSafe_sound
+#print axioms RoofLean.AMDGPU.slotHasReg_slotJoin
+#print axioms RoofLean.AMDGPU.exactQueueJoin_push
+#print axioms RoofLean.AMDGPU.exactQueueJoin_take
+#print axioms RoofLean.AMDGPU.checkRegFailWitness_not_cfgRegSafe
+#print axioms RoofLean.AMDGPU.checkFullFailWitness_not_cfgSafe
+#print axioms RoofLean.AMDGPU.checkAuditRegCertificate_dichotomy
+#print axioms RoofLean.AMDGPU.checkCfgNopTrieSafe_sound
+#print axioms RoofLean.AMDGPU.checkCfgNopSafe_sound
+#print axioms RoofLean.AMDGPU.cdna3_mfma_4pass_snop_exact_7_wait_states
+#print axioms RoofLean.AMDGPU.checkBinaryFullHardwareTrieSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinaryRegAndNopTrieSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinarySbTrieSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinarySbRegTrieSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinaryFullHardwareSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinaryRegAndNopSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinarySbSafe_sound
+#print axioms RoofLean.AMDGPU.checkBinarySbRegSafe_sound
