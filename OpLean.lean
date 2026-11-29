@@ -9,6 +9,8 @@ public import OpLean.Core.Cost
 public import OpLean.Layout.Swizzle
 public import OpLean.Sync.MBarrier
 public import OpLean.Sync.HopperCfg
+public import OpLean.Tile.TritonSem
+public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
 public import OpLean.Kernels.Transpose

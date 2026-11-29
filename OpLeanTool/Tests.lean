@@ -1193,6 +1193,106 @@ private def testHopperWgmmaCfgAuditLiveLean (repoRoot : System.FilePath) : IO Un
     let bugCert ← IO.FS.readFile (System.FilePath.mk (resBug.certPath.getD ""))
     assertTrue (bugCert.contains "checkHopperFailWitness_not_safe") "proves ¬ HopperCfgSafe via checkHopperFailWitness_not_safe"
 
+private def testTritonSemAndAuditTritonLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  IO.FS.withTempDir fun tmpDir => do
+    let pyFile := tmpDir / "triton_audit_suite.py"
+    IO.FS.writeFile pyFile (String.intercalate "\n" [
+      "import triton",
+      "import triton.language as tl",
+      "",
+      "@triton.jit",
+      "def safe_scaled_mm_kernel(a_ptr, b_ptr, c_ptr, M, N, K, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):",
+      "    offs_m = tl.arange(0, BLOCK_M).to(tl.int64)",
+      "    offs_n = tl.arange(0, BLOCK_N).to(tl.int64)",
+      "    offs_k = tl.arange(0, BLOCK_K).to(tl.int64)",
+      "    mask_a = (offs_m[:, None] < M) & (offs_k[None, :] < K)",
+      "    mask_b = (offs_k[:, None] < K) & (offs_n[None, :] < N)",
+      "    a = tl.load(a_ptr + offs_m[:, None] * K + offs_k[None, :], mask = mask_a, other = 0.0)",
+      "    b = tl.load(b_ptr + offs_k[:, None] * N + offs_n[None, :], mask = mask_b, other = 0.0)",
+      "    acc = tl.dot(a, b)",
+      "    mask_c = (offs_m[:, None] < M) & (offs_n[None, :] < N)",
+      "    tl.store(c_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask = mask_c)",
+      "",
+      "@triton.jit",
+      "def buggy_scaled_mm_kernel(a_ptr, b_ptr, c_ptr, M, N, K, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):",
+      "    offs_m = tl.arange(0, BLOCK_M).to(tl.int64)",
+      "    offs_n = tl.arange(0, BLOCK_N).to(tl.int64)",
+      "    offs_k = tl.arange(0, BLOCK_K).to(tl.int64)",
+      "    mask_a = (offs_m[:, None] < M) & (offs_k[None, :] < K)",
+      "    mask_b = (offs_k[:, None] < K) & (offs_n[None, :] < N)",
+      "    a = tl.load(a_ptr + offs_m[:, None] * K + offs_k[None, :], mask = mask_a)",
+      "    b = tl.load(b_ptr + offs_k[:, None] * N + offs_n[None, :], mask = mask_b)",
+      "    acc = tl.dot(a, b)",
+      "    mask_c = (offs_m[:, None] < M) & (offs_n[None, :] < N)",
+      "    tl.store(c_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask = mask_c)",
+      "",
+      "@triton.jit",
+      "def buggy_softmax_row_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    offs = tl.arange(0, BLOCK)",
+      "    mask = offs < N",
+      "    x = tl.load(x_ptr + offs, mask=mask, other=-float('inf'))",
+      "    m = tl.max(x, axis=0)",
+      "    p = tl.exp(x - m)",
+      "    tl.store(out_ptr + offs, p, mask=mask)",
+      ""
+    ])
+    let results ← auditTritonFile pyFile (tmpDir / "triton_certs") true repoRoot
+    assertEq results.size 3 "3 @triton.jit kernels extracted"
+    let rSafe := results[0]!
+    assertEq rSafe.verdict "PROVED" s!"safe_scaled_mm_kernel PROVED: {rSafe.leanOutput}"
+    assertTrue rSafe.leanChecked "safe_scaled_mm_kernel leanChecked"
+    assertTrue rSafe.gridSafe "safe_scaled_mm_kernel gridSafe"
+
+    let rDot := results[1]!
+    assertEq rDot.verdict "FAIL" s!"buggy_scaled_mm_kernel FAIL: {rDot.leanOutput}"
+    assertTrue rDot.leanChecked "buggy_scaled_mm_kernel refutation live Lean checked"
+    assertTrue (rDot.findings.any (·.code == "TRITON_DOT_UNZEROED_TAIL")) "flags TRITON_DOT_UNZEROED_TAIL"
+    let dotCert ← IO.FS.readFile (System.FilePath.mk (rDot.certPath.getD ""))
+    assertTrue (dotCert.contains "checkTileBugWitness_refutes") "uses checkTileBugWitness_refutes"
+
+    let rSm := results[2]!
+    assertEq rSm.verdict "FAIL" s!"buggy_softmax_row_kernel FAIL: {rSm.leanOutput}"
+    assertTrue rSm.leanChecked "buggy_softmax_row_kernel refutation live Lean checked"
+    assertTrue (rSm.findings.any (·.code == "TRITON_ALL_MASKED_SOFTMAX_NAN")) "flags TRITON_ALL_MASKED_SOFTMAX_NAN"
+
+private def testUniversalAsyncHwSpecAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let sm90Path := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
+  let sm100Path := repoRoot / "specs" / "hardware" / "nvidia_sm100a.json"
+  let gfx942Path := repoRoot / "specs" / "hardware" / "amd_gfx942.json"
+  let sm90 ← loadHwSpecJson sm90Path
+  let sm100 ← loadHwSpecJson sm100Path
+  let gfx942 ← loadHwSpecJson gfx942Path
+  assertEq sm90.sameQueueWriteInOrderMask 0 "SM90 sameQueueWriteInOrderMask == 0"
+  assertEq sm100.archName "nvidia_sm100a" "SM100 archName"
+  assertEq gfx942.sameQueueWriteInOrderMask 1 "GFX942 sameQueueWriteInOrderMask == 1"
+
+  IO.FS.withTempDir fun tmpDir => do
+    -- 1. Same-queue WAW: PROVED on GFX942, FAIL (refuted) on SM90 from the same UniversalAsync engine!
+    let wawAsm := tmpDir / "same_queue_waw.s"
+    IO.FS.writeFile wawAsm "  buffer_load_dword v4, v0, s[0:3], 0\n  buffer_load_dword v4, v1, s[0:3], 0\n  s_waitcnt vmcnt(0)\n"
+    let rGfx ← auditUniversalFile wawAsm gfx942Path (tmpDir / "u_gfx") true repoRoot
+    assertEq rGfx.verdict "PROVED" s!"same-queue WAW PROVED on gfx942: {rGfx.leanOutput}"
+    assertTrue rGfx.leanChecked "gfx942 WAW leanChecked"
+    let rNv ← auditUniversalFile wawAsm sm90Path (tmpDir / "u_nv") true repoRoot
+    assertEq rNv.verdict "FAIL" s!"same-queue WAW refuted on sm90a: {rNv.leanOutput}"
+    assertTrue rNv.leanChecked "sm90a WAW refutation leanChecked"
+
+    -- 2. Back-to-back `block_reduce_sum` WAR race without intervening `__syncthreads()`
+    let smemRaceCu := tmpDir / "allreduce_norm_race.cu"
+    IO.FS.writeFile smemRaceCu "  float s0 = block_reduce_sum(v0);\n  float s1 = block_reduce_sum(v1);\n"
+    let rSmem ← auditUniversalFile smemRaceCu sm90Path (tmpDir / "u_smem") true repoRoot
+    assertEq rSmem.verdict "FAIL" s!"block_reduce_sum WAR race refuted: {rSmem.leanOutput}"
+    assertTrue rSmem.leanChecked "block_reduce_sum WAR race leanChecked"
+    assertTrue (rSmem.findings.any (·.code == "UNIVERSAL_SHARED_TEMP_STORAGE_RACE")) "flags UNIVERSAL_SHARED_TEMP_STORAGE_RACE"
+
+    -- 3. Cross-CTA split-K relaxed lock release after `__syncthreads()` without `__threadfence()`
+    let marlinCu := tmpDir / "marlin_splitk_lock.cu"
+    IO.FS.writeFile marlinCu "  C[row] = {0, 0, 0, 0};\n  __syncthreads();\n  if (threadIdx.x == 0) locks[locks_off] = 1 - slice_count;\n"
+    let rMarlin ← auditUniversalFile marlinCu sm90Path (tmpDir / "u_marlin") true repoRoot
+    assertEq rMarlin.verdict "FAIL" s!"Marlin missing release fence refuted: {rMarlin.leanOutput}"
+    assertTrue rMarlin.leanChecked "Marlin refutation leanChecked"
+    assertTrue (rMarlin.findings.any (·.code == "UNIVERSAL_CROSS_CTA_MISSING_RELEASE_FENCE")) "flags UNIVERSAL_CROSS_CTA_MISSING_RELEASE_FENCE"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -1225,7 +1325,9 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_patch_co_binary_optimizer_live_lean", testPatchCoBinaryOptimizerLiveLean),
   ("test_scalar_feasibility_branch_pruning", testScalarFeasibilityBranchPruning),
   ("test_cdna4_gfx950_isa_and_snop", testCdna4Gfx950IsaAndSnop),
-  ("test_hopper_wgmma_cfg_audit_live_lean", testHopperWgmmaCfgAuditLiveLean)
+  ("test_hopper_wgmma_cfg_audit_live_lean", testHopperWgmmaCfgAuditLiveLean),
+  ("test_triton_sem_and_audit_triton_live_lean", testTritonSemAndAuditTritonLiveLean),
+  ("test_universal_async_hw_spec_and_audit_live_lean", testUniversalAsyncHwSpecAndAuditLiveLean)
 ]
 
 end OpLeanTool.Tests

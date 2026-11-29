@@ -27,13 +27,13 @@ OpLean unifies the mathematical, architectural, and binary layers of GPU kernel 
 │    • Schedule-universal multi-wave workgroup confluence (∀ NW! wave schedules)   │
 │    • Proof-gated ELF64 `.co` emission (`oplean emit-co`) -> live GPU execution   │
 ├──────────────────────────────────────────────────────────────────────────────────┤
-│ 5. Hardware Synchronization & ISA Specs (OpLean.Sync, OpLean.AMDGPU)             │
-│    • NVIDIA Hopper/Blackwell (sm_90a/sm_100a): TMA + WGMMA/UMMA & cyclic CFGs   │
-│    • AMD CDNA3/CDNA4 (gfx942/gfx950) & RDNA3 (gfx1100): official XML ISA specs   │
+│ 5. High-Level Tile & Triton Semantics   (OpLean.Tile, OpLeanTool.TritonAudit)    │
+│    • Tail-tile masking, reduction `other=` identities & `int32`/`int64` offsets  │
+│    • IEEE-754 `{0, ±fin, ±∞, NaN, uninit}` softmax/quantization safety & witness │
 ├──────────────────────────────────────────────────────────────────────────────────┤
-│ 6. Machine-Code Verification & Patching (OpLeanTool, BinaryPatch, Completeness)  │
-│    • PTX/CuTe pipeline verifier, NCU Roofline reconciler & scalar path pruning   │
-│    • Zero-TCB .co lifter, proof-carrying `patch-co` optimizer & witness replay   │
+│ 6. Universal Hardware & Machine Code    (OpLean.Hardware, Sync, AMDGPU, Tool)    │
+│    • JSON-parameterized `UniversalAsync` core (NVIDIA SM90/SM100 & AMD GFX9/11)  │
+│    • Zero-TCB `.co` lifter, proof-carrying `patch-co` optimizer & witness replay │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -80,45 +80,50 @@ structure VerifiedKernel where
 - **Schedule-Universal Multi-Wave Semantics (`WorkgroupSem.lean`)** — Models `NW` wavefronts × `W` lanes sharing `BitVec 64`-addressed HBM and LDS, proving barrier-epoch confluence (`wgEpoch_*_confluent`) across all `NW!` wavefront schedules, IEEE-754 BF16→FP32 `v_wmma`/`v_mfma` arithmetic, fallthrough branch elision (`elideFallthrough_preserves_bvWgExec`), and byte-exact instruction + 64-byte `.kd` encoding (`EncodeSound`, `ElfDescriptorSound`).
 - **11 End-to-End Verified Kernels (`OpLean/Examples/`)** — Spanning CDNA3 (`gfx942`) and RDNA3 (`gfx1100`): `SwizzledTranspose` (single- & 4-wave `64×64`), `TiledMfmaGemm`, `FlashAttentionKernel`, `AllReduce`, `WmmaGemmRdna3`, multi-CTA ping-pong `TiledWmmaGemmRdna3` (**`7.71 TFLOPS`** bit-exact on **AMD Radeon RX 7900 XT** via [`hip_runner/`](hip_runner/README.md)), 8-wave `128×128×32` `IndustrialWmmaGemmRdna3` (`8×` HBM read sharing), and `FusedFmaReduceRdna3`.
 
-### 5. Cross-Vendor Synchronization, Binary Optimization & Auditing (`OpLean.Sync`, `OpLean.AMDGPU`, `OpLeanTool`)
+### 5. Two-Layer Operator Verification, Universal Hardware Core & Binary Patching (`OpLean.Tile`, `OpLean.Hardware`, `OpLean.Sync`, `OpLean.AMDGPU`)
 
-OpLean's ISA and synchronization theories also power proof-generating auditors and binary rewriters for external GPU code:
+OpLean separates high-level semantic auditing from unified, data-driven hardware synchronization:
 
-- **NVIDIA Hopper (`sm_90a`) & Blackwell (`sm_100a`) Async Pipelines (`MBarrier.lean`, `HopperCfg.lean`)** — Universal circular `S`-stage TMA + WGMMA `mbarrier` parity & deadlock-freedom proofs (`no_raw_hazard`, `no_war_hazard`, `deadlock_free_terminates`), plus cyclic CFG `wgmma.fence` / `wgmma.commit_group` / `wgmma.wait_group N` / `tcgen05` verification with `MOP = MFP` queue join (`checkHopperCfgTrieSafe_sound`, `checkHopperFailWitness_not_safe`) via `oplean verify-ptx`, `oplean audit-hopper`, and `oplean scan-hopper-corpus` (validated across open-source Hopper/Blackwell kernels in [`reports/hopper_sm90_open_source_audit.md`](reports/hopper_sm90_open_source_audit.md)).
-- **AMDGPU CDNA3 (`gfx942`), CDNA4 (`gfx950`) & RDNA3 (`gfx1100`) Binary Lifting, Pruning & Patching (`FastCfgCert`, `BinaryLifters`, `BinaryPatch`, `ScalarFeasibility`, `HardwareHazards`, `Completeness`)** — Decodes precompiled `.co` binaries against official GPUOpen XML specs (including 128-bit CDNA4 `ENC_VOP3PX2` scaled MFMAs), lifts raw `.text` words inside Lean's kernel, prunes unreachable `s_cbranch_scc*` paths via affine-interval scalar abstract interpretation (`checkScalarPathInfeasible_sound`), rewrites redundant `s_waitcnt` words in place with Zero-TCB safety certificates (`oplean patch-co`, `checkPatchedBinary*TrieSafe_sound`), or replays concrete `FailWitness` counterexamples (`¬ CfgRegSafe`).
-  - *Production validation*: Audited [`ROCm/aiter`](https://github.com/ROCm/aiter) across both MI300X (`gfx942`, [`reports/mi300x_aiter_full_scan.md`](reports/mi300x_aiter_full_scan.md)) and MI350X (`gfx950`, [`reports/mi350x_gfx950_aiter_scan.md`](reports/mi350x_gfx950_aiter_scan.md)), uncovering 5 classes of real upstream synchronization and `.kd` ABI bugs ([#8890](https://github.com/ROCm/aiter/issues/8890)–[#8894](https://github.com/ROCm/aiter/issues/8894), [`reports/aiter_github_issues_draft.md`](reports/aiter_github_issues_draft.md)).
+- **High-Level Tile & Triton DSL Semantics (`TritonSem.lean`, `oplean audit-triton`)** — Verifies `@triton.jit` kernels over symbolic non-divisible tail tiles `(M, N, K)`, `0`-token edge launches, reduction padding identities (`other=` vs `tl.dot` / `tl.max` / `tl.min` / `tl.sum` / `tl.prod`), IEEE-754 special-value `{0, ±finite, ±∞, NaN, uninit}` propagation (all-masked `(-∞) - (-∞) = NaN` softmax/LSE merges, `0 * (-∞) = NaN`, dynamic quantization `amax == 0` guards), and `int32` vs `int64` pointer offsets (`checkTileGridSafe_mem_sound`, `checkTileBugWitness_refutes`).
+- **JSON-Parameterized Universal Hardware Core (`UniversalAsync.lean`, `oplean audit-universal`)** — Unifies asynchronous completion queues (`sameQueueWriteInOrderMask`), `mbarrier.arrive.expect_tx` vs predicated TMA byte balance, proxy fences, cross-warp shared-memory / `cub::TempStorage` barrier epochs, and cross-CTA release fences (`__threadfence()` / `.release.gpu`) across NVIDIA (`sm_90a`, `sm_100a`) and AMD (`gfx942`, `gfx1100`) under a single parameterized theorem (`checkUniversalCfgTrieSafe_sound`, `checkUniversalFailWitness_not_safe`), complementing specialized Hopper/Blackwell WGMMA/UMMA CFG verifiers (`HopperCfg.lean`, [`reports/hopper_sm90_open_source_audit.md`](reports/hopper_sm90_open_source_audit.md)).
+  - *Mainstream NVIDIA & Triton validation*: Audited `vLLM`, `SGLang`, `FlashInfer`, `ThunderKittens`, `llama.cpp`, `Unsloth`, `Liger-Kernel`, and `FlagGems`, uncovering 12 verified synchronization, `mbarrier`, tail-padding, and `NaN`/OOB bugs with live Lean 4 refutations ([`reports/nvidia_triton_open_source_bugs.md`](reports/nvidia_triton_open_source_bugs.md)).
+- **AMDGPU Binary Lifting, Pruning & Patching (`FastCfgCert`, `BinaryLifters`, `BinaryPatch`, `ScalarFeasibility`, `HardwareHazards`, `Completeness`)** — Decodes precompiled `.co` binaries against official GPUOpen XML specs (CDNA3 `gfx942`, CDNA4 `gfx950`, RDNA3 `gfx1100`), lifts raw `.text` words inside Lean's kernel, prunes infeasible scalar branches (`checkScalarPathInfeasible_sound`), and rewrites redundant `s_waitcnt` words in place with Zero-TCB certificates (`oplean patch-co`, `checkPatchedBinary*TrieSafe_sound`), validated on [`ROCm/aiter`](https://github.com/ROCm/aiter) ([#8890](https://github.com/ROCm/aiter/issues/8890)–[#8894](https://github.com/ROCm/aiter/issues/8894), [`reports/mi300x_aiter_full_scan.md`](reports/mi300x_aiter_full_scan.md)).
 
 ---
 
 ## Quick Start
 
-Requires [elan](https://github.com/leanprover/elan) (automatically selects Lean `v4.29.0-rc2` from `lean-toolchain`).
+Requires [elan](https://github.com/leanprover/elan) (automatically selects the pinned Lean 4 toolchain from `lean-toolchain`).
 
 ```bash
 lake exe cache get   # optional: fetch prebuilt Mathlib4 cache
 lake build           # builds OpLean, OpLeanTool, oplean, oplean_emit, oplean_test
-lake test            # runs all 32 end-to-end regression tests
+lake test            # runs all 34 end-to-end regression tests
 lake env lean OpLean/AxiomsCheck.lean
 ```
 
 ### CLI Overview (`oplean`)
 
 ```bash
-# 1. Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries from VerifiedKernel specs:
+# 1. Audit high-level @triton.jit kernels & parameterized CUDA/PTX/ASM synchronization:
+.lake/build/bin/oplean audit-triton path/to/kernel.py
+.lake/build/bin/oplean audit-universal path/to/kernel.cu --hw-spec specs/hardware/nvidia_sm90a.json
+
+# 2. Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries from VerifiedKernel specs:
 .lake/build/bin/oplean emit-co --list
 .lake/build/bin/oplean emit-co --all --out /tmp/verified_co --manifest /tmp/verified_co/manifest.json
 
-# 2. Compute analytical Roofline bounds & reconcile against Nsight Compute (ncu) profiles:
+# 3. Compute analytical Roofline bounds & reconcile against Nsight Compute (ncu) profiles:
 .lake/build/bin/oplean bounds --kernel tiled_gemm --M 4096 --N 4096 --K 4096 --B 128
 .lake/build/bin/oplean bounds --kernel flash_attention --N 4096 --d 128 --Br 64
 .lake/build/bin/oplean reconcile-ncu --spec spec.json --from-csv profile.csv
 
-# 3. Verify Hopper/Blackwell PTX & CuTe WGMMA/TMA pipelines and Granlund-Montgomery lowering:
+# 4. Verify Hopper/Blackwell PTX & CuTe WGMMA/TMA pipelines and Granlund-Montgomery lowering:
 .lake/build/bin/oplean verify-ptx tests/fixtures/hopper_gemm_ok.ptx
 .lake/build/bin/oplean audit-hopper kernels/cuda_sm90/gemm_sm90.cu
 .lake/build/bin/oplean verify-opt tests/fixtures/div96_naive.ptx tests/fixtures/div96_fast.ptx
 
-# 4. Audit & binary-optimize precompiled AMDGPU (gfx942 / gfx950 / gfx1100 .co) kernels:
+# 5. Audit & binary-optimize precompiled AMDGPU (gfx942 / gfx950 / gfx1100 .co) kernels:
 .lake/build/bin/oplean audit-amdgpu tests/corpus/aiter_gfx942/all_reduce.co --check-relax --certify-binary
 .lake/build/bin/oplean patch-co tests/corpus/aiter_gfx942/all_reduce.co --out /tmp/all_reduce_opt.co
 .lake/build/bin/oplean scan-amdgpu-corpus tests/corpus/aiter_gfx942 --check-relax --report /tmp/report.md
@@ -135,6 +140,8 @@ OpLean/
 ├── Layout/        # 2D affine layouts, 128B sector coalescing, XOR swizzle zero-conflict proofs
 ├── Kernels/       # Certified FlashAttention (online softmax), Tiled GEMM, and Transpose
 ├── Opt/           # Granlund-Montgomery fast div/mod, LDG.128 vectorization, fusion, pipelining
+├── Tile/          # High-level Triton / Tile-IR formal semantics, NaN/padding & offset verifiers
+├── Hardware/      # JSON-parameterized UniversalAsync hardware core (queues, mbarrier, epochs)
 ├── Sync/          # Hopper/Blackwell multi-stage TMA + WGMMA/UMMA mbarrier & cyclic CFG verifiers
 ├── Machine/       # Warp-level SIMT operational machine & cost-annotated execution
 ├── Lang/          # `roof_kernel` DSL, WP tactics, BitVec64/IEEE-754 & multi-wave WG semantics
@@ -142,11 +149,11 @@ OpLean/
 ├── Examples/      # 11 end-to-end VerifiedKernel implementations (CDNA3 & RDNA3)
 ├── EmitVerified.lean # Proof-gated ELF64 `.co` emitter entrypoint (`oplean_emit`)
 └── AxiomsCheck.lean  # `#print axioms` audit across all exported theorems
-OpLeanTool/        # CLI (`oplean`), PTX/CuTe & ELF64 `.co` frontends, NCU reconciler, 32-test suite
+OpLeanTool/        # CLI (`oplean`), Triton/PTX/CUDA/ELF64 frontends, NCU reconciler, 34-test suite
 hip_runner/        # Standalone C++17 HIP host runner for executing emitted `.co` on ROCm GPUs
 kernels/           # Reference HIP & CUDA SM90 comparison kernels
-specs/amdgpu/      # Machine-readable CDNA3, CDNA4 & RDNA3 ISA tables from official GPUOpen XML
-reports/           # MI300X, MI350X & Hopper/Blackwell corpus audit reports & upstream bug analyses
+specs/             # Parameterized GPU hardware specs (`hardware/`) & official XML ISA tables (`amdgpu/`)
+reports/           # Mainstream NVIDIA/Triton, Hopper/Blackwell & AMDGPU corpus audit reports
 ```
 
 ## License

@@ -1,0 +1,11 @@
+{
+  "arch_name": "amd_gfx942",
+  "vendor": "AMD",
+  "family": "CDNA3",
+  "num_queues": 2,
+  "queue_names": ["vmcnt", "lgkmcnt"],
+  "same_queue_write_in_order_mask": 1,
+  "barrier_drains_shared_writes": true,
+  "max_shared_bytes": 65536,
+  "warp_size": 64
+}

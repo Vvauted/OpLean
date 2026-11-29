@@ -284,3 +284,18 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Sync.checkHopperFailWitness_not_safe
 #print axioms OpLean.Sync.hopper_doublebuf_wgmma_wait1_safe
 #print axioms OpLean.Sync.hopper_bug_wait1_epilog_refuted
+
+-- High-Level Tile/Triton DSL Semantics (TritonSem) & Universal Parameterized Async Hardware Core (UniversalAsync):
+#print axioms OpLean.Tile.checkTileBugWitness_refutes
+#print axioms OpLean.Tile.checkTileGridSafe_mem_sound
+#print axioms OpLean.Tile.triton_bug_max_with_zero_other_refuted
+#print axioms OpLean.Tile.triton_bug_i32_large_stride_overflow_refuted
+#print axioms OpLean.Tile.triton_bug_all_masked_softmax_nan_refuted
+#print axioms OpLean.Tile.triton_bug_mul_mask_neginf_nan_refuted
+#print axioms OpLean.Tile.triton_bug_zero_row_dynamic_quant_nan_refuted
+#print axioms OpLean.Hardware.checkUniversalCfgTrieSafe_sound
+#print axioms OpLean.Hardware.checkUniversalFailWitness_not_safe
+#print axioms OpLean.Hardware.universal_cub_temp_storage_race_refuted
+#print axioms OpLean.Hardware.universal_conditional_tma_expect_tx_deadlock_refuted
+#print axioms OpLean.Hardware.universal_spec_distinguishes_in_order_waw
+#print axioms OpLean.Hardware.universal_cross_cta_missing_release_fence_refuted

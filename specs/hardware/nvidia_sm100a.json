@@ -1,0 +1,11 @@
+{
+  "arch_name": "nvidia_sm100a",
+  "vendor": "NVIDIA",
+  "family": "Blackwell",
+  "num_queues": 3,
+  "queue_names": ["cp_async", "tcgen05_umma", "tma_bulk"],
+  "same_queue_write_in_order_mask": 0,
+  "barrier_drains_shared_writes": true,
+  "max_shared_bytes": 232448,
+  "warp_size": 32
+}
