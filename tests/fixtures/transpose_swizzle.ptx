@@ -2,7 +2,7 @@
 .target sm_90
 .address_size 64
 
-// @rooflean tile=32x32x1
+// @oplean tile=32x32x1
 .visible .entry transpose_swizzle(
     .param .u64 param_inp,
     .param .u64 param_out

@@ -1,4 +1,4 @@
-; RoofLean v0.4 fixture: unswizzled 128B per-lane LDS stride triggering 8-way bank conflict on ds_read_b128
+; OpLean v0.4 fixture: unswizzled 128B per-lane LDS stride triggering 8-way bank conflict on ds_read_b128
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
 .text
 .globl mi300x_lds_conflict_bug

@@ -1,4 +1,4 @@
-# RoofLean AMD CDNA3 (`gfx942` / MI300X) Production Corpus Audit Report
+# OpLean AMD CDNA3 (`gfx942` / MI300X) Production Corpus Audit Report
 
 - **Upstream corpus**: `https://github.com/ROCm/aiter` (commit `5bb98ce`, `hsa/gfx942`, `1,506` precompiled HSACO `.co` binaries)
 - **ISA & pipeline ground truth**:
@@ -41,9 +41,9 @@
 
 ### 1. Zero-Mathlib Constructive Kernel Proofs Across All 1,145 Passing Kernels
 
-By isolating propositional scoreboard and CFG semantics in zero-Mathlib `RoofLean/AMDGPU/ScoreboardCore.lean` and proving invariant soundness over compact 3-field `UInt64` bitmask slots, single-pass `maskExecBlockSafe`, and pre-built `.node` constructor `PosTrie`s (`RoofLean/AMDGPU/FastCfgCert.lean`), **all `1,145 / 1,145` (`100.0%`) passing kernels** across `hsa/gfx942` were live-checked inside Lean 4's kernel (`287` striped 4-kernel batches across `5` dynamic workers in `~86.5` wall-clock minutes = `4.53s` effective throughput per proved kernel; worker-amortized median `18.75s`, mean `21.58s`, max `56.09s`, `0` errors).
+By isolating propositional scoreboard and CFG semantics in zero-Mathlib `OpLean/AMDGPU/ScoreboardCore.lean` and proving invariant soundness over compact 3-field `UInt64` bitmask slots, single-pass `maskExecBlockSafe`, and pre-built `.node` constructor `PosTrie`s (`OpLean/AMDGPU/FastCfgCert.lean`), **all `1,145 / 1,145` (`100.0%`) passing kernels** across `hsa/gfx942` were live-checked inside Lean 4's kernel (`287` striped 4-kernel batches across `5` dynamic workers in `~86.5` wall-clock minutes = `4.53s` effective throughput per proved kernel; worker-amortized median `18.75s`, mean `21.58s`, max `56.09s`, `0` errors).
 
-Single-kernel end-to-end benchmarks (`rooflean audit-amdgpu --check-relax`, proving both the original `.co` CFG + `s_nop` certificate where `CfgNopSafe` holds and the relaxed `s_waitcnt` CFG certificate, plus optional `--certify-binary` zero-TCB raw-word proof):
+Single-kernel end-to-end benchmarks (`oplean audit-amdgpu --check-relax`, proving both the original `.co` CFG + `s_nop` certificate where `CfgNopSafe` holds and the relaxed `s_waitcnt` CFG certificate, plus optional `--certify-binary` zero-TCB raw-word proof):
 
 | Kernel Binary (`hsa/gfx942/`) | Theorem Proved | Instrs | Blocks | Verified `waitcnt` Opts | `relaxed_proved` | CFG Lean Time | `--certify-binary` Time |
 |---|---|---:|---:|---:|---|---:|---:|
@@ -57,7 +57,7 @@ Single-kernel end-to-end benchmarks (`rooflean audit-amdgpu --check-relax`, prov
 
 ### 2. Zero-TCB In-Kernel Binary-to-CFG Lifting (`BinaryLifters.lean`)
 
-To remove the host ELF/disassembler frontend from the Trusted Computing Base, `RoofLean/AMDGPU/Cdna3FullIsaSpec.lean` and `RoofLean/AMDGPU/BinaryLifters.lean` decode raw 32-bit little-endian `.text` words, split basic blocks at branch targets, resolve `s_branch` / `s_cbranch_*` PC-relative `SIMM16` targets, reject indirect branches (`s_setpc_b64` / `s_swappc_b64`), and lift directly to `(SbCfg, NopCfg)` inside Lean 4's kernel (`checkBinaryFullHardwareTrieSafe_sound`, `checkBinaryRegAndNopTrieSafe_sound`, `checkBinarySbTrieSafe_sound`, `checkBinarySbRegTrieSafe_sound`):
+To remove the host ELF/disassembler frontend from the Trusted Computing Base, `OpLean/AMDGPU/Cdna3FullIsaSpec.lean` and `OpLean/AMDGPU/BinaryLifters.lean` decode raw 32-bit little-endian `.text` words, split basic blocks at branch targets, resolve `s_branch` / `s_cbranch_*` PC-relative `SIMM16` targets, reject indirect branches (`s_setpc_b64` / `s_swappc_b64`), and lift directly to `(SbCfg, NopCfg)` inside Lean 4's kernel (`checkBinaryFullHardwareTrieSafe_sound`, `checkBinaryRegAndNopTrieSafe_sound`, `checkBinarySbTrieSafe_sound`, `checkBinarySbRegTrieSafe_sound`):
 
 - **`1,503 / 1,506` (`99.80%`)** of the entire corpus — and **`1,145 / 1,145` (`100.0%`) of all `PROVED` kernels** — satisfy `liftWordsToCfgs == some (ir.toSbCfg, nopCfg)`.
 - The **only 3 binaries** rejected by `liftWordsToCfgs` are:
@@ -66,10 +66,10 @@ To remove the host ELF/disassembler frontend from the Trusted Computing Base, `R
 
 ### 3. Zero-Abstract-False-Positive Witness Exactness (`Completeness.lean`)
 
-`RoofLean/AMDGPU/Completeness.lean` proves that scoreboard slot union distributes *without loss of precision* over `push`, `take` (`s_waitcnt`), and register-membership queries (`slotHasReg_slotJoin`, `exactQueueJoin_push`, `exactQueueJoin_take`, establishing `MOP = MFP` on the CFG graph), and provides a constructive path-refutation checker (`checkRegFailWitness_not_cfgRegSafe : checkRegFailWitness cfg w = true → ¬ CfgRegSafe cfg`, `checkAuditRegCertificate_dichotomy`):
+`OpLean/AMDGPU/Completeness.lean` proves that scoreboard slot union distributes *without loss of precision* over `push`, `take` (`s_waitcnt`), and register-membership queries (`slotHasReg_slotJoin`, `exactQueueJoin_push`, `exactQueueJoin_take`, establishing `MOP = MFP` on the CFG graph), and provides a constructive path-refutation checker (`checkRegFailWitness_not_cfgRegSafe : checkRegFailWitness cfg w = true → ¬ CfgRegSafe cfg`, `checkAuditRegCertificate_dichotomy`):
 
 - **`359 / 359` (`100.0%`)** of register-hazard `FAIL` kernels — and **`15,887 / 15,887` (`100.0%`)** of individual flagged register-hazard sites — verify `checkRegFailWitness == true`, constructively proving the existence of a concrete `CfgReachable` path triggering the exact RAW/WAW violation (`¬ CfgRegSafe`).
-- Consequently, **zero** flagged register hazards arise from abstract-domain lossiness; every single warning is guaranteed to be a genuine race unless the concrete CFG path is dynamically unreachable due to scalar branch predicates (and `rooflean export-llm` emits a machine-checked `theorem cfg_not_reg_safe : ¬ CfgRegSafe kernelCfg` in `ProofStub.lean`).
+- Consequently, **zero** flagged register hazards arise from abstract-domain lossiness; every single warning is guaranteed to be a genuine race unless the concrete CFG path is dynamically unreachable due to scalar branch predicates (and `oplean export-llm` emits a machine-checked `theorem cfg_not_reg_safe : ¬ CfgRegSafe kernelCfg` in `ProofStub.lean`).
 
 ### 4. Synchronous CDNA3 (`gfx942`) Software `s_nop` Hazard Breakdown (`HardwareHazards.lean`)
 
@@ -327,4 +327,4 @@ Multi-agent adversarial binary verification (checking raw instruction words, ELF
 - **`mhc_seam/mhc_seam_v4s.co` (Codegen `vmcnt(63)` Clamping & Hardware Stall Defect)**: Emits 101 consecutive MUBUF loads followed by `9×` `0xbf8ccf7f` (`s_waitcnt vmcnt(63)`), where the assembler/generator clamped `vmcnt(97..65)` to the 6-bit architectural ceiling `63` (creating ~38 hardware issue stalls and 9 dead waits; group 9 at `0x2674` sits 65 VMEM ops after load `#41`, 2 ops outside the 63-op strict FIFO window).
 - **`fmha_v3_bwd/bwd_hd128_bf16_a16_rt{na,ne,z}_pddv.co` (3 kernels — Duplicate SMEM Loads)**: Emits duplicate back-to-back `s_load_dword` pairs to `s21`/`s27` (`0x3eb0`/`0x3ec0` and `0x3eb8`/`0x3ec8`) from identical scalar addresses before `0x3f10: s_waitcnt lgkmcnt(0)` (benign codegen redundancy).
 - **Dense `fmha_v4_fwd/MI300/fwd_hd128_{bf16,bf16fp8,fp8,i8fp8}_256x64.co` (4 kernels — Unreachable Bypass Edge)**: Unlike the 8 `_sparse_` / `_sol_` siblings, the 4 dense variants compute `s38 = s_kv_seq_len + step` after an early exit on `s_kv_seq_len <= 0`, making the `0`-iteration branch into `label_anti_drain0_shared` dynamically unreachable.
-- **`topk_per_row_{decode,prefill}` (2 kernels — Sound Indirect-Branch Guard)**: Both kernels pass `cfg_safe = true`, `cfg_reg_safe = true`, and `cfg_nop_safe = true` on decoded blocks (`0` register hazards, `0` `s_nop` hazards, `0` LDS alignment/bank-conflict failures), and are conservatively marked `FAIL` (`AMDGPU_INDIRECT_BRANCH`) so RoofLean never emits closed-world CFG proof certificates when indirect jumps are present (`1,145` live-Lean `PROVED` certificates + `359` witness-refuted register-hazard `FAIL` + `2` indirect-branch guards = `1,506` total).
+- **`topk_per_row_{decode,prefill}` (2 kernels — Sound Indirect-Branch Guard)**: Both kernels pass `cfg_safe = true`, `cfg_reg_safe = true`, and `cfg_nop_safe = true` on decoded blocks (`0` register hazards, `0` `s_nop` hazards, `0` LDS alignment/bank-conflict failures), and are conservatively marked `FAIL` (`AMDGPU_INDIRECT_BRANCH`) so OpLean never emits closed-world CFG proof certificates when indirect jumps are present (`1,145` live-Lean `PROVED` certificates + `359` witness-refuted register-hazard `FAIL` + `2` indirect-branch guards = `1,506` total).

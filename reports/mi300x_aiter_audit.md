@@ -1,4 +1,4 @@
-# RoofLean AMD CDNA3 (`gfx942` / MI300X) Production Corpus Audit Report
+# OpLean AMD CDNA3 (`gfx942` / MI300X) Production Corpus Audit Report
 
 - **Corpus directory**: `tests/corpus/aiter_gfx942`
 - **ISA ground truth**: Official GPUOpen AMD CDNA 3 XML (`amdgpu_isa_cdna3.xml`, release `2026-02-20`, 1,150 instructions, 32 encodings)

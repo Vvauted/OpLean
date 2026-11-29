@@ -1,7 +1,7 @@
-// Copyright (c) 2026 RoofLean contributors. All rights reserved.
+// Copyright (c) 2026 OpLean contributors. All rights reserved.
 // Released under Apache 2.0 license.
 
-#ifdef ROOFLEAN_WIN_DLOPEN_HIP
+#ifdef OPLEAN_WIN_DLOPEN_HIP
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -22,7 +22,7 @@
 
 namespace fs = std::filesystem;
 
-#ifdef ROOFLEAN_WIN_DLOPEN_HIP
+#ifdef OPLEAN_WIN_DLOPEN_HIP
 namespace {
 
 using hipError_t = int;
@@ -1038,7 +1038,7 @@ bool verifyFusedFmaReduceRdna3(const std::string& coPath) {
 bool detectDeviceInfo(int dev, std::string& outName, std::string& outArch) {
   outName.clear();
   outArch.clear();
-#ifdef ROOFLEAN_WIN_DLOPEN_HIP
+#ifdef OPLEAN_WIN_DLOPEN_HIP
   char nameBuf[256] = {};
   if (hipDeviceGetName(nameBuf, static_cast<int>(sizeof(nameBuf)), dev) != hipSuccess) {
     return false;

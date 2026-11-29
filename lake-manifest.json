@@ -111,7 +111,7 @@
    "configFile": "lakefile.toml"
   }
  ],
- "name": "rooflean",
+ "name": "oplean",
  "lakeDir": ".lake",
  "fixedToolchain": false
 }

@@ -1,24 +1,24 @@
-# RoofLean RDNA3 (`gfx1100`) Verified `.co` HIP Runner
+# OpLean RDNA3 (`gfx1100`) Verified `.co` HIP Runner
 
-Standalone C++17 HIP host loader for executing RoofLean's machine-checked RDNA3 (`gfx1100`, AMD Radeon RX 7900 XT) ELF64 code objects on live ROCm hardware via `hipModuleLoad` / `hipModuleGetFunction` / `hipModuleLaunchKernel`.
+Standalone C++17 HIP host loader for executing OpLean's machine-checked RDNA3 (`gfx1100`, AMD Radeon RX 7900 XT) ELF64 code objects on live ROCm hardware via `hipModuleLoad` / `hipModuleGetFunction` / `hipModuleLaunchKernel`.
 
 ## 1. Emit the Verified RDNA3 Code Objects
 
-From the repository root (`/path/to/rooflean`):
+From the repository root (`/path/to/oplean`):
 
 ```bash
 lake build
-lake exe rooflean_emit --all --out /tmp/rooflean_verified_co --manifest /tmp/rooflean_verified_co/cert_manifest.json
+lake exe oplean_emit --all --out /tmp/oplean_verified_co --manifest /tmp/oplean_verified_co/cert_manifest.json
 ```
 
 This writes the SHA-256 certification manifest plus all RDNA3 (`gfx1100`) `.co` binaries:
-- `/tmp/rooflean_verified_co/all_reduce_rdna3_verified.co` (`AllReduceRdna3`, 40-byte kernarg ABI)
-- `/tmp/rooflean_verified_co/swizzled_transpose_rdna3_verified.co` (`SwizzledTransposeRdna3`, 24-byte kernarg ABI, 4096B LDS)
-- `/tmp/rooflean_verified_co/wmma_gemm_rdna3_verified.co` (`WmmaGemmRdna3`, 24-byte kernarg ABI, `v_wmma_f32_16x16x16_bf16`)
-- `/tmp/rooflean_verified_co/tiled_wmma_gemm_rdna3_verified.co` (`TiledWmmaGemmRdna3`, 40-byte kernarg ABI, 2048B LDS, multi-CTA double-buffered `ping_pong` K-loop `v_wmma_f32_16x16x16_bf16`)
-- `/tmp/rooflean_verified_co/industrial_wmma_gemm_rdna3_verified.co` (`IndustrialWmmaGemmRdna3`, 8 waves/CTA, 128×128×32 K-loop WMMA GEMM)
-- `/tmp/rooflean_verified_co/swizzled_transpose_64_rdna3_verified.co` (`SwizzledTransposeMultiWaveRdna3`, 4 waves/CTA, 64×64 XOR-swizzled transpose, 16384B LDS)
-- `/tmp/rooflean_verified_co/fused_fma_reduce_rdna3_verified.co` (`FusedFmaReduceRdna3`, 4 waves/CTA, 40-byte kernarg ABI, 512B LDS, fused FMA + 128-lane butterfly reduction)
+- `/tmp/oplean_verified_co/all_reduce_rdna3_verified.co` (`AllReduceRdna3`, 40-byte kernarg ABI)
+- `/tmp/oplean_verified_co/swizzled_transpose_rdna3_verified.co` (`SwizzledTransposeRdna3`, 24-byte kernarg ABI, 4096B LDS)
+- `/tmp/oplean_verified_co/wmma_gemm_rdna3_verified.co` (`WmmaGemmRdna3`, 24-byte kernarg ABI, `v_wmma_f32_16x16x16_bf16`)
+- `/tmp/oplean_verified_co/tiled_wmma_gemm_rdna3_verified.co` (`TiledWmmaGemmRdna3`, 40-byte kernarg ABI, 2048B LDS, multi-CTA double-buffered `ping_pong` K-loop `v_wmma_f32_16x16x16_bf16`)
+- `/tmp/oplean_verified_co/industrial_wmma_gemm_rdna3_verified.co` (`IndustrialWmmaGemmRdna3`, 8 waves/CTA, 128×128×32 K-loop WMMA GEMM)
+- `/tmp/oplean_verified_co/swizzled_transpose_64_rdna3_verified.co` (`SwizzledTransposeMultiWaveRdna3`, 4 waves/CTA, 64×64 XOR-swizzled transpose, 16384B LDS)
+- `/tmp/oplean_verified_co/fused_fma_reduce_rdna3_verified.co` (`FusedFmaReduceRdna3`, 4 waves/CTA, 40-byte kernarg ABI, 512B LDS, fused FMA + 128-lane butterfly reduction)
 
 ## 2. Build the Host Runner
 
@@ -32,7 +32,7 @@ make
 Or on Windows / WSL2 without ROCm headers installed inside Linux, cross-compile a standalone binary that dynamically loads `amdhip64_6.dll` (`ROCm` Windows HIP driver runtime):
 
 ```powershell
-x86_64-w64-mingw32-g++ -O2 -std=c++17 -Wall -Wextra -Wpedantic -static -DROOFLEAN_WIN_DLOPEN_HIP hip_runner\run_verified_co.cpp -o run_verified_co.exe
+x86_64-w64-mingw32-g++ -O2 -std=c++17 -Wall -Wextra -Wpedantic -static -DOPLEAN_WIN_DLOPEN_HIP hip_runner\run_verified_co.cpp -o run_verified_co.exe
 ```
 
 Or using CMake (`-DCMAKE_PREFIX_PATH=/opt/rocm`):
@@ -49,19 +49,19 @@ The runner automatically selects the first detected `gfx1100` / `RX 7900` GPU (o
 Verify all four RDNA3 kernels against CPU golden references (plus `2048x2048x1024` benchmark for `TiledWmmaGemmRdna3`):
 
 ```bash
-./hip_runner/run_verified_co --all-dir /tmp/rooflean_verified_co
+./hip_runner/run_verified_co --all-dir /tmp/oplean_verified_co
 ```
 
 Or run an individual `.co` file:
 
 ```bash
-./hip_runner/run_verified_co --kernel all_reduce_rdna3 --co /tmp/rooflean_verified_co/all_reduce_rdna3_verified.co
-./hip_runner/run_verified_co --kernel swizzled_transpose_rdna3 --co /tmp/rooflean_verified_co/swizzled_transpose_rdna3_verified.co
-./hip_runner/run_verified_co --kernel wmma_gemm_rdna3 --co /tmp/rooflean_verified_co/wmma_gemm_rdna3_verified.co
-./hip_runner/run_verified_co --kernel tiled_wmma_gemm_rdna3 --co /tmp/rooflean_verified_co/tiled_wmma_gemm_rdna3_verified.co
-./hip_runner/run_verified_co --kernel industrial_wmma_gemm_rdna3 --co /tmp/rooflean_verified_co/industrial_wmma_gemm_rdna3_verified.co
-./hip_runner/run_verified_co --kernel swizzled_transpose_64_rdna3 --co /tmp/rooflean_verified_co/swizzled_transpose_64_rdna3_verified.co
-./hip_runner/run_verified_co --kernel fused_fma_reduce_rdna3 --co /tmp/rooflean_verified_co/fused_fma_reduce_rdna3_verified.co
+./hip_runner/run_verified_co --kernel all_reduce_rdna3 --co /tmp/oplean_verified_co/all_reduce_rdna3_verified.co
+./hip_runner/run_verified_co --kernel swizzled_transpose_rdna3 --co /tmp/oplean_verified_co/swizzled_transpose_rdna3_verified.co
+./hip_runner/run_verified_co --kernel wmma_gemm_rdna3 --co /tmp/oplean_verified_co/wmma_gemm_rdna3_verified.co
+./hip_runner/run_verified_co --kernel tiled_wmma_gemm_rdna3 --co /tmp/oplean_verified_co/tiled_wmma_gemm_rdna3_verified.co
+./hip_runner/run_verified_co --kernel industrial_wmma_gemm_rdna3 --co /tmp/oplean_verified_co/industrial_wmma_gemm_rdna3_verified.co
+./hip_runner/run_verified_co --kernel swizzled_transpose_64_rdna3 --co /tmp/oplean_verified_co/swizzled_transpose_64_rdna3_verified.co
+./hip_runner/run_verified_co --kernel fused_fma_reduce_rdna3 --co /tmp/oplean_verified_co/fused_fma_reduce_rdna3_verified.co
 ```
 
 ## 4. Verified Hardware Output (`AMD Radeon RX 7900 XT`, `gfx1100`, HIP `60140252`)

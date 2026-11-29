@@ -1,7 +1,7 @@
 // AMD CDNA3 (gfx942 / MI300X) 32x32 XOR-swizzled LDS transpose kernel.
-// Emit native gfx942 ISA via open-source LLVM HIP toolchain and verify with RoofLean:
+// Emit native gfx942 ISA via open-source LLVM HIP toolchain and verify with OpLean:
 //   hipcc --offload-arch=gfx942 -O3 -S kernels/transpose_amdgpu.hip -o /tmp/transpose.s
-//   python3 -m frontend.rooflean_cli verify-amdgpu /tmp/transpose.s
+//   python3 -m frontend.oplean_cli verify-amdgpu /tmp/transpose.s
 
 #include <hip/hip_runtime.h>
 #include <cstdio>

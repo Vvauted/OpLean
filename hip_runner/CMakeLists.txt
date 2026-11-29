@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(rooflean_hip_runner LANGUAGES CXX)
+project(oplean_hip_runner LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

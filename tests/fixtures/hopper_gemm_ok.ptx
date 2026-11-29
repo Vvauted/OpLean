@@ -2,7 +2,7 @@
 .target sm_90a
 .address_size 64
 
-// @rooflean tile=64x64x32 stages=3
+// @oplean tile=64x64x32 stages=3
 .visible .entry hopper_gemm_ok(
     .param .u64 param_A,
     .param .u64 param_B,

@@ -55,7 +55,7 @@ __global__ void transpose_smem_naive_kernel(const float* __restrict__ inp,
 __global__ void transpose_smem_swizzle_kernel(const float* __restrict__ inp,
                                               float* __restrict__ out,
                                               int M, int N) {
-  // Exact 32x32 SMEM footprint (0 padding bytes), certified 0 bank conflicts by RoofLean.
+  // Exact 32x32 SMEM footprint (0 padding bytes), certified 0 bank conflicts by OpLean.
   __shared__ float tile[TILE_DIM][TILE_DIM];
   int in_col = blockIdx.x * TILE_DIM + threadIdx.x;
   int in_row = blockIdx.y * TILE_DIM + threadIdx.y;
@@ -126,7 +126,7 @@ static void run_bench(const std::string& variant,
 
   double total_bytes = 2.0 * static_cast<double>(M) * N * sizeof(float);
   double gbps = (total_bytes / 1e9) / (avg_ms / 1e3);
-  std::printf("variant=%-13s M=%d N=%d avg_ms=%.4f eff_GBps=%.2f max_err=%.2e rooflean_hbm_bytes=%.0f\n",
+  std::printf("variant=%-13s M=%d N=%d avg_ms=%.4f eff_GBps=%.2f max_err=%.2e oplean_hbm_bytes=%.0f\n",
               variant.c_str(), M, N, avg_ms, gbps, max_err, total_bytes);
   if (max_err > 1e-6) {
     std::fprintf(stderr, "Verification FAILED for variant=%s (max_err=%e)\n",

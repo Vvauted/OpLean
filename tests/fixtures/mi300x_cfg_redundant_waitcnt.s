@@ -1,4 +1,4 @@
-; RoofLean v0.4 fixture: cyclic kernel with DEAD_WAITCNT + RELAXABLE_WAITCNT (vmcnt(0) -> vmcnt(1))
+; OpLean v0.4 fixture: cyclic kernel with DEAD_WAITCNT + RELAXABLE_WAITCNT (vmcnt(0) -> vmcnt(1))
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
 .text
 .globl mi300x_cfg_redundant_waitcnt

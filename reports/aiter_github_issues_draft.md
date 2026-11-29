@@ -4,9 +4,9 @@
 - **Audited Commit**: `5bb98ce` (`hsa/gfx942`, MI300X / CDNA3 precompiled HSACO corpus)
 - **Verification**: All five issues below survived independent adversarial red-team verification (binary instruction-word & ELF `.kd` decoding, CFG/dominator reachability, scalar guard & `EXEC` mask tracking, register bank (`VGPR` vs `AGPR`) bit checking, and AMD CDNA3 ISA asynchronous `s_waitcnt` + synchronous `s_nop` pipeline rules).
 - **Pre-/Post-Open-Source Filing Note**:
-  - **Stealth mode (before flipping `RoofLean` public)**: Copy-paste the Title + Body verbatim as written — every claim is self-contained and reproducible directly from `ROCm/aiter`'s `hsa/gfx942/*.co` binaries via `llvm-objdump` and the public AMD Instinct MI300/CDNA3 ISA Reference Guide.
-  - **Open-source attribution (after flipping `Vvauted/RoofLean` public)**: Optionally append at the bottom of each issue:
-    > *Found via static abstract-scoreboard CFG verification over `hsa/gfx942/*.co` with [RoofLean](https://github.com/Vvauted/RoofLean) (Lean 4).*
+  - **Stealth mode (before flipping `OpLean` public)**: Copy-paste the Title + Body verbatim as written — every claim is self-contained and reproducible directly from `ROCm/aiter`'s `hsa/gfx942/*.co` binaries via `llvm-objdump` and the public AMD Instinct MI300/CDNA3 ISA Reference Guide.
+  - **Open-source attribution (after flipping `Vvauted/OpLean` public)**: Optionally append at the bottom of each issue:
+    > *Found via static abstract-scoreboard CFG verification over `hsa/gfx942/*.co` with [OpLean](https://github.com/Vvauted/OpLean) (Lean 4).*
 
 ---
 

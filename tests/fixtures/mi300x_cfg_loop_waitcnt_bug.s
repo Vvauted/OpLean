@@ -1,4 +1,4 @@
-; RoofLean v0.4 fixture: loop-carried back-edge RAW hazard (iteration 0 safe, back-edge unsafe)
+; OpLean v0.4 fixture: loop-carried back-edge RAW hazard (iteration 0 safe, back-edge unsafe)
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
 .text
 .globl mi300x_cfg_loop_waitcnt_bug

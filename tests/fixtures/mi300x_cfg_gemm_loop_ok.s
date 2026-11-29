@@ -1,4 +1,4 @@
-; RoofLean v0.4 fixture: cyclic double-buffered CDNA3 GEMM loop (CfgSafe)
+; OpLean v0.4 fixture: cyclic double-buffered CDNA3 GEMM loop (CfgSafe)
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
 .text
 .globl mi300x_cfg_gemm_loop_ok
