@@ -136,6 +136,8 @@ def checkScoreboardReg (prog : List SbOp) : Bool :=
 
 def cdna3WaveSize : Nat := 64
 def cdna3LdsBytesMax : Nat := 65536
+/-- CDNA4 (`gfx950` / MI350X) expands per-CU LDS capacity from 64 KB to 160 KB (`163,840` bytes). -/
+def cdna4LdsBytesMax : Nat := 163840
 def cdna3MaxSgprs : Nat := 102
 def cdna3TotalVecRegsPerSimd : Nat := 512
 

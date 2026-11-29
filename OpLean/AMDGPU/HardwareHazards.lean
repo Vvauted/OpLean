@@ -57,25 +57,32 @@ inductive Cdna3NopKind where
   | valu (readSgprMask writeSgprMask readVgprMask writeVgprMask : Nat)
          (writesExec isTrans isDot isDpp isRwLane isDivFmas isPermlane : Bool)
          (rwLaneSgprMask : Nat)
-  | mfma (mfmaFamId passes : Nat) (isXdl940 isDgemm : Bool)
+  | mfma (mfmaFamId passes : Nat) (isXdl940 isDgemm isGfx950 : Bool)
          (dstMask srcABMask srcCMask : Nat) (srcCIsVgpr : Bool)
   | other
   deriving Repr, DecidableEq, Inhabited
 
-/-- Number of hardware wait states contributed by `op` (`s_nop imm` = `imm + 1`, all others = `1`). -/
+/-- Number of hardware wave-issue wait states contributed by `op`:
+* `s_nop imm` contributes `imm + 1` wait states (`w`),
+* `P`-pass `v_mfma_*` stalls `HWXDL` issue for `P` wave cycles (`max 1 passes`),
+* all other instructions contribute `1` wait state. -/
 def Cdna3NopKind.waitStates : Cdna3NopKind → Nat
   | .sNop w => max 1 w
+  | .mfma _ passes _ _ _ _ _ _ _ => max 1 passes
   | _ => 1
 
-/-- Compute `(nonMfmaWait, srcABWait, srcCOverlapWait, srcCWarWait)` for a CDNA3 MFMA instruction
-matching LLVM `GCNHazardRecognizer.cpp` (`HasGFX940Insts = true, IsGFX950 = false`). -/
-def cdna3MfmaWaitWindows (passes : Nat) (isXdl940 isDgemm : Bool) : Nat × Nat × Nat × Nat :=
+/-- Compute `(nonMfmaWait, srcABWait, srcCOverlapWait, srcCWarWait)` for a CDNA3 (`gfx942`) or
+CDNA4 (`gfx950`) MFMA instruction matching LLVM `GCNHazardRecognizer.cpp`. -/
+def cdna3MfmaWaitWindows (passes : Nat) (isXdl940 isDgemm : Bool) (isGfx950 : Bool := false) :
+    Nat × Nat × Nat × Nat :=
   if isDgemm then
-    if passes ≤ 4 then (9, 6, 4, 0) else (18, 11, 9, 0)
+    if passes ≤ 4 then (9, 6, 4, 0) else (18, 11, if isGfx950 then 17 else 9, 0)
   else if isXdl940 then
-    let nonMfma := passes + 3
-    let srcAB := passes + 3
-    let srcCOvl := passes + 1
+    let g950Bump := if passes != 2 && isGfx950 then 1 else 0
+    let g950SrcC := if isGfx950 then 1 else 0
+    let nonMfma := passes + 3 + g950Bump
+    let srcAB := passes + 3 + g950Bump
+    let srcCOvl := passes + 1 + g950SrcC
     let war :=
       if passes ≤ 2 then 1
       else if passes ≤ 4 then 3
@@ -186,7 +193,7 @@ def checkSliceOpSafe (s : NopSlice) (op : Cdna3NopKind) : Bool :=
       ((wVg &&& s.wideStoreVdataMask) == 0) &&
       (((rVg ||| wVg) &&& s.mfmaToNonMfmaMask) == 0) &&
       ((wVg &&& s.mfmaSrcCWarMask) == 0)
-  | .mfma famId _ _ _ _ srcAB srcC _ =>
+  | .mfma famId _ _ _ _ _ srcAB srcC _ =>
       !s.valuExecToMfmaLane &&
       (((srcAB ||| srcC) &&& s.legacyValuToMfmaMask) == 0) &&
       ((srcAB &&& s.mfmaToMfmaAbMask) == 0) &&
@@ -225,8 +232,8 @@ def stepNopNext (w : NopWheel) (op : Cdna3NopKind) : NopWheel :=
       let w3b := applyOverlayIf hasVg 1 { valuVgprToReadlaneMask := wVg } w3a
       let w3c := applyOverlayIf (hasVg && isTrans) 1 { transVgprToValuMask := wVg } w3b
       applyOverlayIf (hasVg && !isDot) 2 { legacyValuToMfmaMask := wVg } w3c
-  | .mfma famId passes isXdl940 isDgemm dstMask _ srcCMask srcCIsVgpr =>
-      let (nonMfmaW, srcABW, srcCOvlW, warW) := cdna3MfmaWaitWindows passes isXdl940 isDgemm
+  | .mfma famId passes isXdl940 isDgemm isGfx950 dstMask _ srcCMask srcCIsVgpr =>
+      let (nonMfmaW, srcABW, srcCOvlW, warW) := cdna3MfmaWaitWindows passes isXdl940 isDgemm isGfx950
       let hasDst := dstMask != 0
       let w1a := applyOverlayIf hasDst nonMfmaW { mfmaToNonMfmaMask := dstMask } aged
       let w1b := applyOverlayIf hasDst srcABW { mfmaToMfmaAbMask := dstMask } w1a
@@ -817,12 +824,36 @@ def ntNone (b0 b1 : PosTrie NopWheel) : PosTrie NopWheel :=
 before `v_accvgpr_read_b32` / `VALU` reads `a0`: `s_nop 6` (`7` wait states) is provably safe,
 while `s_nop 5` (`6` wait states) is rejected! -/
 theorem cdna3_mfma_4pass_snop_exact_7_wait_states :
-    let mfmaOp := Cdna3NopKind.mfma 1 4 true false (regsToMask [1000, 1001, 1002, 1003])
+    let mfmaOp := Cdna3NopKind.mfma 1 4 true false false (regsToMask [1000, 1001, 1002, 1003])
                     (regsToMask [0, 1, 2, 3]) (regsToMask [1000, 1001, 1002, 1003]) false
     let readOp := Cdna3NopKind.valu 0 0 (regsToMask [1000]) (regsToMask [10])
                     false false false false false false false 0
     nopBlockSafe emptyNopWheel [mfmaOp, .sNop 6, readOp] = false ∧
     nopBlockSafe emptyNopWheel [mfmaOp, .sNop 7, readOp] = true := by
+  decide
+
+/-- An intervening 4-pass MFMA contributes `4` hardware `HWXDL` wave-issue wait states toward an
+earlier 4-pass MFMA's `7`-wait-state countdown (`4 + 2 = 6 < 7` fails, `4 + 3 = 7` succeeds). -/
+theorem cdna3_intervening_4pass_mfma_advances_4_wait_states :
+    let mfma1 := Cdna3NopKind.mfma 1 4 true false false (regsToMask [1000, 1001, 1002, 1003])
+                   (regsToMask [0, 1, 2, 3]) (regsToMask [1000, 1001, 1002, 1003]) false
+    let mfma2 := Cdna3NopKind.mfma 1 4 true false false (regsToMask [1004, 1005, 1006, 1007])
+                   (regsToMask [4, 5, 6, 7]) (regsToMask [1004, 1005, 1006, 1007]) false
+    let readOp := Cdna3NopKind.valu 0 0 (regsToMask [1000]) (regsToMask [10])
+                    false false false false false false false 0
+    nopBlockSafe emptyNopWheel [mfma1, mfma2, .sNop 2, readOp] = false ∧
+    nopBlockSafe emptyNopWheel [mfma1, mfma2, .sNop 3, readOp] = true := by
+  decide
+
+/-- On CDNA4 / MI350X (`gfx950`, `isGfx950 = true`), a 4-pass XDL MFMA requires `4 + 4 = 8` wait
+states before a `VALU` read (`7` wait states fails, `8` wait states succeeds). -/
+theorem cdna4_gfx950_mfma_4pass_requires_8_wait_states :
+    let mfmaOp := Cdna3NopKind.mfma 1 4 true false true (regsToMask [1000, 1001, 1002, 1003])
+                    (regsToMask [0, 1, 2, 3]) (regsToMask [1000, 1001, 1002, 1003]) false
+    let readOp := Cdna3NopKind.valu 0 0 (regsToMask [1000]) (regsToMask [10])
+                    false false false false false false false 0
+    nopBlockSafe emptyNopWheel [mfmaOp, .sNop 7, readOp] = false ∧
+    nopBlockSafe emptyNopWheel [mfmaOp, .sNop 8, readOp] = true := by
   decide
 
 end OpLean.AMDGPU

@@ -9,6 +9,9 @@ import OpLean.AMDGPU.FastCfgCert
 import OpLean.AMDGPU.Completeness
 import OpLean.AMDGPU.HardwareHazards
 import OpLean.AMDGPU.BinaryLifters
+import OpLean.AMDGPU.BinaryPatch
+import OpLean.AMDGPU.ScalarFeasibility
+import OpLean.Sync.HopperCfg
 import OpLean.AMDGPU.Cdna3DecodeCore
 import OpLean.AMDGPU.Rdna3DecodeCore
 import OpLean.AMDGPU.Rdna3IsaSpec
@@ -939,9 +942,9 @@ private def testCdna3SnopHardwareHazardsVerifier (repoRoot : System.FilePath) : 
   assertEq (nopBlockSafe emptyNopWheel [transDef, transUse]) true "TRANS->TRANS forwarding allowed"
 
   -- 5. XDL MFMA 2-pass (5 waits), 4-pass (7 waits), same-MFMA SrcC forwarding (0 waits), VGPR SrcC WAR (3 waits)
-  let mfma2p := Cdna3NopKind.mfma 25 2 true false mA0_3 mV4 mA0_3 false
-  let mfma4p := Cdna3NopKind.mfma 7 4 true false mA0_3 mV4 mA0_3 false
-  let mfma4pVgC := Cdna3NopKind.mfma 7 4 true false mA0_3 mV5 mV4 true
+  let mfma2p := Cdna3NopKind.mfma 25 2 true false false mA0_3 mV4 mA0_3 false
+  let mfma4p := Cdna3NopKind.mfma 7 4 true false false mA0_3 mV4 mA0_3 false
+  let mfma4pVgC := Cdna3NopKind.mfma 7 4 true false false mA0_3 mV5 mV4 true
   let readA := Cdna3NopKind.valu 0 0 mA0_3 mV5 false false false false false false false 0
   assertEq (nopBlockSafe emptyNopWheel [mfma2p, .sNop 4, readA]) false "2-pass XDL MFMA 4 waits rejected"
   assertEq (nopBlockSafe emptyNopWheel [mfma2p, .sNop 5, readA]) true "2-pass XDL MFMA 5 waits safe"
@@ -995,6 +998,201 @@ private def testCompletenessFailWitnessRefutationLiveLean (repoRoot : System.Fil
     let (okStub, stubOut) ← runLeanCert stubPath repoRoot
     assertTrue okStub s!"live Lean check of ¬ CfgRegSafe failed: {stubOut}"
 
+private def testPatchCoBinaryOptimizerLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let inCo := repoRoot / "tests" / "corpus" / "aiter_gfx942" / "all_reduce.co"
+  IO.FS.withTempDir fun tmpDir => do
+    let outCo := tmpDir / "all_reduce_patched.co"
+    let certOut := tmpDir / "all_reduce_patch_cert.lean"
+    let res ← patchAmdgpuCo inCo outCo (some certOut) isaPath true repoRoot
+    assertEq res.verdict "PROVED" s!"patch-co live Lean verdict: {res.leanOutput}"
+    assertTrue res.leanChecked "patch-co leanChecked"
+    assertTrue res.zeroTcbBinaryCertified "patch-co zeroTcbBinaryCertified"
+    assertEq res.origByteSize res.patchedByteSize "patch-co preserves exact ELF byte size"
+    assertEq res.patchCount 8 "all_reduce.co 8 waitcnt patches applied"
+    assertEq res.relaxedCount 8 "all_reduce.co 8 relaxations"
+    let certTxt ← IO.FS.readFile certOut
+    assertTrue (certTxt.contains "checkPatchedBinarySbTrieSafe_sound") "uses Zero-TCB checkPatchedBinarySbTrieSafe_sound"
+
+    -- Re-audit patched .co: must remain CfgSafe with 0 remaining relaxable waitcnts!
+    let reAudit ← auditAmdgpu outCo (tmpDir / "reaudit") isaPath false true repoRoot
+    assertTrue reAudit.cfgSafe "patched all_reduce.co remains CfgSafe"
+    assertEq reAudit.waitcntFindings.size 0 "patched all_reduce.co has 0 remaining waitcnt redundancies"
+
+private def testScalarFeasibilityBranchPruning (repoRoot : System.FilePath) : IO Unit := do
+  let b0 : OpLean.AMDGPU.ScalarBasicBlock := {
+    scalarOps := [.addConst 38 7 32, .movConst 39 0, .cmpRegConst .le 7 0]
+    term := .condScc1 3 1
+  }
+  let b1 : OpLean.AMDGPU.ScalarBasicBlock := {
+    scalarOps := [.addConst 39 39 32, .cmpRegReg .lt 39 38]
+    term := .condScc0 2 1
+  }
+  let b2 : OpLean.AMDGPU.ScalarBasicBlock := { scalarOps := [], term := .uncond [] }
+  let b3 : OpLean.AMDGPU.ScalarBasicBlock := { scalarOps := [], term := .uncond [] }
+  let demoCfg : OpLean.AMDGPU.ScalarCfg := [b0, b1, b2, b3]
+  assertTrue (OpLean.AMDGPU.checkScalarPathInfeasible demoCfg [0, 1, 2])
+    "demoCfg bypass path [0, 1, 2] certified infeasible"
+  assertEq (OpLean.AMDGPU.checkScalarPathInfeasible demoCfg [0, 1, 1]) false
+    "demoCfg valid loop path [0, 1, 1] remains feasible"
+
+  let isaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  IO.FS.withTempDir fun tmpDir => do
+    let unreachAsm := tmpDir / "scalar_unreachable_race.s"
+    IO.FS.writeFile unreachAsm (String.intercalate "\n" [
+      ".text",
+      ".globl scalar_unreachable_race",
+      "scalar_unreachable_race:",
+      "  s_mov_b32 s2, 0",
+      "  s_add_i32 s3, s1, 32",
+      "  s_cmp_le_i32 s1, 0",
+      "  s_cbranch_scc1 BB_EXIT",
+      "BB_LOAD:",
+      "  global_load_dword v4, v[0:1], off",
+      "  s_addk_i32 s2, 32",
+      "  s_cmp_lt_i32 s2, s3",
+      "  s_cbranch_scc0 BB_UNREACH_RACE",
+      "BB_SAFE:",
+      "  s_waitcnt vmcnt(0)",
+      "  v_add_f32 v5, v4, v4",
+      "  s_branch BB_EXIT",
+      "BB_UNREACH_RACE:",
+      "  v_add_f32 v5, v4, v4",
+      "BB_EXIT:",
+      "  s_endpgm",
+      ""
+    ])
+    let rUnreach ← auditAmdgpu unreachAsm (tmpDir / "u_out") isaPath false false repoRoot
+    assertEq rUnreach.regHazardCount 1 "unreachAsm has 1 path-insensitive reg hazard"
+    assertEq rUnreach.scalarInfeasibleCount 1 "unreachAsm hazard certified unconditionally scalar-infeasible"
+
+    let reachAsm := tmpDir / "scalar_reachable_race.s"
+    IO.FS.writeFile reachAsm (String.intercalate "\n" [
+      ".text",
+      ".globl scalar_reachable_race",
+      "scalar_reachable_race:",
+      "  s_mov_b32 s2, 0",
+      "  s_add_i32 s3, s1, 32",
+      "  s_cmp_le_i32 s1, 0",
+      "  s_cbranch_scc1 BB_EXIT",
+      "BB_LOAD:",
+      "  global_load_dword v4, v[0:1], off",
+      "  s_addk_i32 s2, 32",
+      "  s_cmp_lt_i32 s2, s3",
+      "  s_cbranch_scc1 BB_REACH_RACE",
+      "BB_SAFE:",
+      "  s_waitcnt vmcnt(0)",
+      "  v_add_f32 v5, v4, v4",
+      "  s_branch BB_EXIT",
+      "BB_REACH_RACE:",
+      "  v_add_f32 v5, v4, v4",
+      "BB_EXIT:",
+      "  s_endpgm",
+      ""
+    ])
+    let rReach ← auditAmdgpu reachAsm (tmpDir / "r_out") isaPath false false repoRoot
+    assertEq rReach.regHazardCount 1 "reachAsm has 1 reg hazard"
+    assertEq rReach.scalarInfeasibleCount 0 "reachAsm genuine race is NOT pruned"
+
+private def testCdna4Gfx950IsaAndSnop (repoRoot : System.FilePath) : IO Unit := do
+  let cdna4Path := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
+  assertTrue (← cdna4Path.pathExists) "cdna4_isa_table.json exists"
+  let dec ← loadCdna3XmlDecoder cdna4Path
+  assertTrue (dec.archName.contains "CDNA 4") s!"CDNA4 archName: {dec.archName}"
+  assertEq dec.instrCount 1240 "CDNA4 instruction_count == 1240"
+  assertEq dec.encodingCount 33 "CDNA4 encoding_count == 33"
+
+  let some mfmaScale := dec.instructions.get? "v_mfma_scale_f32_16x16x128_f8f6f4"
+    | throw (IO.userError "Missing CDNA4 v_mfma_scale_f32_16x16x128_f8f6f4")
+  assertTrue mfmaScale.isMfma "v_mfma_scale isMfma"
+  assertTrue (mfmaScale.encodings.any (·.encodingName == "ENC_VOP3PX2")) "uses 128-bit ENC_VOP3PX2"
+
+  let some smfmac := dec.instructions.get? "v_smfmac_f32_16x16x64_bf16"
+    | throw (IO.userError "Missing CDNA4 v_smfmac_f32_16x16x64_bf16")
+  assertTrue smfmac.isMfma "v_smfmac isMfma"
+
+  let some gLds := dec.instructions.get? "global_load_lds_dwordx4"
+    | throw (IO.userError "Missing CDNA4 global_load_lds_dwordx4")
+  assertEq gLds.counter "vmcnt" "global_load_lds_dwordx4 vmcnt"
+  assertTrue gLds.writesLds "global_load_lds_dwordx4 writesLds"
+
+  -- HardwareHazards: P-pass intervening MFMA advances P wait states, and gfx950 adds +1 wait state
+  let mA0 := regsToMask [1000, 1001, 1002, 1003]
+  let mA4 := regsToMask [1004, 1005, 1006, 1007]
+  let mV0 := regsToMask [0, 1]
+  let mV8 := regsToMask [8]
+  let mfmaA0_942 := Cdna3NopKind.mfma 7 4 true false false mA0 mV0 mA0 false
+  let mfmaA4_942 := Cdna3NopKind.mfma 7 4 true false false mA4 mV0 mA4 false
+  let readA0 := Cdna3NopKind.valu 0 0 mA0 mV8 false false false false false false false 0
+  assertEq (nopBlockSafe emptyNopWheel [mfmaA0_942, mfmaA4_942, .sNop 2, readA0]) false "4+2=6 < 7 rejected on gfx942"
+  assertEq (nopBlockSafe emptyNopWheel [mfmaA0_942, mfmaA4_942, .sNop 3, readA0]) true "4+3=7 >= 7 accepted on gfx942"
+
+  let mfmaA0_950 := Cdna3NopKind.mfma 7 4 true false true mA0 mV0 mA0 false
+  assertEq (nopBlockSafe emptyNopWheel [mfmaA0_950, .sNop 7, readA0]) false "gfx950 4-pass MFMA 7 waits rejected"
+  assertEq (nopBlockSafe emptyNopWheel [mfmaA0_950, .sNop 8, readA0]) true "gfx950 4-pass MFMA 8 waits accepted"
+
+private def testHopperWgmmaCfgAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  IO.FS.withTempDir fun tmpDir => do
+    let okPtx := tmpDir / "hopper_doublebuf_ok.ptx"
+    IO.FS.writeFile okPtx (String.intercalate "\n" [
+      ".version 8.4",
+      ".target sm_90a",
+      ".visible .entry hopper_doublebuf_ok() {",
+      "BB_PROLOG:",
+      "  cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [smem_stage0], [tmapA, {%r1, %r2}], [mbar_stage0];",
+      "BB_LOOP:",
+      "  mbarrier.try_wait.parity.shared::cta.b64 %p1, [mbar_stage0], %r_phase;",
+      "  wgmma.fence.sync.aligned;",
+      "  wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%f0, %f1}, desc_s0_a, desc_s0_b, 1, 1, 1;",
+      "  wgmma.commit_group.sync.aligned;",
+      "  mbarrier.try_wait.parity.shared::cta.b64 %p2, [mbar_stage1], %r_phase;",
+      "  wgmma.fence.sync.aligned;",
+      "  wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%f64, %f65}, desc_s1_a, desc_s1_b, 1, 1, 1;",
+      "  wgmma.commit_group.sync.aligned;",
+      "  wgmma.wait_group.sync.aligned 1;",
+      "  mul.f32 %f0, %f0, %f99;",
+      "  wgmma.wait_group.sync.aligned 0;",
+      "  mul.f32 %f64, %f64, %f99;",
+      "  @%p3 bra BB_LOOP;",
+      "BB_EPILOG:",
+      "  st.global.f32 [%rd0], %f64;",
+      "  ret;",
+      "}",
+      ""
+    ])
+    let resOk ← auditHopper okPtx (tmpDir / "hop_ok") true repoRoot
+    assertEq resOk.verdict "PROVED" s!"Hopper doublebuf PTX live Lean: {resOk.leanOutput}"
+    assertTrue resOk.leanChecked "Hopper ok leanChecked"
+    assertTrue resOk.cfgSafe "Hopper ok cfgSafe"
+    let okCert ← IO.FS.readFile (System.FilePath.mk (resOk.certPath.getD ""))
+    assertTrue (okCert.contains "checkHopperCfgTrieSafe_sound") "uses checkHopperCfgTrieSafe_sound"
+
+    let bugPtx := tmpDir / "hopper_wait1_bug.ptx"
+    IO.FS.writeFile bugPtx (String.intercalate "\n" [
+      ".version 8.4",
+      ".target sm_90a",
+      ".visible .entry hopper_wait1_bug() {",
+      "BB_ENTRY:",
+      "  wgmma.fence.sync.aligned;",
+      "  wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%f0, %f1}, desc_s0_a, desc_s0_b, 1, 1, 1;",
+      "  wgmma.commit_group.sync.aligned;",
+      "  wgmma.fence.sync.aligned;",
+      "  wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%f64, %f65}, desc_s1_a, desc_s1_b, 1, 1, 1;",
+      "  wgmma.commit_group.sync.aligned;",
+      "  wgmma.wait_group.sync.aligned 1;",
+      "  st.global.f32 [%rd0], %f64;",
+      "  ret;",
+      "}",
+      ""
+    ])
+    let resBug ← auditHopper bugPtx (tmpDir / "hop_bug") true repoRoot
+    assertEq resBug.verdict "FAIL" s!"Hopper buggy wait_group 1 refuted: {resBug.leanOutput}"
+    assertTrue resBug.leanChecked "Hopper bug refutation live Lean checked"
+    assertEq resBug.cfgSafe false "Hopper bug cfgSafe == false"
+    assertTrue (resBug.witnessVerifiedCount ≥ 1) "Hopper bug FailWitness verified"
+    let bugCert ← IO.FS.readFile (System.FilePath.mk (resBug.certPath.getD ""))
+    assertTrue (bugCert.contains "checkHopperFailWitness_not_safe") "proves ¬ HopperCfgSafe via checkHopperFailWitness_not_safe"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -1023,7 +1221,11 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_decoder_literal_and_ds_read2_regression", testDecoderLiteralAndDsRead2Regression),
   ("test_fast_cfg_cert_and_zero_tcb_binary_lifter_live_lean", testFastCfgCertAndZeroTcbBinaryLifterLiveLean),
   ("test_cdna3_snop_hardware_hazards_verifier", testCdna3SnopHardwareHazardsVerifier),
-  ("test_completeness_fail_witness_refutation_live_lean", testCompletenessFailWitnessRefutationLiveLean)
+  ("test_completeness_fail_witness_refutation_live_lean", testCompletenessFailWitnessRefutationLiveLean),
+  ("test_patch_co_binary_optimizer_live_lean", testPatchCoBinaryOptimizerLiveLean),
+  ("test_scalar_feasibility_branch_pruning", testScalarFeasibilityBranchPruning),
+  ("test_cdna4_gfx950_isa_and_snop", testCdna4Gfx950IsaAndSnop),
+  ("test_hopper_wgmma_cfg_audit_live_lean", testHopperWgmmaCfgAuditLiveLean)
 ]
 
 end OpLeanTool.Tests

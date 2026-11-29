@@ -15,4 +15,5 @@ import OpLeanTool.PtxParser
 import OpLeanTool.PtxToSimt
 import OpLeanTool.EmitLean
 import OpLeanTool.NcuReconcile
+import OpLeanTool.HopperAudit
 import OpLeanTool.Cli

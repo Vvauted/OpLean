@@ -3,12 +3,12 @@
 - **Target Repository**: `https://github.com/ROCm/aiter`
 - **Audited Commit**: `5bb98ce` (`hsa/gfx942`, MI300X / CDNA3 precompiled HSACO corpus; verified unchanged on `main` through `b4d0133`)
 - **Verification**: All five issues below survived independent byte-for-byte ELF/disassembly red-team verification against the `.co` binaries in `hsa/gfx942/`, official GPUOpen CDNA3 ISA XML (`amdgpu_isa_cdna3.xml`), Linux `amdgpu` `gc_9_4_3` register headers (`COMPUTE_PGM_LO`), and upstream LLVM `GCNHazardRecognizer.cpp` / `SIInstrInfo.cpp`.
-- **Recommended Filing Order**:
-  1. **Issue 1** (`fmha_v3_bwd` `dq_convert` missing `s_waitcnt lgkmcnt(0)` — 24 kernels, unconditional straight-line data race)
-  2. **Issue 2** (`fmha_v4_fwd` `256x64` sparse/SOL missing `s_waitcnt vmcnt(0)` on `0`-KV-block path & FP8 `0x80` `NaN` poisoning — 8 kernels)
-  3. **Issue 3** (`fmoe` `192`-wide `g1u1` off-by-one VGPR collision on `v44` — 88 kernels)
-  4. **Issue 5** (`gfx942` missing software `s_nop` wait states, led by `allreduce_*_N8192` `VALU -> SGPR -> VMEM`)
-  5. **Issue 4** *(Optional / ABI & Tooling Severity)* (`fmoe` `16x128_*_pf3.co` hardcoded `0x1100` `.kd` entry offset -> `0x2f80` AMDHSA 256B ABI violation, currently masked on silicon only by `COMPUTE_PGM_LO >> 8` low-byte truncation)
+- **Filing Status**: All 5 issues filed upstream on `ROCm/aiter`:
+  1. **[#8890](https://github.com/ROCm/aiter/issues/8890)** — **Issue 1** (`fmha_v3_bwd` `dq_convert` missing `s_waitcnt lgkmcnt(0)` — 24 kernels, unconditional straight-line data race)
+  2. **[#8891](https://github.com/ROCm/aiter/issues/8891)** — **Issue 2** (`fmha_v4_fwd` `256x64` sparse/SOL missing `s_waitcnt vmcnt(0)` on `0`-KV-block path & FP8 `0x80` `NaN` poisoning — 8 kernels)
+  3. **[#8892](https://github.com/ROCm/aiter/issues/8892)** — **Issue 3** (`fmoe` `192`-wide `g1u1` off-by-one VGPR collision on `v44` — 88 kernels)
+  4. **[#8893](https://github.com/ROCm/aiter/issues/8893)** — **Issue 5** (`gfx942` missing software `s_nop` wait states, led by `allreduce_*_N8192` `VALU -> SGPR -> VMEM`)
+  5. **[#8894](https://github.com/ROCm/aiter/issues/8894)** — **Issue 4** *(ABI & Tooling Severity)* (`fmoe` `16x128_*_pf3.co` hardcoded `0x1100` `.kd` entry offset -> `0x2f80` AMDHSA 256B ABI violation, currently masked on silicon only by `COMPUTE_PGM_LO >> 8` low-byte truncation)
 
 ---
 

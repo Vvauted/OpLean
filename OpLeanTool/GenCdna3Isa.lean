@@ -147,8 +147,8 @@ private def classifyInstruction (mnemonic fg : String) (subgroups encNames : Arr
   let hasEnc (s : String) := encNames.any (· == s)
   let isWaitcnt := m == "s_waitcnt"
   let isBarrier := m == "s_barrier"
-  let isMfma := hasSg "MFMA" || hasSg "WMMA" || hasEnc "VOP3P_MFMA" ||
-    m.startsWith "v_mfma_" || m.startsWith "v_wmma_"
+  let isMfma := hasSg "MFMA" || hasSg "WMMA" || hasEnc "VOP3P_MFMA" || hasEnc "ENC_VOP3PX2" ||
+    m.startsWith "v_mfma_" || m.startsWith "v_smfmac_" || m.startsWith "v_wmma_"
   let isScratch := m.startsWith "scratch_" || hasEnc "ENC_FLAT_SCRATCH"
 
   if isWaitcnt then
@@ -194,7 +194,8 @@ private def classifyInstruction (mnemonic fg : String) (subgroups encNames : Arr
     let wh0 := if !gpumem.isEmpty then gpumem.any (·.output) else false
     let wh := if wh0 then true else
       hasSg "STORE" || hasSg "ATOMIC" || m.contains "_store_" || m.contains "_atomic_"
-    { cdna3Group := "vmem", counter := "vmcnt", readsLds := false, writesLds := false,
+    let wlLds := m.contains "_lds"
+    { cdna3Group := "vmem", counter := "vmcnt", readsLds := false, writesLds := wlLds,
       writesHbm := wh, isScratch, isMfma, isWaitcnt, isBarrier }
   else if isMfma then
     { cdna3Group := "mfma", counter := "none", readsLds := false, writesLds := false,
@@ -259,6 +260,11 @@ private def parseCdna3Xml (xmlBytes : ByteArray) (xmlFilename archName archSha :
       let txt := trimStr ei.directText
       let v := (parseBinNat? (if txt.isEmpty then "0" else txt)).getD 0
       idsLoRaw := idsLoRaw.push (v % (2 ^ 32))
+    -- Upstream AMD `amdgpu_isa_cdna4.xml` places `w2`'s `0xD3AD0000`/`0xD3AE0000` at bits `[31:16]`
+    -- of `<EncodingIdentifiers>` for 128-bit `ENC_VOP3PX2`, whereas hardware `X2ENCODING` in `w0`
+    -- is `0xD3AC0000` (`V_MFMA_LD_SCALE_B32` prefix). Include `0xD3AC0000` for hardware decoding.
+    if name == "ENC_VOP3PX2" then
+      idsLoRaw := idsLoRaw.push 0xD3AC0000
     let idsLo := sortDedupNats idsLoRaw
 
     let fieldNodes := enc.findAllPath ["MicrocodeFormat", "BitMap", "Field"]
@@ -283,7 +289,7 @@ private def parseCdna3Xml (xmlBytes : ByteArray) (xmlFilename archName archSha :
     if condPairs.isEmpty then
       condPairs := [("default", Lean.Json.mkObj [("kind", Lean.Json.str "const"), ("value", Lean.Json.bool true)])]
 
-    let maskHex := "0x" ++ toHexPad maskVal (if bitCount == 64 then 16 else 8)
+    let maskHex := "0x" ++ toHexPad maskVal (max 8 (bitCount / 4))
     let maskLoHex := "0x" ++ toHexPad (maskVal % (2 ^ 32)) 8
     let maskHiHex := "0x" ++ toHexPad (maskVal / (2 ^ 32) % (2 ^ 32)) 8
 
@@ -1038,6 +1044,16 @@ def runGenRdna3Isa (xmlPath? zipPath? : Option System.FilePath)
       let leanText := renderLeanRdna3IsaSpec prov instrs aliases
       if let some p := outLean.parent then IO.FS.createDirAll p
       IO.FS.writeFile outLean leanText
+      return (prov.instrCount, prov.encCount, prov.xmlSha256)
+
+def runGenCdna4Isa (xmlPath? zipPath? : Option System.FilePath)
+    (outJson : System.FilePath) : IO (Nat × Nat × String) := do
+  let (xmlBytes, xmlFname, archName, archSha) ← loadXmlBytes xmlPath? zipPath? "cdna4"
+  match parseCdna3Xml xmlBytes xmlFname archName archSha with
+  | .error e => throw (IO.userError e)
+  | .ok (prov, topJson, _, _, _) =>
+      if let some p := outJson.parent then IO.FS.createDirAll p
+      IO.FS.writeFile outJson (topJson.pretty ++ "\n")
       return (prov.instrCount, prov.encCount, prov.xmlSha256)
 
 end OpLeanTool

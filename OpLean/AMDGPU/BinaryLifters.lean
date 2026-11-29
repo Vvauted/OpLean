@@ -278,22 +278,22 @@ def findMatchingInstr (enc : KEncSpec) (q : Nat) : List KInstrSpec → Option KI
   | ins :: rest =>
       if evalKCond ins.cond enc q then some ins else findMatchingInstr enc q rest
 
-def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) :
+def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) (isGfx950 : Bool := false) :
     List KEncSpec → Option LiftedInstr
   | [] => none
   | enc :: rest =>
       if (w0 &&& enc.fixedMask) != enc.fixedVal then
-        matchEncodings w0 w1 hasW1 pc rest
+        matchEncodings w0 w1 hasW1 pc isGfx950 rest
       else if enc.bitCount == 64 && !hasW1 then
-        matchEncodings w0 w1 hasW1 pc rest
+        matchEncodings w0 w1 hasW1 pc isGfx950 rest
       else
         let q := if enc.bitCount == 64 then w0 ||| (w1 <<< 32) else w0
         let opVal := (w0 >>> enc.opOff) &&& enc.opMask
         match PosTrie.getAux 10 opVal enc.opTrie with
-        | none => matchEncodings w0 w1 hasW1 pc rest
+        | none => matchEncodings w0 w1 hasW1 pc isGfx950 rest
         | some cands =>
             match findMatchingInstr enc q cands with
-            | none => matchEncodings w0 w1 hasW1 pc rest
+            | none => matchEncodings w0 w1 hasW1 pc isGfx950 rest
             | some ins =>
                 let accGlobal := if enc.accMask != 0 then (q >>> enc.accOff) &&& enc.accMask else 0
                 let accCd := if enc.hasAccCd then (q >>> enc.accCdOff) &&& enc.accCdMask else 0
@@ -359,7 +359,7 @@ def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) :
                         let nopOp : Cdna3NopKind :=
                           if isSNop then .sNop ((simm16 &&& 0xF) + 1)
                           else if isMfma then
-                            .mfma ins.mfmaFamId ins.mfmaPasses ins.mfmaXdl940 ins.mfmaDgemm
+                            .mfma ins.mfmaFamId ins.mfmaPasses ins.mfmaXdl940 ins.mfmaDgemm isGfx950
                               mDst0 mAb0 mSrcC0 mSrcVg0
                           else match ins.group with
                             | .salu => .salu wM00
@@ -396,24 +396,24 @@ def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) :
                           branchTarget := bt?
                         }
 
-/-- Decode one 32/64-bit CDNA3 machine instruction at `pc`. -/
-def decodeOneCdna3 (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) : Option LiftedInstr :=
-  matchEncodings w0 w1 hasW1 pc cdna3KernelEncodings
+/-- Decode one 32/64-bit CDNA3/CDNA4 machine instruction at `pc`. -/
+def decodeOneCdna3 (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) (isGfx950 : Bool := false) : Option LiftedInstr :=
+  matchEncodings w0 w1 hasW1 pc isGfx950 cdna3KernelEncodings
 
 /-- Decode an entire `.text` stream of 32-bit little-endian words, rejecting undecoded words,
 truncated 64-bit instructions, scratch spills, and indirect branches. -/
-def decodeWordStream (words : List Nat) (baseVaddr : Nat) : Option (List LiftedInstr) :=
+def decodeWordStream (words : List Nat) (baseVaddr : Nat) (isGfx950 : Bool := false) : Option (List LiftedInstr) :=
   let rec go (ws : List Nat) (pc : Nat) (acc : List LiftedInstr) : Option (List LiftedInstr) :=
     match ws with
     | [] => some acc.reverse
     | [w0] =>
-        match decodeOneCdna3 w0 0 false pc with
+        match decodeOneCdna3 w0 0 false pc isGfx950 with
         | none => none
         | some ins =>
             if ins.size != 4 || ins.isScratch || ins.isIndBranch then none
             else some (ins :: acc).reverse
     | w0 :: w1 :: rest =>
-        match decodeOneCdna3 w0 w1 true pc with
+        match decodeOneCdna3 w0 w1 true pc isGfx950 with
         | none => none
         | some ins =>
             if ins.isScratch || ins.isIndBranch then none
@@ -568,10 +568,10 @@ def buildChunkMapping (maxOps : Nat) :
   | .leaf => k .leaf
   | .node v l r => k (.node v l r)
 
-/-- Lift raw 32-bit little-endian CDNA3 `.text` words into verified `(SbCfg × NopCfg)`, matching
+/-- Lift raw 32-bit little-endian CDNA3/CDNA4 `.text` words into verified `(SbCfg × NopCfg)`, matching
 `cfgFromDecodedKernel` (`maxBlockOps = 64`) block-for-block. -/
-def liftWordsToCfgs (words : List Nat) (baseVaddr : Nat) : Option (SbCfg × NopCfg) :=
-  match decodeWordStream words baseVaddr with
+def liftWordsToCfgs (words : List Nat) (baseVaddr : Nat) (isGfx950 : Bool := false) : Option (SbCfg × NopCfg) :=
+  match decodeWordStream words baseVaddr isGfx950 with
   | none => none
   | some instrs =>
       let nIns := instrs.length

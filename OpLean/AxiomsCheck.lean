@@ -266,3 +266,21 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.AMDGPU.checkBinaryRegAndNopSafe_sound
 #print axioms OpLean.AMDGPU.checkBinarySbSafe_sound
 #print axioms OpLean.AMDGPU.checkBinarySbRegSafe_sound
+
+-- Proof-Carrying In-Place Binary Optimizer (BinaryPatch), Path-Sensitive Scalar
+-- Branch Pruning (ScalarFeasibility), CDNA4 gfx950 s_nop, and Hopper SM90/SM100 CFG:
+#print axioms OpLean.AMDGPU.cdna3_intervening_4pass_mfma_advances_4_wait_states
+#print axioms OpLean.AMDGPU.cdna4_gfx950_mfma_4pass_requires_8_wait_states
+#print axioms OpLean.AMDGPU.applyVerifiedPatches_length
+#print axioms OpLean.AMDGPU.checkPatchedBinaryFullHardwareTrieSafe_sound
+#print axioms OpLean.AMDGPU.checkPatchedBinaryRegAndNopTrieSafe_sound
+#print axioms OpLean.AMDGPU.checkPatchedBinarySbTrieSafe_sound
+#print axioms OpLean.AMDGPU.checkPatchedBinarySbRegTrieSafe_sound
+#print axioms OpLean.AMDGPU.checkScalarPathInfeasible_sound
+#print axioms OpLean.AMDGPU.dense_fmha_bypass_infeasible_certified
+#print axioms OpLean.Sync.hopperQueueJoin_wait_exact
+#print axioms OpLean.Sync.checkHopperCfgTrieSafe_sound
+#print axioms OpLean.Sync.checkHopperCfgSafe_sound
+#print axioms OpLean.Sync.checkHopperFailWitness_not_safe
+#print axioms OpLean.Sync.hopper_doublebuf_wgmma_wait1_safe
+#print axioms OpLean.Sync.hopper_bug_wait1_epilog_refuted

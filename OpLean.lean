@@ -8,6 +8,7 @@ module
 public import OpLean.Core.Cost
 public import OpLean.Layout.Swizzle
 public import OpLean.Sync.MBarrier
+public import OpLean.Sync.HopperCfg
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
 public import OpLean.Kernels.Transpose
@@ -31,6 +32,8 @@ public import OpLean.AMDGPU.Completeness
 public import OpLean.AMDGPU.HardwareHazards
 public import OpLean.AMDGPU.Cdna3FullIsaSpec
 public import OpLean.AMDGPU.BinaryLifters
+public import OpLean.AMDGPU.BinaryPatch
+public import OpLean.AMDGPU.ScalarFeasibility
 public import OpLean.AMDGPU.LdsAudit
 public import OpLean.Lang.Core
 public import OpLean.Lang.CompileCore

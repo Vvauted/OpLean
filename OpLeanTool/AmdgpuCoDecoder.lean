@@ -20,6 +20,32 @@ def sbSgprOffset : Nat := 2000
 def emAmdgpu : Nat := 224
 def sttFunc : Nat := 2
 def ntAmdgpuMetadata : Nat := 32
+def cdna4MachGfx950 : Nat := 0x4f
+
+private def extractBitRangesNat (word : Nat) (ranges : List (Nat × Nat)) : Nat :=
+  (ranges.foldl
+    (fun (acc : Nat × Nat) (rng : Nat × Nat) =>
+      let val := acc.1
+      let shift := acc.2
+      let bitOff := rng.1
+      let bitCnt := rng.2
+      let part := (word >>> bitOff) &&& ((1 <<< bitCnt) - 1)
+      (val ||| (part <<< shift), shift + bitCnt))
+    (0, 0)).1
+
+private def byteArrayContainsAscii (bs : ByteArray) (needle : String) : Bool := Id.run do
+  let nb := needle.toUTF8
+  if nb.size == 0 || nb.size > bs.size then return false
+  let limit := bs.size - nb.size + 1
+  for i in [0 : limit] do
+    if bs.get! i == nb.get! 0 then
+      let mut ok := true
+      for j in [1 : nb.size] do
+        if bs.get! (i + j) != nb.get! j then
+          ok := false
+          break
+      if ok then return true
+  return false
 
 -- ---------------------------------------------------------------------------
 -- Little/Big-Endian ByteArray Readers & MsgPack Decoder
@@ -319,9 +345,9 @@ structure Cdna3XmlDecoder where
   encMatchers : Array SpecEncoding
   lookup : Std.HashMap (String × Nat) (Array (String × SpecInstr × SpecInstrEnc))
 
-def SpecEncoding.getField (enc : SpecEncoding) (qword : UInt64) (fname : String) : Nat :=
+def SpecEncoding.getField (enc : SpecEncoding) (qword : Nat) (fname : String) : Nat :=
   match enc.fields.get? fname with
-  | some rngs => extractBitRanges qword rngs
+  | some rngs => extractBitRangesNat qword rngs
   | none => 0
 
 private def jsonStrOr (j : Lean.Json) (key d : String) : String :=
@@ -547,6 +573,7 @@ structure DecodedKernel where
   maxFlatWorkgroupSize : Nat
   textVaddr : Nat
   entryVaddr : Nat
+  textFileOffset : Nat := 0
   funcSymVaddr : Option Nat := none
   codeSizeBytes : Nat
   rawTextWords : Array Nat := #[]
@@ -589,7 +616,7 @@ private def decodeVsrcOrVdst (code count widthBits : Nat) (isAcc allowAcc512 : B
 
 private def isVop3Family (encName : String) : Bool :=
   encName == "ENC_VOP3" || encName == "ENC_VOP3P" ||
-  encName == "VOP3_SDST_ENC" || encName == "VOP3P_MFMA"
+  encName == "VOP3_SDST_ENC" || encName == "VOP3P_MFMA" || encName == "ENC_VOP3PX2"
 
 private structure DecodedOpInfo where
   readSb : Array Nat
@@ -610,7 +637,7 @@ private structure DecodedOpInfo where
   ldsWidthBytes : Nat
   dsAddrVgpr : Option Nat
 
-private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
+private def decodeOperands (enc : SpecEncoding) (qword : Nat)
     (ins : SpecInstr) (ie : SpecInstrEnc) (isRdna3 : Bool := false) : DecodedOpInfo := Id.run do
   let maxSgpr := if isRdna3 then 105 else 101
   let encName := enc.name
@@ -662,7 +689,7 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
        otype == "OPR_SENDMSG" || otype == "OPR_HWREG" then
       continue
 
-    let val := extractBitRanges qword rngs
+    let val := extractBitRangesNat qword rngs
     let mut curVg : List Nat := []
     let mut curAg : List Nat := []
     let mut curSg : List Nat := []
@@ -682,7 +709,7 @@ private def decodeOperands (enc : SpecEncoding) (qword : UInt64)
       if ldsBit && fname == "VDATA" && op.output then
         continue
       let isAcc :=
-        if encName == "VOP3P_MFMA" then
+        if encName == "VOP3P_MFMA" || encName == "ENC_VOP3PX2" then
           if fname == "VDST" || fname == "SRC2" then accCd != 0
           else if fname == "SRC0" then (accGlobal &&& 0x1) != 0
           else if fname == "SRC1" then (accGlobal &&& 0x2) != 0
@@ -812,17 +839,27 @@ def Cdna3XmlDecoder.decodeOne (dec : Cdna3XmlDecoder) (code : ByteArray) (offset
 
   let w0 := readU32LE code offset
   let w1 := if offset + 8 ≤ code.size then readU32LE code (offset + 4) else 0
-  let qword64 : UInt64 := w0.toUInt64 ||| (w1.toUInt64 <<< 32)
+  let w2 := if offset + 12 ≤ code.size then readU32LE code (offset + 8) else 0
+  let w3 := if offset + 16 ≤ code.size then readU32LE code (offset + 12) else 0
+  let qword64 : Nat := w0 ||| (w1 <<< 32)
+  let qword128 : Nat := qword64 ||| (w2 <<< 64) ||| (w3 <<< 96)
 
   for enc in dec.encMatchers do
     if !(enc.idsLo.contains (w0 &&& enc.maskLo)) then
       continue
     if enc.bitCount == 64 && offset + 8 > code.size then
       continue
+    if enc.bitCount == 128 && offset + 16 > code.size then
+      continue
+    if enc.bitCount == 128 && enc.name == "ENC_VOP3PX2" && ((w2 >>> 23) &&& 0x1FF) != 0x1A7 then
+      continue
     if !enc.hasOpField then
       continue
-    let q : UInt64 := if enc.bitCount == 64 then qword64 else w0.toUInt64
-    let opVal := extractBitRanges q enc.opRanges
+    let q : Nat :=
+      if enc.bitCount == 128 then qword128
+      else if enc.bitCount == 64 then qword64
+      else w0
+    let opVal := extractBitRangesNat q enc.opRanges
     let some cands := dec.lookup.get? (enc.name, opVal) | continue
 
     let mut matched? : Option (SpecInstr × SpecInstrEnc) := none
@@ -844,13 +881,16 @@ def Cdna3XmlDecoder.decodeOne (dec : Cdna3XmlDecoder) (code : ByteArray) (offset
 
     let some (ins, ie) := matched? | continue
     let size := enc.bitCount / 8
-    let rawWords := if size == 8 then #[w0, w1] else #[w0]
+    let rawWords :=
+      if size == 16 then #[w0, w1, w2, w3]
+      else if size == 8 then #[w0, w1]
+      else #[w0]
     let isRdna3 := dec.archName.contains "RDNA" || dec.archName.contains "rdna"
     let info := decodeOperands enc q ins ie isRdna3
 
     let branchTarget? : Option Nat :=
       if ins.isBranch && !ins.isIndBranch && enc.hasSimm16Field then
-        let rawSimm := extractBitRanges q enc.simm16Ranges
+        let rawSimm := extractBitRangesNat q enc.simm16Ranges
         some (decodeBranchTarget pc rawSimm)
       else none
 
@@ -863,7 +903,7 @@ def Cdna3XmlDecoder.decodeOne (dec : Cdna3XmlDecoder) (code : ByteArray) (offset
         if info.waitLgkmcnt < 65535 then parts := parts ++ [s!"lgkmcnt({info.waitLgkmcnt})"]
         return "s_waitcnt " ++ (if parts.isEmpty then "0" else String.intercalate " " parts)
       else if m == "s_waitcnt_vscnt" && enc.hasSimm16Field then
-        let vsc := decodeWaitcntVscntRdna3 (extractBitRanges q enc.simm16Ranges)
+        let vsc := decodeWaitcntVscntRdna3 (extractBitRangesNat q enc.simm16Ranges)
         s!"s_waitcnt_vscnt null, {vsc}"
       else
         match branchTarget? with
@@ -937,9 +977,32 @@ private def maxRegUsed (instrs : Array DecodedInstr)
       best := some (match best with | some cur => max cur w | none => w)
   return match best with | some m => m + 1 | none => 0
 
+/-- Unwraps a `__CLANG_OFFLOAD_BUNDLE__` container (used e.g. by HIP fat binaries in `mla_opus`)
+to its embedded `amdgcn` ELF64 code object slice and byte offset; returns `(raw, 0)` on plain ELF. -/
+private def unwrapClangOffloadBundle (raw : ByteArray) : ByteArray × Nat := Id.run do
+  let magic := "__CLANG_OFFLOAD_BUNDLE__".toUTF8
+  if raw.size < 32 then return (raw, 0)
+  for i in [0 : magic.size] do
+    if raw.get! i != magic.get! i then return (raw, 0)
+  let numBundles := readU64LE raw 24
+  let mut off := 32
+  for _ in [0 : numBundles] do
+    if off + 24 > raw.size then break
+    let boff := readU64LE raw off
+    let bsz := readU64LE raw (off + 8)
+    let tlen := readU64LE raw (off + 16)
+    off := off + 24
+    if off + tlen > raw.size then break
+    let tripleBytes := raw.extract off (off + tlen)
+    off := off + tlen
+    if bsz ≥ 64 && boff + bsz ≤ raw.size && byteArrayContainsAscii tripleBytes "amdgcn" then
+      return (raw.extract boff (boff + bsz), boff)
+  return (raw, 0)
+
 def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath) :
     IO (Array DecodedKernel) := do
-  let data ← IO.FS.readBinFile coPath
+  let rawData ← IO.FS.readBinFile coPath
+  let (data, bundleOff) := unwrapClangOffloadBundle rawData
   if data.size < 64 || data.get! 0 != 0x7F || data.get! 1 != 69 ||
      data.get! 2 != 76 || data.get! 3 != 70 || data.get! 4 != 2 || data.get! 5 != 1 then
     throw (IO.userError s!"{coPath} is not a 64-bit little-endian ELF binary")
@@ -948,6 +1011,7 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
     throw (IO.userError s!"{coPath} ELF e_machine={eMachine}, expected {emAmdgpu} (EM_AMDGPU)")
   let eFlags := readU32LE data 0x30
   let isGfx1100 := (eFlags &&& 0xFF) == rdna3MachGfx1100
+  let mut isGfx950 := (eFlags &&& 0xFF) == cdna4MachGfx950
 
   let eShoff := readU64LE data 0x28
   let eShentsize := readU16LE data 0x3A
@@ -968,10 +1032,11 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
   let textBytes := data.extract textSh.offset (textSh.offset + textSh.size)
 
   -- Parse NT_AMDGPU_METADATA from .note
-  let targetArch := if isGfx1100 then "gfx1100" else "gfx942"
   let mut noteKernels : Array MsgPackVal := #[]
   if let some nsh := secs.get? ".note" then
     let ndata := data.extract nsh.offset (nsh.offset + nsh.size)
+    if !isGfx950 && byteArrayContainsAscii ndata "gfx950" then
+      isGfx950 := true
     let mut off := 0
     while off + 12 ≤ ndata.size do
       let namesz := readU32LE ndata off
@@ -988,6 +1053,10 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
             if let some arr := (meta_.getKey? "amdhsa.kernels").bind (·.asArray?) then
               noteKernels := arr
         | .error e => throw (IO.userError s!"MsgPack error in {coPath}: {e}")
+  let targetArch :=
+    if isGfx1100 then "gfx1100"
+    else if isGfx950 then "gfx950"
+    else "gfx942"
 
   -- Parse .symtab symbols (.kd descriptors, FUNC entries, code labels)
   let mut kdBySym : Std.HashMap String (Nat × ElfShdr) := Std.HashMap.emptyWithCapacity 8
@@ -1129,6 +1198,7 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
       maxFlatWorkgroupSize := (nk.getKey? ".max_flat_workgroup_size" |>.bind (·.asNat?)).getD 256
       textVaddr := textVaddr
       entryVaddr := entryVaddr
+      textFileOffset := bundleOff + textSh.offset + startOff
       funcSymVaddr := funcSymVaddr?
       codeSizeBytes := off - startOff
       rawTextWords := rawTextWords
@@ -1141,7 +1211,8 @@ def decodeAmdgpuCoWithDecoder (dec : Cdna3XmlDecoder) (coPath : System.FilePath)
   return outKernels
 
 def peekAmdgpuElfArch (coPath : System.FilePath) : IO String := do
-  let data ← IO.FS.readBinFile coPath
+  let rawData ← IO.FS.readBinFile coPath
+  let (data, _) := unwrapClangOffloadBundle rawData
   if data.size < 64 || data.get! 0 != 0x7F || data.get! 1 != 69 ||
      data.get! 2 != 76 || data.get! 3 != 70 || data.get! 4 != 2 || data.get! 5 != 1 then
     throw (IO.userError s!"{coPath} is not a 64-bit little-endian ELF binary")
@@ -1149,7 +1220,11 @@ def peekAmdgpuElfArch (coPath : System.FilePath) : IO String := do
   if eMachine != emAmdgpu then
     throw (IO.userError s!"{coPath} ELF e_machine={eMachine}, expected {emAmdgpu} (EM_AMDGPU)")
   let eFlags := readU32LE data 0x30
-  return if (eFlags &&& 0xFF) == rdna3MachGfx1100 then "gfx1100" else "gfx942"
+  let low := eFlags &&& 0xFF
+  if low == rdna3MachGfx1100 then return "gfx1100"
+  if low == cdna4MachGfx950 then return "gfx950"
+  if byteArrayContainsAscii data "gfx950" then return "gfx950"
+  return "gfx942"
 
 def decodeAmdgpuCo (coPath isaTable : System.FilePath) : IO (Array DecodedKernel) := do
   let dec ← loadCdna3XmlDecoder isaTable

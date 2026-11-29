@@ -13,6 +13,7 @@ import OpLeanTool.PtxParser
 import OpLeanTool.PtxToSimt
 import OpLeanTool.EmitLean
 import OpLeanTool.NcuReconcile
+import OpLeanTool.HopperAudit
 
 namespace OpLeanTool
 
@@ -89,9 +90,13 @@ private def printUsage : IO Unit := do
   IO.println "  verify-amdgpu-opt <before_s> <after_s> [--divisor N] [--out DIR] [--json] [--no-lean]"
   IO.println "  audit-amdgpu <target_file> [--isa FILE] [--out DIR] [--json] [--no-lean] [--check-relax] [--certify-binary]"
   IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json-out FILE] [--json] [--no-lean] [--check-relax] [--certify-binary]"
+  IO.println "  patch-co <in_co> --out <out_co> [--cert-out FILE] [--isa FILE] [--json] [--no-lean]"
+  IO.println "  audit-hopper <target_ptx_or_cu> [--out DIR] [--json] [--no-lean]"
+  IO.println "  scan-hopper-corpus <corpus_dir> [--out DIR] [--report FILE] [--json-out FILE] [--label NAME] [--json] [--no-lean]"
   IO.println "  export-llm <target_file> [--isa FILE] [--out DIR] [--json] [--check-relax]"
   IO.println "  reconcile-ncu --spec FILE [--from-csv FILE] [--max-hbm-overhead F] [--min-hbm-ratio F] [--json] [-- <cmd...>]"
   IO.println "  gen-cdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
+  IO.println "  gen-cdna4-isa [--xml FILE] [--zip FILE] [--out-json FILE]"
   IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  emit-co (--list | --self-test | --all [--out DIR] [--manifest FILE] | <kernel> [--out FILE] [--manifest FILE]) [--isa FILE]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
@@ -237,6 +242,9 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
               let arch ← peekAmdgpuElfArch targetFile
               if arch == "gfx1100" then
                 pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
+              else if arch == "gfx950" then
+                let c4 := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
+                if (← c4.pathExists) then pure c4 else pure defaultIsa
               else
                 pure defaultIsa
             else
@@ -312,6 +320,9 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
               let arch ← peekAmdgpuElfArch targetFile
               if arch == "gfx1100" then
                 pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
+              else if arch == "gfx950" then
+                let c4 := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
+                if (← c4.pathExists) then pure c4 else pure defaultIsa
               else
                 pure defaultIsa
             else
@@ -366,6 +377,113 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       catch err =>
         eprintln s!"[gen-cdna3-isa] ERROR: {err}"
         return 2
+
+  | "gen-cdna4-isa" =>
+      let pa ← match parseCliArgs rest ["--xml", "--zip", "--out-json"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      let xml? := (pa.getOpt "--xml").map System.FilePath.mk
+      let zip? := (pa.getOpt "--zip").map System.FilePath.mk
+      let defaultCdna4Isa := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
+      let outJson := System.FilePath.mk (pa.getOpt "--out-json" |>.getD defaultCdna4Isa.toString)
+      try
+        let (cnt, encs, sha) ← runGenCdna4Isa xml? zip? outJson
+        IO.println s!"Generated {outJson}; {cnt} instructions, {encs} encodings, sha256={sha}."
+        return 0
+      catch err =>
+        eprintln s!"[gen-cdna4-isa] ERROR: {err}"
+        return 2
+
+  | "patch-co" =>
+      let pa ← match parseCliArgs rest ["--out", "--cert-out", "--isa"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then eprintln "patch-co requires <in_co> --out <out_co>"; return 2
+      let some outStr := pa.getOpt "--out"
+        | eprintln "patch-co requires --out <out_co>"; return 2
+      let inCo := System.FilePath.mk pa.pos[0]!
+      let outCo := System.FilePath.mk outStr
+      let certOut? := (pa.getOpt "--cert-out").map System.FilePath.mk
+      let isaTable ←
+        match pa.getOpt "--isa" with
+        | some p => pure (System.FilePath.mk p)
+        | none =>
+            let arch ← peekAmdgpuElfArch inCo
+            if arch == "gfx1100" then
+              pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
+            else if arch == "gfx950" then
+              let c4 := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
+              if (← c4.pathExists) then pure c4 else pure defaultIsa
+            else
+              pure defaultIsa
+      try
+        let res ← patchAmdgpuCo inCo outCo certOut? isaTable (!pa.hasFlag "--no-lean") repoRoot
+        if pa.hasFlag "--json" then
+          IO.println res.toJson.pretty
+        else
+          IO.println s!"[oplean] PATCH-CO {res.verdict}: {res.kernelName} ({res.targetArch}, {res.proofTarget})"
+          IO.println s!"  size={res.origByteSize}B -> {res.patchedByteSize}B, patches={res.patchCount} (dead_removed={res.deadRemovedCount}, relaxed={res.relaxedCount}), zero_tcb_binary={res.zeroTcbBinaryCertified}"
+          for p in res.patches.extract 0 (min 10 res.patches.size) do
+            IO.println s!"  [{p.kind}] word#{p.wordIdx} @0x{toHex p.fileByteOffset}: 0x{toHexPad p.oldWord 8} (`{p.originalAsm}`) -> 0x{toHexPad p.newWord 8} (`{p.patchedAsm}`)"
+          if let some cp := res.certPath then
+            IO.println s!"  lean_cert={cp} (checked={res.leanChecked}, {formatFixed res.leanElapsedS 3}s)"
+          if !res.leanOutput.isEmpty then IO.println s!"  lean_output: {res.leanOutput}"
+        return if res.verdict == "PROVED" || res.verdict == "EMITTED" then 0 else 2
+      catch err =>
+        if pa.hasFlag "--json" then
+          IO.println (Lean.Json.mkObj [("verdict", Lean.Json.str "ERROR"), ("error", Lean.Json.str (toString err))]).pretty
+        else
+          eprintln s!"[patch-co] ERROR: {err}"
+        return 2
+
+  | "audit-hopper" =>
+      let pa ← match parseCliArgs rest ["--out"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then eprintln "audit-hopper requires <target_file>"; return 2
+      let targetFile := System.FilePath.mk pa.pos[0]!
+      let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOut.toString)
+      try
+        let res ← auditHopper targetFile outDir (!pa.hasFlag "--no-lean") repoRoot
+        if pa.hasFlag "--json" then
+          IO.println res.toJson.pretty
+        else
+          IO.println s!"[oplean] {res.verdict}: {res.kernelName} ({res.targetArch}, {res.sourceKind})"
+          IO.println s!"  blocks={res.blockCount}, loops={res.loopCount}, async_ops={res.opCount} (wgmma={res.wgmmaCount}, wait_group={res.waitGroupCount}, tma_mbar={res.tmaMbarrierCount}), accum_groups={res.accGroupCount}"
+          for h in res.hazards do
+            IO.println s!"  [{h.code}] line {h.line} (witness={h.witnessVerified}): {h.message}"
+          if let some cp := res.certPath then
+            IO.println s!"  lean_cert={cp} (checked={res.leanChecked}, {formatFixed res.leanElapsedS 3}s)"
+          if !res.leanOutput.isEmpty then IO.println s!"  lean_output: {res.leanOutput}"
+        return if res.verdict == "PROVED" || res.verdict == "EMITTED" then 0
+               else if res.verdict == "FAIL" then 1 else 2
+      catch err =>
+        eprintln s!"[audit-hopper] ERROR: {err}"
+        return 2
+
+  | "scan-hopper-corpus" =>
+      let pa ← match parseCliArgs rest ["--out", "--report", "--json-out", "--label"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then eprintln "scan-hopper-corpus requires <corpus_dir>"; return 2
+      let corpusDir := System.FilePath.mk pa.pos[0]!
+      let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOut.toString)
+      let report? := (pa.getOpt "--report").map System.FilePath.mk
+      let jsonOut? := (pa.getOpt "--json-out").map System.FilePath.mk
+      let label? := pa.getOpt "--label"
+      let res ← scanHopperCorpus corpusDir outDir report? jsonOut? (!pa.hasFlag "--no-lean") repoRoot label?
+      if pa.hasFlag "--json" then
+        let outJ := Lean.Json.mkObj [
+          ("corpus_dir", Lean.Json.str res.corpusDir),
+          ("kernel_count", Lean.Json.num res.kernelCount),
+          ("proved_count", Lean.Json.num res.provedCount),
+          ("failed_count", Lean.Json.num res.failedCount),
+          ("results", Lean.Json.arr (res.results.map (·.toJson)))
+        ]
+        IO.println outJ.pretty
+      else
+        IO.println s!"[oplean] scanned {res.kernelCount} Hopper/Blackwell kernel(s): proved={res.provedCount}, failed={res.failedCount}"
+        for r in res.results do
+          let nm := (System.FilePath.mk r.sourcePath).fileName.getD r.sourcePath
+          IO.println s!"  - {nm} ({r.targetArch}): {r.verdict} (wgmma={r.wgmmaCount}, wait={r.waitGroupCount}, tma={r.tmaMbarrierCount}, {formatFixed r.leanElapsedS 2}s)"
+        if let some rp := res.reportPath then IO.println s!"  report={rp}"
+      return if res.failedCount == 0 then 0 else 1
 
   | "gen-rdna3-isa" =>
       let pa ← match parseCliArgs rest ["--xml", "--zip", "--out-json", "--out-lean"] with
