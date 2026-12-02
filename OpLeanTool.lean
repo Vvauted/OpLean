@@ -16,5 +16,6 @@ import OpLeanTool.PtxToSimt
 import OpLeanTool.EmitLean
 import OpLeanTool.NcuReconcile
 import OpLeanTool.HopperAudit
+import OpLeanTool.PythonAst
 import OpLeanTool.TritonAudit
 import OpLeanTool.Cli

@@ -252,22 +252,37 @@ def checkGranlundMontgomeryMsg (d m shift : Nat) : Except String Unit :=
         let _ok := OpLean.AMDGPU.checkGranlundMontgomeryBool d m shift
         .ok ()
 
+private def resolveLakeCmd : IO String := do
+  try
+    let chk ← IO.Process.output { cmd := "lake", args := #["--version"] }
+    if chk.exitCode == 0 then return "lake"
+  catch _ => pure ()
+  if let some home ← IO.getEnv "HOME" then
+    let elanLake := System.FilePath.mk home / ".elan" / "bin" / "lake"
+    if (← elanLake.pathExists) then
+      return elanLake.toString
+  return "lake"
+
 def resolveLakeLeanEnv (repoRoot : System.FilePath) : IO (Option (String × String)) := do
-  let lpOut ← IO.Process.output {
-    cmd := "lake"
-    args := #["env", "printenv", "LEAN_PATH"]
-    cwd := some repoRoot
-  }
-  let whOut ← IO.Process.output {
-    cmd := "lake"
-    args := #["env", "which", "lean"]
-    cwd := some repoRoot
-  }
-  let lp := trimStr lpOut.stdout
-  let bin := trimStr whOut.stdout
-  if lpOut.exitCode == 0 && whOut.exitCode == 0 && !lp.isEmpty && !bin.isEmpty then
-    return some (bin, lp)
-  else
+  let lakeCmd ← resolveLakeCmd
+  try
+    let lpOut ← IO.Process.output {
+      cmd := lakeCmd
+      args := #["env", "printenv", "LEAN_PATH"]
+      cwd := some repoRoot
+    }
+    let whOut ← IO.Process.output {
+      cmd := lakeCmd
+      args := #["env", "which", "lean"]
+      cwd := some repoRoot
+    }
+    let lp := trimStr lpOut.stdout
+    let bin := trimStr whOut.stdout
+    if lpOut.exitCode == 0 && whOut.exitCode == 0 && !lp.isEmpty && !bin.isEmpty then
+      return some (bin, lp)
+    else
+      return none
+  catch _ =>
     return none
 
 def runLeanCertWithEnv (certPath repoRoot : System.FilePath)
@@ -290,6 +305,7 @@ def runLeanCertWithEnv (certPath repoRoot : System.FilePath)
   | none =>
       let leanPath? ← IO.getEnv "LEAN_PATH"
       let useDirect := match leanPath? with | some p => !p.isEmpty | none => false
+      let lakeCmd ← resolveLakeCmd
       let out ←
         if useDirect then
           IO.Process.output {
@@ -299,7 +315,7 @@ def runLeanCertWithEnv (certPath repoRoot : System.FilePath)
           }
         else
           IO.Process.output {
-            cmd := "lake"
+            cmd := lakeCmd
             args := #["env", "lean", absCert.toString]
             cwd := some repoRoot
           }

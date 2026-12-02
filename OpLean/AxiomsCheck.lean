@@ -288,6 +288,11 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 -- High-Level Tile/Triton DSL Semantics (TritonSem) & Universal Parameterized Async Hardware Core (UniversalAsync):
 #print axioms OpLean.Tile.checkTileBugWitness_refutes
 #print axioms OpLean.Tile.checkTileGridSafe_mem_sound
+#print axioms OpLean.Tile.checkTileCfgFailWitness_not_safe
+#print axioms OpLean.Tile.checkTileCfgPointTrieSafe_sound
+#print axioms OpLean.Tile.checkTileCfgGridTriesSafe_mem_sound
+#print axioms OpLean.Tile.checkTileCfgGridZipSafe_mem_sound
+#print axioms OpLean.Tile.checkTileCfgGridSolved_mem_sound
 #print axioms OpLean.Tile.triton_bug_max_with_zero_other_refuted
 #print axioms OpLean.Tile.triton_bug_i32_large_stride_overflow_refuted
 #print axioms OpLean.Tile.triton_bug_all_masked_softmax_nan_refuted

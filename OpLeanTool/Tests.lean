@@ -1195,65 +1195,191 @@ private def testHopperWgmmaCfgAuditLiveLean (repoRoot : System.FilePath) : IO Un
 
 private def testTritonSemAndAuditTritonLiveLean (repoRoot : System.FilePath) : IO Unit := do
   IO.FS.withTempDir fun tmpDir => do
-    let pyFile := tmpDir / "triton_audit_suite.py"
-    IO.FS.writeFile pyFile (String.intercalate "\n" [
+    -- 1. Multi-block cyclic `@triton.jit` AST suite (`for` loops + `if/else` diamonds)
+    let pySrc := String.intercalate "\n" [
       "import triton",
       "import triton.language as tl",
       "",
       "@triton.jit",
-      "def safe_scaled_mm_kernel(a_ptr, b_ptr, c_ptr, M, N, K, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):",
+      "def safe_loop_scaled_mm_kernel(a_ptr, b_ptr, c_ptr, M, N, K, USE_TD: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):",
       "    offs_m = tl.arange(0, BLOCK_M).to(tl.int64)",
       "    offs_n = tl.arange(0, BLOCK_N).to(tl.int64)",
       "    offs_k = tl.arange(0, BLOCK_K).to(tl.int64)",
-      "    mask_a = (offs_m[:, None] < M) & (offs_k[None, :] < K)",
-      "    mask_b = (offs_k[:, None] < K) & (offs_n[None, :] < N)",
-      "    a = tl.load(a_ptr + offs_m[:, None] * K + offs_k[None, :], mask = mask_a, other = 0.0)",
-      "    b = tl.load(b_ptr + offs_k[:, None] * N + offs_n[None, :], mask = mask_b, other = 0.0)",
-      "    acc = tl.dot(a, b)",
+      "    a_desc = tl.make_tensor_descriptor(a_ptr, shape=[M, K], strides=[K, 1], block_shape=[BLOCK_M, BLOCK_K])",
+      "    b_desc = tl.make_tensor_descriptor(b_ptr, shape=[K, N], strides=[N, 1], block_shape=[BLOCK_K, BLOCK_N])",
+      "    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)",
+      "    for k_off in range(0, K, BLOCK_K):",
+      "        if USE_TD:",
+      "            a = a_desc.load([0, k_off])",
+      "            b = b_desc.load([k_off, 0])",
+      "        else:",
+      "            k_cur = k_off + offs_k",
+      "            mask_a = (offs_m[:, None] < M) & (k_cur[None, :] < K)",
+      "            mask_b = (k_cur[:, None] < K) & (offs_n[None, :] < N)",
+      "            a = tl.load(a_ptr + offs_m[:, None] * K + k_cur[None, :], mask=mask_a, other=0.0)",
+      "            b = tl.load(b_ptr + k_cur[:, None] * N + offs_n[None, :], mask=mask_b, other=0.0)",
+      "        acc += tl.dot(a, b)",
       "    mask_c = (offs_m[:, None] < M) & (offs_n[None, :] < N)",
-      "    tl.store(c_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask = mask_c)",
+      "    tl.store(c_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask=mask_c)",
       "",
       "@triton.jit",
-      "def buggy_scaled_mm_kernel(a_ptr, b_ptr, c_ptr, M, N, K, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):",
+      "def buggy_loop_scaled_mm_kernel(a_ptr, b_ptr, c_ptr, M, N, K, USE_TD: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):",
       "    offs_m = tl.arange(0, BLOCK_M).to(tl.int64)",
       "    offs_n = tl.arange(0, BLOCK_N).to(tl.int64)",
       "    offs_k = tl.arange(0, BLOCK_K).to(tl.int64)",
-      "    mask_a = (offs_m[:, None] < M) & (offs_k[None, :] < K)",
-      "    mask_b = (offs_k[:, None] < K) & (offs_n[None, :] < N)",
-      "    a = tl.load(a_ptr + offs_m[:, None] * K + offs_k[None, :], mask = mask_a)",
-      "    b = tl.load(b_ptr + offs_k[:, None] * N + offs_n[None, :], mask = mask_b)",
-      "    acc = tl.dot(a, b)",
+      "    a_desc = tl.make_tensor_descriptor(a_ptr, shape=[M, K], strides=[K, 1], block_shape=[BLOCK_M, BLOCK_K])",
+      "    b_desc = tl.make_tensor_descriptor(b_ptr, shape=[K, N], strides=[N, 1], block_shape=[BLOCK_K, BLOCK_N])",
+      "    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)",
+      "    for k_off in range(0, K, BLOCK_K):",
+      "        if USE_TD:",
+      "            a = a_desc.load([0, k_off])",
+      "            b = b_desc.load([k_off, 0])",
+      "        else:",
+      "            k_cur = k_off + offs_k",
+      "            mask_a = (offs_m[:, None] < M) & (k_cur[None, :] < K)",
+      "            mask_b = (k_cur[:, None] < K) & (offs_n[None, :] < N)",
+      "            a = tl.load(a_ptr + offs_m[:, None] * K + k_cur[None, :], mask=mask_a)",
+      "            b = tl.load(b_ptr + k_cur[:, None] * N + offs_n[None, :], mask=mask_b)",
+      "        acc += tl.dot(a, b)",
       "    mask_c = (offs_m[:, None] < M) & (offs_n[None, :] < N)",
-      "    tl.store(c_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask = mask_c)",
+      "    tl.store(c_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask=mask_c)",
       "",
       "@triton.jit",
-      "def buggy_softmax_row_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
-      "    offs = tl.arange(0, BLOCK)",
+      "def safe_guarded_lse_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    offs = tl.arange(0, BLOCK).to(tl.int64)",
       "    mask = offs < N",
       "    x = tl.load(x_ptr + offs, mask=mask, other=-float('inf'))",
       "    m = tl.max(x, axis=0)",
-      "    p = tl.exp(x - m)",
-      "    tl.store(out_ptr + offs, p, mask=mask)",
+      "    m_safe = tl.where(m == -float('inf'), 0.0, m)",
+      "    lse = m_safe + tl.log(tl.sum(tl.exp(x - m_safe), axis=0))",
+      "    tl.store(out_ptr, lse)",
+      "",
+      "@triton.jit",
+      "def buggy_unguarded_lse_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    offs = tl.arange(0, BLOCK).to(tl.int64)",
+      "    mask = offs < N",
+      "    x = tl.load(x_ptr + offs, mask=mask, other=-float('inf'))",
+      "    m = tl.max(x, axis=0)",
+      "    lse = m + tl.log(tl.sum(tl.exp(x - m), axis=0))",
+      "    tl.store(out_ptr, lse)",
+      "",
+      "@triton.jit",
+      "def buggy_amin_backward_kernel(x_ptr, grad_ptr, N, BLOCK: tl.constexpr):",
+      "    offs = tl.arange(0, BLOCK).to(tl.int64)",
+      "    mask = offs < N",
+      "    x_min = tl.min(tl.load(x_ptr + offs, mask=mask, other=float('inf')), axis=0)",
+      "    val = tl.load(x_ptr + offs, mask=mask)",
+      "    ties = tl.sum((val == x_min).to(tl.int32), axis=0)",
+      "    tl.store(grad_ptr + offs, (val == x_min).to(tl.float32) / ties, mask=mask)",
       ""
-    ])
+    ]
+    let pyFile := tmpDir / "triton_audit_suite.py"
+    IO.FS.writeFile pyFile pySrc
     let results ← auditTritonFile pyFile (tmpDir / "triton_certs") true repoRoot
-    assertEq results.size 3 "3 @triton.jit kernels extracted"
+    assertEq results.size 5 "5 @triton.jit kernels extracted via AST parser"
+
     let rSafe := results[0]!
-    assertEq rSafe.verdict "PROVED" s!"safe_scaled_mm_kernel PROVED: {rSafe.leanOutput}"
-    assertTrue rSafe.leanChecked "safe_scaled_mm_kernel leanChecked"
-    assertTrue rSafe.gridSafe "safe_scaled_mm_kernel gridSafe"
+    assertEq rSafe.verdict "PROVED" s!"safe_loop_scaled_mm_kernel PROVED: {rSafe.leanOutput}"
+    assertTrue rSafe.leanChecked "safe_loop_scaled_mm_kernel leanChecked"
+    assertTrue (rSafe.blockCount ≥ 6) "cyclic CFG has >= 6 basic blocks"
+    let safeCert ← IO.FS.readFile (System.FilePath.mk (rSafe.certPath.getD ""))
+    assertTrue (safeCert.contains "checkTileCfgGridZipSafe_mem_sound") "uses checkTileCfgGridZipSafe_mem_sound"
 
     let rDot := results[1]!
-    assertEq rDot.verdict "FAIL" s!"buggy_scaled_mm_kernel FAIL: {rDot.leanOutput}"
-    assertTrue rDot.leanChecked "buggy_scaled_mm_kernel refutation live Lean checked"
+    assertEq rDot.verdict "FAIL" s!"buggy_loop_scaled_mm_kernel FAIL: {rDot.leanOutput}"
+    assertTrue rDot.leanChecked "buggy_loop_scaled_mm_kernel refutation live Lean checked"
     assertTrue (rDot.findings.any (·.code == "TRITON_DOT_UNZEROED_TAIL")) "flags TRITON_DOT_UNZEROED_TAIL"
+    assertTrue (rDot.findings[0]!.witness.blocks.length ≥ 4) "multi-block cyclic witness path"
     let dotCert ← IO.FS.readFile (System.FilePath.mk (rDot.certPath.getD ""))
-    assertTrue (dotCert.contains "checkTileBugWitness_refutes") "uses checkTileBugWitness_refutes"
+    assertTrue (dotCert.contains "checkTileCfgFailWitness_not_safe") "uses checkTileCfgFailWitness_not_safe"
 
-    let rSm := results[2]!
-    assertEq rSm.verdict "FAIL" s!"buggy_softmax_row_kernel FAIL: {rSm.leanOutput}"
-    assertTrue rSm.leanChecked "buggy_softmax_row_kernel refutation live Lean checked"
-    assertTrue (rSm.findings.any (·.code == "TRITON_ALL_MASKED_SOFTMAX_NAN")) "flags TRITON_ALL_MASKED_SOFTMAX_NAN"
+    let rLseOk := results[2]!
+    assertEq rLseOk.verdict "PROVED" s!"safe_guarded_lse_kernel PROVED: {rLseOk.leanOutput}"
+    assertTrue rLseOk.leanChecked "safe_guarded_lse_kernel leanChecked"
+
+    let rLseBug := results[3]!
+    assertEq rLseBug.verdict "FAIL" s!"buggy_unguarded_lse_kernel FAIL: {rLseBug.leanOutput}"
+    assertTrue rLseBug.leanChecked "buggy_unguarded_lse_kernel leanChecked"
+    assertTrue (rLseBug.findings.any (·.code == "TRITON_STORE_NAN_POISONING")) "flags TRITON_STORE_NAN_POISONING"
+
+    let rAmin := results[4]!
+    assertEq rAmin.verdict "FAIL" s!"buggy_amin_backward_kernel FAIL: {rAmin.leanOutput}"
+    assertTrue rAmin.leanChecked "buggy_amin_backward_kernel leanChecked"
+    assertTrue (rAmin.findings.any (·.code == "TRITON_SUM_UNMASKED_OR_UNINIT_TAIL")) "flags TRITON_SUM_UNMASKED_OR_UNINIT_TAIL"
+
+    -- 2. Mandatory α-Renaming Invariance Gate: rename EVERY param & local var to `v0, v1, ...`!
+    let parsedFns := parseTritonFunctionsFromPy pySrc
+    assertEq parsedFns.size 5 "5 AST functions parsed"
+    let obfChunks := parsedFns.toList.map (fun fn => renderPyFuncDef (alphaRenamePyFunc fn))
+    let obfSrc := "import triton\nimport triton.language as tl\n\n" ++ String.intercalate "\n" obfChunks
+    assertTrue (!(obfSrc.contains "offs_m") && !(obfSrc.contains "mask_a") && !(obfSrc.contains "BLOCK_K") && !(obfSrc.contains "m_safe"))
+      "alpha-renamed source strips all original parameter and variable names"
+    let obfFile := tmpDir / "triton_obf_suite.py"
+    IO.FS.writeFile obfFile obfSrc
+    let obfResults ← auditTritonFile obfFile (tmpDir / "triton_obf_certs") true repoRoot
+    assertEq obfResults.size 5 "5 obfuscated @triton.jit kernels audited"
+    for idx in [0 : 5] do
+      let orig := results[idx]!
+      let obf := obfResults[idx]!
+      assertEq obf.blockCount orig.blockCount s!"alpha-invariance blockCount[{idx}]"
+      assertEq obf.opCount orig.opCount s!"alpha-invariance opCount[{idx}]"
+      assertEq (reprStr obf.tileCfg) (reprStr orig.tileCfg) s!"alpha-invariance exact TileCfg[{idx}]"
+      assertEq obf.verdict orig.verdict s!"alpha-invariance verdict[{idx}]"
+      assertTrue obf.leanChecked s!"alpha-invariance leanChecked[{idx}]"
+      assertEq (obf.findings.map (·.code)) (orig.findings.map (·.code)) s!"alpha-invariance findings[{idx}]"
+
+    -- 3. Official Triton MLIR `TTIR` (`tt.func` + `scf.for`) frontend live Lean verification
+    let ttirFile := tmpDir / "gemm_suite.ttir"
+    IO.FS.writeFile ttirFile (String.intercalate "\n" [
+      "module {",
+      "  tt.func @safe_ttir_gemm(%aptr: !tt.ptr<f16>, %bptr: !tt.ptr<f16>, %cptr: !tt.ptr<f32>, %K: i64) {",
+      "    %zero = arith.constant dense<0.000000e+00> : tensor<64x64xf32>",
+      "    %c0 = arith.constant 0 : i64",
+      "    %c64 = arith.constant 64 : i64",
+      "    %rk = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>",
+      "    %rk64 = arith.extsi %rk : tensor<64xi32> to tensor<64xi64>",
+      "    %acc_out = scf.for %iv = %c0 to %K step %c64 iter_args(%acc = %zero) -> (tensor<64x64xf32>) {",
+      "      %koffs = arith.addi %iv, %rk64 : tensor<64xi64>",
+      "      %kmask = arith.cmpi slt, %koffs, %K : tensor<64xi64>",
+      "      %pa = tt.addptr %aptr, %koffs : tensor<64x!tt.ptr<f16>>",
+      "      %pb = tt.addptr %bptr, %koffs : tensor<64x!tt.ptr<f16>>",
+      "      %a = tt.load %pa, %kmask, %zero : tensor<64xf16>",
+      "      %b = tt.load %pb, %kmask, %zero : tensor<64xf16>",
+      "      %next = tt.dot %a, %b, %acc : tensor<64xf16> * tensor<64xf16> -> tensor<64x64xf32>",
+      "      scf.yield %next : tensor<64x64xf32>",
+      "    }",
+      "    tt.store %cptr, %acc_out : tensor<64x64xf32>",
+      "    tt.return",
+      "  }",
+      "  tt.func @buggy_ttir_gemm(%aptr: !tt.ptr<f16>, %bptr: !tt.ptr<f16>, %cptr: !tt.ptr<f32>, %K: i64) {",
+      "    %zero = arith.constant dense<0.000000e+00> : tensor<64x64xf32>",
+      "    %c0 = arith.constant 0 : i64",
+      "    %c64 = arith.constant 64 : i64",
+      "    %rk = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>",
+      "    %rk64 = arith.extsi %rk : tensor<64xi32> to tensor<64xi64>",
+      "    %acc_out = scf.for %iv = %c0 to %K step %c64 iter_args(%acc = %zero) -> (tensor<64x64xf32>) {",
+      "      %koffs = arith.addi %iv, %rk64 : tensor<64xi64>",
+      "      %kmask = arith.cmpi slt, %koffs, %K : tensor<64xi64>",
+      "      %pa = tt.addptr %aptr, %koffs : tensor<64x!tt.ptr<f16>>",
+      "      %pb = tt.addptr %bptr, %koffs : tensor<64x!tt.ptr<f16>>",
+      "      %a = tt.load %pa, %kmask : tensor<64xf16>",
+      "      %b = tt.load %pb, %kmask : tensor<64xf16>",
+      "      %next = tt.dot %a, %b, %acc : tensor<64xf16> * tensor<64xf16> -> tensor<64x64xf32>",
+      "      scf.yield %next : tensor<64x64xf32>",
+      "    }",
+      "    tt.store %cptr, %acc_out : tensor<64x64xf32>",
+      "    tt.return",
+      "  }",
+      "}",
+      ""
+    ])
+    let ttirRes ← auditTritonFile ttirFile (tmpDir / "ttir_certs") true repoRoot
+    assertEq ttirRes.size 2 "2 tt.func kernels parsed from MLIR TTIR"
+    assertEq ttirRes[0]!.verdict "PROVED" s!"safe_ttir_gemm PROVED: {ttirRes[0]!.leanOutput}"
+    assertTrue ttirRes[0]!.leanChecked "safe_ttir_gemm leanChecked"
+    assertEq ttirRes[1]!.verdict "FAIL" s!"buggy_ttir_gemm FAIL: {ttirRes[1]!.leanOutput}"
+    assertTrue ttirRes[1]!.leanChecked "buggy_ttir_gemm leanChecked"
+    assertTrue (ttirRes[1]!.findings.any (·.code == "TRITON_DOT_UNZEROED_TAIL")) "TTIR flags TRITON_DOT_UNZEROED_TAIL"
 
 private def testUniversalAsyncHwSpecAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
   let sm90Path := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
@@ -1267,7 +1393,17 @@ private def testUniversalAsyncHwSpecAndAuditLiveLean (repoRoot : System.FilePath
   assertEq gfx942.sameQueueWriteInOrderMask 1 "GFX942 sameQueueWriteInOrderMask == 1"
 
   IO.FS.withTempDir fun tmpDir => do
-    -- 1. Same-queue WAW: PROVED on GFX942, FAIL (refuted) on SM90 from the same UniversalAsync engine!
+    -- 0. Strict machine-ISA boundary: reject raw `.cu` C++ files!
+    let dummyCu := tmpDir / "rejected.cu"
+    IO.FS.writeFile dummyCu "__global__ void k() {}\n"
+    let mut rejectedCu := false
+    try
+      let _ ← auditUniversalFile dummyCu sm90Path (tmpDir / "u_rej") false repoRoot
+    catch _ =>
+      rejectedCu := true
+    assertTrue rejectedCu "auditUniversalFile strictly rejects raw .cu C++ files"
+
+    -- 1. Same-queue WAW in real AMDGPU `.s` ISA: PROVED on GFX942, FAIL (refuted) on SM90!
     let wawAsm := tmpDir / "same_queue_waw.s"
     IO.FS.writeFile wawAsm "  buffer_load_dword v4, v0, s[0:3], 0\n  buffer_load_dword v4, v1, s[0:3], 0\n  s_waitcnt vmcnt(0)\n"
     let rGfx ← auditUniversalFile wawAsm gfx942Path (tmpDir / "u_gfx") true repoRoot
@@ -1277,21 +1413,73 @@ private def testUniversalAsyncHwSpecAndAuditLiveLean (repoRoot : System.FilePath
     assertEq rNv.verdict "FAIL" s!"same-queue WAW refuted on sm90a: {rNv.leanOutput}"
     assertTrue rNv.leanChecked "sm90a WAW refutation leanChecked"
 
-    -- 2. Back-to-back `block_reduce_sum` WAR race without intervening `__syncthreads()`
-    let smemRaceCu := tmpDir / "allreduce_norm_race.cu"
-    IO.FS.writeFile smemRaceCu "  float s0 = block_reduce_sum(v0);\n  float s1 = block_reduce_sum(v1);\n"
-    let rSmem ← auditUniversalFile smemRaceCu sm90Path (tmpDir / "u_smem") true repoRoot
-    assertEq rSmem.verdict "FAIL" s!"block_reduce_sum WAR race refuted: {rSmem.leanOutput}"
-    assertTrue rSmem.leanChecked "block_reduce_sum WAR race leanChecked"
-    assertTrue (rSmem.findings.any (·.code == "UNIVERSAL_SHARED_TEMP_STORAGE_RACE")) "flags UNIVERSAL_SHARED_TEMP_STORAGE_RACE"
+    -- 2. Cross-warp shared-memory WAR race in PTX (`block_reduce_sum` missing trailing `bar.sync`)
+    let smemRacePtx := tmpDir / "allreduce_norm_race.ptx"
+    IO.FS.writeFile smemRacePtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry norm_race() {",
+      "  st.shared.f32 [%r1], %f1;",
+      "  bar.sync 0;",
+      "  ld.shared.f32 %f2, [%r2];",
+      "  st.shared.f32 [%r1], %f3;",
+      "  bar.sync 0;",
+      "  ret;",
+      "}"
+    ])
+    let rSmem ← auditUniversalFile smemRacePtx sm90Path (tmpDir / "u_smem") true repoRoot
+    assertEq rSmem.verdict "FAIL" s!"PTX shared WAR race refuted: {rSmem.leanOutput}"
+    assertTrue rSmem.leanChecked "PTX shared WAR race leanChecked"
+    assertTrue (rSmem.findings.any (·.code == "UNIVERSAL_SHARED_EPOCH_RACE")) "flags UNIVERSAL_SHARED_EPOCH_RACE"
 
-    -- 3. Cross-CTA split-K relaxed lock release after `__syncthreads()` without `__threadfence()`
-    let marlinCu := tmpDir / "marlin_splitk_lock.cu"
-    IO.FS.writeFile marlinCu "  C[row] = {0, 0, 0, 0};\n  __syncthreads();\n  if (threadIdx.x == 0) locks[locks_off] = 1 - slice_count;\n"
-    let rMarlin ← auditUniversalFile marlinCu sm90Path (tmpDir / "u_marlin") true repoRoot
-    assertEq rMarlin.verdict "FAIL" s!"Marlin missing release fence refuted: {rMarlin.leanOutput}"
-    assertTrue rMarlin.leanChecked "Marlin refutation leanChecked"
+    -- 3. Predicated TMA `@%p0 cp.async.bulk` after unconditional `mbarrier.arrive.expect_tx` in PTX
+    let tmaPredPtx := tmpDir / "predicated_tma_hang.ptx"
+    IO.FS.writeFile tmaPredPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry tma_pred_bug() {",
+      "  mbarrier.arrive.expect_tx.shared.b64 [%r1], 8192;",
+      "  @%p0 cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%r2], [%rd1], 8192, [%r1];",
+      "  mbarrier.try_wait.parity.shared.b64 %p1, [%r1], 1;",
+      "  ret;",
+      "}"
+    ])
+    let rTma ← auditUniversalFile tmaPredPtx sm90Path (tmpDir / "u_tma") true repoRoot
+    assertEq rTma.verdict "FAIL" s!"PTX predicated TMA expect_tx deficit refuted: {rTma.leanOutput}"
+    assertTrue rTma.leanChecked "PTX predicated TMA refutation leanChecked"
+    assertTrue (rTma.findings.any (·.code == "UNIVERSAL_MBARRIER_EXPECT_TX_OR_PARITY_BUG")) "flags UNIVERSAL_MBARRIER_EXPECT_TX_OR_PARITY_BUG"
+
+    -- 4. Split-K cross-CTA relaxed lock store vs GPU-scope `.release.gpu` in PTX
+    let marlinBugPtx := tmpDir / "marlin_splitk_bug.ptx"
+    IO.FS.writeFile marlinBugPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry marlin_splitk_bug() {",
+      "  st.global.v4.u32 [%rd1], {0, 0, 0, 0};",
+      "  bar.sync 0;",
+      "  st.global.b32 [locks], %r3;",
+      "  ret;",
+      "}"
+    ])
+    let rMarlin ← auditUniversalFile marlinBugPtx sm90Path (tmpDir / "u_marlin_bug") true repoRoot
+    assertEq rMarlin.verdict "FAIL" s!"Marlin PTX missing release fence refuted: {rMarlin.leanOutput}"
+    assertTrue rMarlin.leanChecked "Marlin PTX refutation leanChecked"
     assertTrue (rMarlin.findings.any (·.code == "UNIVERSAL_CROSS_CTA_MISSING_RELEASE_FENCE")) "flags UNIVERSAL_CROSS_CTA_MISSING_RELEASE_FENCE"
+
+    let marlinFixedPtx := tmpDir / "marlin_splitk_ok.ptx"
+    IO.FS.writeFile marlinFixedPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry marlin_splitk_ok() {",
+      "  st.global.v4.u32 [%rd1], {0, 0, 0, 0};",
+      "  bar.sync 0;",
+      "  st.global.release.gpu.b32 [locks], %r3;",
+      "  ret;",
+      "}"
+    ])
+    let rMarlinOk ← auditUniversalFile marlinFixedPtx sm90Path (tmpDir / "u_marlin_ok") true repoRoot
+    assertEq rMarlinOk.verdict "PROVED" s!"Marlin PTX with release.gpu PROVED: {rMarlinOk.leanOutput}"
+    assertTrue rMarlinOk.leanChecked "Marlin PTX PROVED leanChecked"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
