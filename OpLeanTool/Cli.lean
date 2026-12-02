@@ -17,6 +17,8 @@ import OpLeanTool.HopperAudit
 import OpLeanTool.TritonAudit
 import OpLeanTool.HighLevelAudit
 import OpLeanTool.VerifiedTileEmit
+import OpLeanTool.TileCodegen
+import OpLeanTool.AutoPipeline
 
 namespace OpLeanTool
 
@@ -65,7 +67,7 @@ private def parseCliArgs (args : List String) (valueFlags : List String) : Excep
           res := { res with kv := (a, v) :: res.kv }
           cur := restCur
     else if a.startsWith "-" && a != "-" then
-      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--check-large-tensor" || a == "--list" || a == "--all" || a == "--self-test" || a == "--help" || a == "-h" then
+      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--check-large-tensor" || a == "--list" || a == "--all" || a == "--tileir" || a == "--co" || a == "--self-test" || a == "--help" || a == "-h" then
         res := { res with flags := a :: res.flags }
       else
         throw s!"Unknown flag: {a}"
@@ -96,7 +98,9 @@ private def printUsage : IO Unit := do
   IO.println "  patch-co <in_co> --out <out_co> [--cert-out FILE] [--isa FILE] [--json] [--no-lean]"
   IO.println "  audit-triton <triton_py_or_ttir_file> [--out DIR] [--check-large-tensor] [--json] [--no-lean]"
   IO.println "  audit-dsl-hl <triton_py_or_ttir_file> [--out DIR] [--dtype fp16|bf16|fp32] [--json] [--no-lean]"
-  IO.println "  emit-triton (--list | --all [--out DIR] | <kernel> --out FILE)"
+  IO.println "  heal <in_py_or_ttir> --out <out_py> [--cert-out DIR] [--dtype fp16|bf16|fp32] [--json] [--no-lean]"
+  IO.println "  optimize <in_py_ttir_or_co> --out <out_file> [--cert-out DIR] [--dtype fp16|bf16|fp32] [--max-steps N] [--ptx FILE] [--hw-spec FILE] [--co] [--isa FILE] [--json] [--no-lean]"
+  IO.println "  emit-triton (--list | --all [--out DIR] | [--tileir] <kernel> --out FILE)"
   IO.println "  verify-pipeline (<kernel> | --all) [--out DIR] [--ptx FILE] [--hw-spec FILE] [--json] [--no-lean]"
   IO.println "  audit-universal <ptx_s_or_co_file> [--hw-spec FILE] [--out DIR] [--json] [--no-lean]"
   IO.println "  audit-hopper <target_ptx_or_cu> [--out DIR] [--json] [--no-lean]"
@@ -630,7 +634,33 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
   | "emit-triton" =>
       let pa ← match parseCliArgs rest ["--out"] with
         | .ok x => pure x | .error e => eprintln e; return 2
-      if pa.hasFlag "--list" then
+      if pa.hasFlag "--tileir" then
+        if pa.hasFlag "--list" then
+          for tk in OpLean.Tile.allMathTileKernels do
+            let c := tk.costModel
+            IO.println s!"{tk.name}  (passes={c.hbmPasses}, rBytes={c.hbmReadBytes}, wBytes={c.hbmWriteBytes}, ops={c.opCount})"
+          return 0
+        else if pa.hasFlag "--all" then
+          let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD (defaultOut / "tileir_triton").toString)
+          IO.FS.createDirAll outDir
+          for tk in OpLean.Tile.allMathTileKernels do
+            let outFile := outDir / s!"{tk.name}.py"
+            IO.FS.writeFile outFile (emitTileKernelTriton tk)
+            IO.println s!"[oplean] EMIT-TRITON-TILEIR: {tk.name} -> {outFile}"
+          return 0
+        else if pa.pos.size == 1 then
+          let kName := pa.pos[0]!
+          let some tk := OpLean.Tile.findMathTileKernel? kName
+            | eprintln s!"[emit-triton] Unknown MathTileKernel: '{kName}'"; return 2
+          let outFile := System.FilePath.mk (pa.getOpt "--out" |>.getD (defaultOut / s!"{kName}.py").toString)
+          if let some p := outFile.parent then IO.FS.createDirAll p
+          IO.FS.writeFile outFile (emitTileKernelTriton tk)
+          IO.println s!"[oplean] EMIT-TRITON-TILEIR: {kName} -> {outFile}"
+          return 0
+        else
+          eprintln "emit-triton --tileir requires (--list | --all [--out DIR] | <kernel> [--out FILE])"
+          return 2
+      else if pa.hasFlag "--list" then
         for vk in OpLean.Tile.allVerifiedTileKernels do
           IO.println s!"{vk.config.name}  ({vk.mathTheoremName}; HBM passes {vk.hbmPassesOriginal} -> {vk.hbmPassesVerified})"
         return 0
@@ -687,6 +717,80 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         return if hlFail || uniFail then 1 else 0
       catch err =>
         eprintln s!"[verify-pipeline] ERROR: {err}"
+        return 2
+
+  | "heal" =>
+      let pa ← match parseCliArgs rest ["--out", "--cert-out", "--dtype"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then
+        eprintln "heal requires <in_py_or_ttir> --out <out_py> [--cert-out DIR] [--dtype fp16|bf16|fp32]"
+        return 2
+      let inFile := System.FilePath.mk pa.pos[0]!
+      let stem := sanitizeIdent (inFile.fileStem.getD "healed_kernel")
+      let outFile := System.FilePath.mk (pa.getOpt "--out" |>.getD (defaultOut / s!"{stem}_healed.py").toString)
+      let certDir := System.FilePath.mk (pa.getOpt "--cert-out" |>.getD (defaultOut / "heal_certs").toString)
+      let forcedFmt? : Option OpLean.Tile.HlFloatFmt :=
+        match (pa.getOpt "--dtype").map (·.toLower) with
+        | some "fp16" | some "float16" => some .fp16
+        | some "bf16" | some "bfloat16" => some .bf16
+        | some "fp32" | some "float32" => some .fp32
+        | _ => none
+      try
+        let res ← healFile inFile outFile certDir forcedFmt? (!pa.hasFlag "--no-lean") repoRoot
+        if pa.hasFlag "--json" then
+          IO.println res.toJson.pretty
+        else
+          IO.println s!"[oplean] HEAL {res.verdict}: {inFile} -> {outFile} (lean={res.leanChecked}, {formatFixed res.leanElapsedS 2}s)"
+          IO.println s!"  rewrites=[{String.intercalate ", " res.appliedRewrites.toList}]"
+          IO.println s!"  cost: passes {res.costBefore.hbmPasses} -> {res.costAfter.hbmPasses}, ops {res.costBefore.opCount} -> {res.costAfter.opCount}"
+          if let some eqp := res.eqCertPath then IO.println s!"  eq_cert={eqp}"
+          if let some hlp := res.hlCertPath then IO.println s!"  hl_cert={hlp}"
+        return if res.verdict == "HEALED" || res.verdict == "ALREADY_SAFE" || res.verdict == "EMITTED" then 0 else 1
+      catch err =>
+        if pa.hasFlag "--json" then
+          IO.println (Lean.Json.mkObj [("verdict", Lean.Json.str "ERROR"), ("error", Lean.Json.str (toString err))]).pretty
+        else
+          eprintln s!"[heal] ERROR: {err}"
+        return 2
+
+  | "optimize" =>
+      let pa ← match parseCliArgs rest ["--out", "--cert-out", "--dtype", "--max-steps", "--ptx", "--hw-spec", "--isa"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then
+        eprintln "optimize requires <in_py_ttir_or_co> --out <out_file> [--cert-out DIR] [--max-steps N] [--ptx FILE] [--hw-spec FILE] [--co]"
+        return 2
+      let inFile := System.FilePath.mk pa.pos[0]!
+      let isCo := pa.hasFlag "--co" || (inFile.extension.getD "").toLower == "co"
+      let stem := sanitizeIdent (inFile.fileStem.getD "optimized_kernel")
+      let defaultOptOut := if isCo then defaultOut / s!"{stem}_opt.co" else defaultOut / s!"{stem}_opt.py"
+      let outFile := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOptOut.toString)
+      let certDir := System.FilePath.mk (pa.getOpt "--cert-out" |>.getD (defaultOut / "opt_certs").toString)
+      let maxSteps := (pa.getOpt "--max-steps").bind (·.toNat?) |>.getD 4
+      let ptx? := (pa.getOpt "--ptx").map System.FilePath.mk
+      let hwSpec? := (pa.getOpt "--hw-spec").map System.FilePath.mk
+      let isa? := (pa.getOpt "--isa").map System.FilePath.mk
+      let forcedFmt? : Option OpLean.Tile.HlFloatFmt :=
+        match (pa.getOpt "--dtype").map (·.toLower) with
+        | some "fp16" | some "float16" => some .fp16
+        | some "bf16" | some "bfloat16" => some .bf16
+        | some "fp32" | some "float32" => some .fp32
+        | _ => none
+      try
+        let res ← optimizeFile inFile outFile certDir forcedFmt? maxSteps ptx? hwSpec? isCo isa? (!pa.hasFlag "--no-lean") repoRoot
+        if pa.hasFlag "--json" then
+          IO.println res.toJson.pretty
+        else
+          IO.println s!"[oplean] OPTIMIZE {res.verdict}: {inFile} -> {outFile} (lean={res.leanChecked}, {formatFixed res.leanElapsedS 2}s)"
+          IO.println s!"  rewrites=[{String.intercalate ", " res.appliedRewrites.toList}]"
+          IO.println s!"  cost: passes {res.costBefore.hbmPasses} -> {res.costAfter.hbmPasses}, readB {res.costBefore.hbmReadBytes} -> {res.costAfter.hbmReadBytes}, ops {res.costBefore.opCount} -> {res.costAfter.opCount}"
+          if let some eqp := res.eqCertPath then IO.println s!"  eq_cert={eqp}"
+          if let some hlp := res.hlCertPath then IO.println s!"  hl_cert={hlp}"
+        return if res.verdict == "PROVED" || res.verdict == "EMITTED" then 0 else 1
+      catch err =>
+        if pa.hasFlag "--json" then
+          IO.println (Lean.Json.mkObj [("verdict", Lean.Json.str "ERROR"), ("error", Lean.Json.str (toString err))]).pretty
+        else
+          eprintln s!"[optimize] ERROR: {err}"
         return 2
 
   | other =>

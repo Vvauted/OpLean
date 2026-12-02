@@ -336,3 +336,25 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Tile.verifiedCumprodBackward_hlSafe
 #print axioms OpLean.Tile.verifiedGroupNormSilu_hlSafe
 #print axioms OpLean.Tile.verifiedGroupNormBackward_hlSafe
+
+-- Unified MathTileIR (OpLean.Tile.TileIR):
+#print axioms OpLean.Tile.tileLogCumSumExp_hlSafe
+#print axioms OpLean.Tile.tileCumprodBackward_hlSafe
+#print axioms OpLean.Tile.tileGroupNormSilu_hlSafe
+#print axioms OpLean.Tile.tileGroupNormBackward_hlSafe
+#print axioms OpLean.Tile.tileFusedResidualRmsNorm_hlSafe
+#print axioms OpLean.Tile.tileOnlineSoftmax_hlSafe
+
+-- Proof-Carrying Verified Rewrite Engine (OpLean.Tile.VerifiedRewrite):
+#print axioms OpLean.Tile.applyOnce_sound
+#print axioms OpLean.Tile.applyEverywhere_sound
+#print axioms OpLean.Tile.applyChain_sound
+#print axioms OpLean.Tile.fuseInputExpr_sound
+#print axioms OpLean.Tile.rw_noncausal_lse_to_online_scan
+#print axioms OpLean.Tile.rw_suffix_sub_to_reverse_scan
+#print axioms OpLean.Tile.rw_naive_var_to_centered_var
+#print axioms OpLean.Tile.rw_narrow_sum_upcast_fp32
+#print axioms OpLean.Tile.rw_unmasked_eq_pad_guard
+#print axioms OpLean.Tile.rw_fuse_map_map
+#print axioms OpLean.Tile.rw_fuse_norm_act
+#print axioms OpLean.Tile.rw_cse_let_share

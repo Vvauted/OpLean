@@ -1,6 +1,6 @@
 # OpLean
 
-**A Lean 4 framework for formally verified GPU operators — from algorithmic mathematics and Roofline cost algebra down to multi-wave SIMT semantics, proof-gated `.co` compilation, and machine-code verification.**
+**OpLean v2: A Lean 4 verified self-healing and auto-optimizing GPU compiler — from exact `ℝ` operator mathematics and cost-guided equational rewrites down to multi-wave SIMT semantics, proof-gated `.co`/Triton compilation, and machine-code verification.**
 
 OpLean unifies the mathematical, architectural, and binary layers of GPU kernel engineering inside a single theorem prover. Every proof across the stack is checked directly by Lean 4's kernel with **zero `sorry`**, **zero `native_decide`**, and **zero external SMT solvers**.
 
@@ -27,10 +27,11 @@ OpLean unifies the mathematical, architectural, and binary layers of GPU kernel 
 │    • Schedule-universal multi-wave workgroup confluence (∀ NW! wave schedules)   │
 │    • Proof-gated ELF64 `.co` emission (`oplean emit-co`) -> live GPU execution   │
 ├──────────────────────────────────────────────────────────────────────────────────┤
-│ 5. Verified Tile DSL, Synthesis & Audit  (OpLean.Tile, HighLevelAudit, TritonAudit)│
-│    • `VerifiedTileDsl`: exact ℝ theorems + `HlKernelSafe` -> `oplean emit-triton`│
-│    • Causal scan cones, fp16/variance cancellation, pad homomorphism, HlPidMask  │
-│    • Python AST & MLIR TTIR -> cyclic CFGs, α-renaming invariance & proof tries  │
+│ 5. OpLean v2 Self-Healing & Auto-Optimizing Tile Compiler (OpLean.Tile, Tool)    │
+│    • `MathTileIR` (12-combinator DAG) + 8 proved `VerifiedTileRewrite` rules     │
+│    • α-invariant `TileLift`, generic recursive `TileCodegen` & CEGR `oplean heal`│
+│    • Cost-guided `oplean optimize` gated by `HlKernelSafe` + L0 `.ptx`/`.co`     │
+│    • `HighLevelSem` / `TritonSem` Python AST & TTIR -> cyclic CFG proof tries    │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │ 6. Universal Hardware & Machine Code    (OpLean.Hardware, Sync, AMDGPU, Tool)    │
 │    • JSON-parameterized `UniversalAsync` core on `.ptx`/`.s`/`.co` (NVIDIA & AMD)│
@@ -81,10 +82,11 @@ structure VerifiedKernel where
 - **Schedule-Universal Multi-Wave Semantics (`WorkgroupSem.lean`)** — Models `NW` wavefronts × `W` lanes sharing `BitVec 64`-addressed HBM and LDS, proving barrier-epoch confluence (`wgEpoch_*_confluent`) across all `NW!` wavefront schedules, IEEE-754 BF16→FP32 `v_wmma`/`v_mfma` arithmetic, fallthrough branch elision (`elideFallthrough_preserves_bvWgExec`), and byte-exact instruction + 64-byte `.kd` encoding (`EncodeSound`, `ElfDescriptorSound`).
 - **11 End-to-End Verified Kernels (`OpLean/Examples/`)** — Spanning CDNA3 (`gfx942`) and RDNA3 (`gfx1100`): `SwizzledTranspose` (single- & 4-wave `64×64`), `TiledMfmaGemm`, `FlashAttentionKernel`, `AllReduce`, `WmmaGemmRdna3`, multi-CTA ping-pong `TiledWmmaGemmRdna3` (**`7.71 TFLOPS`** bit-exact on **AMD Radeon RX 7900 XT** via [`hip_runner/`](hip_runner/README.md)), 8-wave `128×128×32` `IndustrialWmmaGemmRdna3` (`8×` HBM read sharing), and `FusedFmaReduceRdna3`.
 
-### 5. Verified High-Level Tile DSL, Two-Layer Verification, Universal Hardware Core & Binary Patching (`OpLean.Tile`, `OpLean.Hardware`, `OpLean.Sync`, `OpLean.AMDGPU`)
+### 5. OpLean v2 Self-Healing & Auto-Optimizing Tile Compiler (`OpLean.Tile`, `OpLean.Hardware`, `OpLean.Sync`, `OpLean.AMDGPU`)
 
-OpLean closes a unified 3-line loop linking exact `ℝ` operator synthesis, high-level algorithmic/semantic auditing, and unified hardware synchronization ([`reports/unified_verified_operator_pipeline.md`](reports/unified_verified_operator_pipeline.md)):
+OpLean v2 unifies exact `ℝ` equational rewriting, α-invariant AST lifting, generic recursive Triton codegen, and hardware synchronization verification ([`reports/oplean_v2_self_healing_compiler.md`](reports/oplean_v2_self_healing_compiler.md), [`reports/unified_verified_operator_pipeline.md`](reports/unified_verified_operator_pipeline.md)):
 
+- **Exact `ℝ` MathTileIR & Proved Rewrites (`TileIR.lean`, `VerifiedRewrite.lean`, `TileCodegen.lean`, `TileLift.lean`, `AutoPipeline.lean`)** — Represents tile operators as a 12-combinator DAG (`MathTileKernel`) with three single-source interpreters (`denoteReal : Fin n → ℝ`, `costModel : TileCost`, `lowerToHlSpecWithMap : HlKernelSpec`). Eight `VerifiedTileRewrite` rules are proved over exact `ℝ` (`applyChain_sound`), powering generic template-free Triton emission (`oplean emit-triton --tileir`), CEGR automated self-healing (`oplean heal`), and L2/L0-gated beam optimization (`oplean optimize`) with live Lean 4 equational (`by rfl` + `applyChain_sound`) and safety certificates, validated end-to-end on real buggy kernels from `FlagGems`, `SGLang`, and `Liger-Kernel`.
 - **Verified High-Level Tile DSL & Triton Emission (`VerifiedTileDsl.lean`, `VerifiedTileEmit.lean`, `oplean emit-triton`, `oplean verify-pipeline`)** — Couples exact `ℝ` mathematical theorems (`onlineLseCombine_assoc`, `onlineLse_eval_eq_exact`, `reverseSuffixSum_nonneg`, `centeredVar_shift_invariant`, `gnBwdDot_split`) with constructive `HlKernelSafe` certificates (`VerifiedTileKernel`) to emit self-contained `@triton.jit` kernels (`verified_logcumsumexp_kernel`, `verified_cumprod_backward_kernel`, `verified_group_norm_silu_kernel`, `verified_group_norm_backward_kernel`), round-trip them through `audit-dsl-hl`, and certify their Hopper `sm_90` PTX via `audit-universal`.
 - **High-Level Algorithmic, Numerical & Spatial DSL Semantics (`HighLevelSem.lean`, `HighLevelAudit.lean`, `oplean audit-dsl-hl`)** — Compiles `@triton.jit` Python ASTs and MLIR `.ttir` (`tt.func`) modules into cyclic `HlKernelSpec` control-flow graphs strictly invariant under arbitrary identifier $\alpha$-renaming (`v0, v1, v2, ...`). Proves (`checkHlCfgTrieSafe_sound`) or constructively refutes (`checkHlFailPath_not_safe`) causal vs full-slice dependency cones (`HL_NONCAUSAL_SCAN_UNDERFLOW`, `HL_SCAN_SUBTRACTION_CANCELLATION`), log-base consistency (`HL_LOG_BASE_MISMATCH`), narrow `fp16`/`fp8` dynamic-width reductions (`HL_LOW_PRECISION_REDUCE_OVERFLOW`), uncentered unclamped `E[X^2] - E[X]^2` variance cancellation (`HL_NAIVE_VARIANCE_CANCELLATION`), Triton 3.x zero-fill pad-homomorphism (`HL_NONHOMOMORPHIC_PAD_REDUCE`), and multi-CTA `HlPidMask` store disjointness (`HL_CROSS_CTA_STORE_ALIASING`).
 
@@ -102,14 +104,18 @@ Requires [elan](https://github.com/leanprover/elan) (automatically selects the p
 ```bash
 lake exe cache get   # optional: fetch prebuilt Mathlib4 cache
 lake build           # builds OpLean, OpLeanTool, oplean, oplean_emit, oplean_test
-lake test            # runs all 36 end-to-end regression tests
+lake test            # runs all 39 end-to-end regression tests
 lake env lean OpLean/AxiomsCheck.lean
 ```
 
 ### CLI Overview (`oplean`)
 
 ```bash
-# 1. Emit & closed-loop verify proof-carrying Triton kernels (Line 3 -> Line 1 -> Line 2):
+# 1. Self-heal buggy Triton kernels, optimize costs, or emit generic TileIR kernels:
+.lake/build/bin/oplean heal path/to/buggy.py --out /tmp/healed.py --json
+.lake/build/bin/oplean optimize path/to/kernel.py --out /tmp/opt.py [--ptx kernel.ptx] --json
+.lake/build/bin/oplean optimize path/to/kernel.co --out /tmp/opt.co --json
+.lake/build/bin/oplean emit-triton --tileir --all --out /tmp/tileir_triton
 .lake/build/bin/oplean emit-triton --all --out /tmp/verified_triton
 .lake/build/bin/oplean verify-pipeline --all --out /tmp/verified_triton
 
@@ -158,7 +164,7 @@ OpLean/
 ├── Examples/      # 11 end-to-end VerifiedKernel implementations (CDNA3 & RDNA3)
 ├── EmitVerified.lean # Proof-gated ELF64 `.co` emitter entrypoint (`oplean_emit`)
 └── AxiomsCheck.lean  # `#print axioms` audit across all exported theorems
-OpLeanTool/        # CLI (`oplean`), Python AST/TTIR/PTX/ELF64 frontends, NCU reconciler, 36-test suite
+OpLeanTool/        # CLI (`oplean`), α-invariant TileLift/TileCodegen/AutoPipeline, frontends, 39-test suite
 hip_runner/        # Standalone C++17 HIP host runner for executing emitted `.co` on ROCm GPUs
 kernels/           # Reference HIP & CUDA SM90 comparison kernels
 specs/             # Parameterized GPU hardware specs (`hardware/`) & official XML ISA tables (`amdgpu/`)
