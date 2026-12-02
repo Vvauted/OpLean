@@ -15,6 +15,7 @@ import OpLeanTool.EmitLean
 import OpLeanTool.NcuReconcile
 import OpLeanTool.HopperAudit
 import OpLeanTool.TritonAudit
+import OpLeanTool.HighLevelAudit
 
 namespace OpLeanTool
 
@@ -93,6 +94,7 @@ private def printUsage : IO Unit := do
   IO.println "  scan-amdgpu-corpus <corpus_dir> [--isa FILE] [--out DIR] [--report FILE] [--json-out FILE] [--json] [--no-lean] [--check-relax] [--certify-binary]"
   IO.println "  patch-co <in_co> --out <out_co> [--cert-out FILE] [--isa FILE] [--json] [--no-lean]"
   IO.println "  audit-triton <triton_py_or_ttir_file> [--out DIR] [--check-large-tensor] [--json] [--no-lean]"
+  IO.println "  audit-dsl-hl <triton_py_or_ttir_file> [--out DIR] [--dtype fp16|bf16|fp32] [--json] [--no-lean]"
   IO.println "  audit-universal <ptx_s_or_co_file> [--hw-spec FILE] [--out DIR] [--json] [--no-lean]"
   IO.println "  audit-hopper <target_ptx_or_cu> [--out DIR] [--json] [--no-lean]"
   IO.println "  scan-hopper-corpus <corpus_dir> [--out DIR] [--report FILE] [--json-out FILE] [--label NAME] [--json] [--no-lean]"
@@ -569,6 +571,36 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         return if anyFail then 1 else 0
       catch err =>
         eprintln s!"[audit-triton] ERROR: {err}"
+        return 2
+
+  | "audit-dsl-hl" =>
+      let pa ← match parseCliArgs rest ["--out", "--dtype"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.pos.size != 1 then eprintln "audit-dsl-hl requires <triton_py_or_ttir_file>"; return 2
+      let pyFile := System.FilePath.mk pa.pos[0]!
+      let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD defaultOut.toString)
+      let forcedFmt? : Option OpLean.Tile.HlFloatFmt :=
+        match (pa.getOpt "--dtype").map (·.toLower) with
+        | some "fp16" | some "float16" => some .fp16
+        | some "bf16" | some "bfloat16" => some .bf16
+        | some "fp8" => some .fp8
+        | some "fp32" | some "float32" => some .fp32
+        | some "fp64" | some "float64" => some .fp64
+        | _ => none
+      try
+        let results ← auditHighLevelFile pyFile outDir (!pa.hasFlag "--no-lean") repoRoot forcedFmt?
+        if pa.hasFlag "--json" then
+          IO.println (Lean.Json.arr (results.map (·.toJson))).pretty
+        else
+          IO.println s!"[oplean] high-level DSL audit: {results.size} kernel(s) in {pyFile}"
+          for r in results do
+            IO.println s!"  - {r.kernelName} (line {r.startLine}): {r.verdict} (blocks={r.blockCount}, ops={r.opCount}, lean={r.leanChecked}, {formatFixed r.leanElapsedS 2}s)"
+            for f in r.findings do
+              IO.println s!"    [{f.code}] line {f.line} (blocks={f.blocks}): {f.message}"
+        let anyFail := results.any (fun r => r.verdict == "FAIL" || r.verdict == "ERROR")
+        return if anyFail then 1 else 0
+      catch err =>
+        eprintln s!"[audit-dsl-hl] ERROR: {err}"
         return 2
 
   | "audit-universal" =>

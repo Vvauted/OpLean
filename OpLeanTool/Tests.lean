@@ -1481,6 +1481,225 @@ private def testUniversalAsyncHwSpecAndAuditLiveLean (repoRoot : System.FilePath
     assertEq rMarlinOk.verdict "PROVED" s!"Marlin PTX with release.gpu PROVED: {rMarlinOk.leanOutput}"
     assertTrue rMarlinOk.leanChecked "Marlin PTX PROVED leanChecked"
 
+private def testHighLevelSemAndAuditDslHlLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  IO.FS.withTempDir fun tmpDir => do
+    -- 1. Live Lean 4 Python `@triton.jit` suite covering all 6 high-level bug/proof pairs
+    let pySrc := String.intercalate "\n" [
+      "import triton",
+      "import triton.language as tl",
+      "",
+      "@triton.jit",
+      "def buggy_noncausal_lce_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    offs = pid * BLOCK + tl.arange(0, BLOCK)",
+      "    mask = tl.arange(0, BLOCK) < N",
+      "    x = tl.load(x_ptr + offs, mask=mask, other=-float('inf'))",
+      "    row_max = tl.max(x, axis=0)",
+      "    y = row_max + tl.log(tl.cumsum(tl.exp(x - row_max), axis=0))",
+      "    tl.store(out_ptr + offs, y, mask=mask)",
+      "",
+      "@triton.jit",
+      "def safe_causal_lce_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    offs = pid * BLOCK + tl.arange(0, BLOCK)",
+      "    mask = tl.arange(0, BLOCK) < N",
+      "    x = tl.load(x_ptr + offs, mask=mask, other=-float('inf'))",
+      "    y = tl.associative_scan(x, axis=0)",
+      "    tl.store(out_ptr + offs, y, mask=mask)",
+      "",
+      "@triton.jit",
+      "def buggy_cumprod_bwd_kernel(go_ptr, dx_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    offs = pid * BLOCK + tl.arange(0, BLOCK)",
+      "    mask = tl.arange(0, BLOCK) < N",
+      "    go = tl.load(go_ptr + offs, mask=mask, other=0.0)",
+      "    total = tl.sum(go, axis=0)",
+      "    rev_cs = total - tl.cumsum(go, axis=0) + go",
+      "    tl.store(dx_ptr + offs, rev_cs, mask=mask)",
+      "",
+      "@triton.jit",
+      "def safe_cumprod_bwd_kernel(go_ptr, dx_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    offs = pid * BLOCK + tl.arange(0, BLOCK)",
+      "    mask = tl.arange(0, BLOCK) < N",
+      "    go = tl.load(go_ptr + offs, mask=mask, other=0.0)",
+      "    rev_cs = tl.cumsum(go, axis=0, reverse=True)",
+      "    tl.store(dx_ptr + offs, rev_cs, mask=mask)",
+      "",
+      "@triton.jit",
+      "def buggy_naive_var_kernel(x_ptr, out_ptr, N, eps, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x = tl.load(x_ptr + pid * N + cols, mask=mask, other=0.0).to(tl.float32)",
+      "    mean = tl.sum(x, axis=0) / N",
+      "    var = tl.sum(x * x, axis=0) / N - mean * mean",
+      "    invstd = tl.rsqrt(var + eps)",
+      "    tl.store(out_ptr + pid, invstd)",
+      "",
+      "@triton.jit",
+      "def safe_clamped_var_kernel(x_ptr, out_ptr, N, eps, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x = tl.load(x_ptr + pid * N + cols, mask=mask, other=0.0).to(tl.float32)",
+      "    mean = tl.sum(x, axis=0) / N",
+      "    var = tl.maximum(tl.sum(x * x, axis=0) / N - mean * mean, 0.0)",
+      "    invstd = tl.rsqrt(var + eps)",
+      "    tl.store(out_ptr + pid, invstd)",
+      "",
+      "@triton.jit",
+      "def buggy_fp16_reduce_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x = tl.load(x_ptr + pid * N + cols, mask=mask, other=0.0).to(tl.float16)",
+      "    acc = tl.sum(x, axis=0).to(tl.float32)",
+      "    tl.store(out_ptr + pid, acc)",
+      "",
+      "@triton.jit",
+      "def safe_fp32_reduce_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x = tl.load(x_ptr + pid * N + cols, mask=mask, other=0.0).to(tl.float16)",
+      "    acc = tl.sum(x.to(tl.float32), axis=0)",
+      "    tl.store(out_ptr + pid, acc)",
+      "",
+      "@triton.jit",
+      "def buggy_amin_tie_kernel(x_ptr, dx_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x_min = tl.min(tl.load(x_ptr + pid * N + cols, mask=mask, other=float('inf')), axis=0)",
+      "    val = tl.load(x_ptr + pid * N + cols, mask=mask)",
+      "    ties = tl.sum((val == x_min).to(tl.int32), axis=0)",
+      "    tl.store(dx_ptr + pid * N + cols, (val == x_min).to(tl.float32) / ties, mask=mask)",
+      "",
+      "@triton.jit",
+      "def safe_amin_tie_kernel(x_ptr, dx_ptr, N, BLOCK: tl.constexpr):",
+      "    pid = tl.program_id(0)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x_min = tl.min(tl.load(x_ptr + pid * N + cols, mask=mask, other=float('inf')), axis=0)",
+      "    val = tl.load(x_ptr + pid * N + cols, mask=mask)",
+      "    ties = tl.sum(((val == x_min) & mask).to(tl.int32), axis=0)",
+      "    tl.store(dx_ptr + pid * N + cols, ((val == x_min) & mask).to(tl.float32) / ties, mask=mask)",
+      "",
+      "@triton.jit",
+      "def buggy_grid_aliasing_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    pid_m = tl.program_id(0)",
+      "    pid_k = tl.program_id(1)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x = tl.load(x_ptr + (pid_m * N + pid_k * BLOCK + cols), mask=mask, other=0.0)",
+      "    tl.store(out_ptr + pid_m * BLOCK + cols, x, mask=mask)",
+      "",
+      "@triton.jit",
+      "def safe_pinned_grid_kernel(x_ptr, out_ptr, N, BLOCK: tl.constexpr):",
+      "    pid_m = tl.program_id(0)",
+      "    pid_k = tl.program_id(1)",
+      "    cols = tl.arange(0, BLOCK)",
+      "    mask = cols < N",
+      "    x = tl.load(x_ptr + (pid_m * N + pid_k * BLOCK + cols), mask=mask, other=0.0)",
+      "    if pid_k == 0:",
+      "        tl.store(out_ptr + pid_m * BLOCK + cols, x, mask=mask)",
+      ""
+    ]
+    let pyFile := tmpDir / "hl_dsl_suite.py"
+    IO.FS.writeFile pyFile pySrc
+    let results ← auditHighLevelFile pyFile (tmpDir / "hl_certs") true repoRoot
+    assertEq results.size 12 "12 @triton.jit kernels extracted for high-level DSL suite"
+
+    let expected : Array (String × Option String) := #[
+      ("FAIL", some "HL_NONCAUSAL_SCAN_UNDERFLOW"),
+      ("PROVED", none),
+      ("FAIL", some "HL_SCAN_SUBTRACTION_CANCELLATION"),
+      ("PROVED", none),
+      ("FAIL", some "HL_NAIVE_VARIANCE_CANCELLATION"),
+      ("PROVED", none),
+      ("FAIL", some "HL_LOW_PRECISION_REDUCE_OVERFLOW"),
+      ("PROVED", none),
+      ("FAIL", some "HL_NONHOMOMORPHIC_PAD_REDUCE"),
+      ("PROVED", none),
+      ("FAIL", some "HL_CROSS_CTA_STORE_ALIASING"),
+      ("PROVED", none)
+    ]
+    for idx in [0 : 12] do
+      let r := results[idx]!
+      let (expVerdict, expCode?) := expected[idx]!
+      assertEq r.verdict expVerdict s!"hl verdict[{idx}] ({r.kernelName}): {r.leanOutput}"
+      assertTrue r.leanChecked s!"hl leanChecked[{idx}] ({r.kernelName})"
+      if let some ec := expCode? then
+        assertTrue (r.findings.any (·.code == ec)) s!"hl finding code[{idx}] == {ec}"
+
+    -- 2. Mandatory α-Renaming Invariance Gate (`v0, v1, v2, ...`)
+    let parsedFns := parseTritonFunctionsFromPy pySrc
+    assertEq parsedFns.size 12 "12 AST functions parsed for hl α-renaming"
+    let obfChunks := parsedFns.toList.map (fun fn => renderPyFuncDef (alphaRenamePyFunc fn))
+    let obfSrc := "import triton\nimport triton.language as tl\n\n" ++ String.intercalate "\n" obfChunks
+    assertTrue (!(obfSrc.contains "row_max") && !(obfSrc.contains "rev_cs") &&
+        !(obfSrc.contains "invstd") && !(obfSrc.contains "pid_k"))
+      "alpha-renamed HL source strips all original parameter and variable names"
+    let obfFile := tmpDir / "hl_dsl_obf_suite.py"
+    IO.FS.writeFile obfFile obfSrc
+    let obfResults ← auditHighLevelFile obfFile (tmpDir / "hl_obf_certs") true repoRoot
+    assertEq obfResults.size 12 "12 obfuscated HL kernels audited"
+    for idx in [0 : 12] do
+      let orig := results[idx]!
+      let obf := obfResults[idx]!
+      assertEq obf.blockCount orig.blockCount s!"hl alpha-invariance blockCount[{idx}]"
+      assertEq obf.opCount orig.opCount s!"hl alpha-invariance opCount[{idx}]"
+      assertEq (reprStr obf.spec) (reprStr orig.spec) s!"hl alpha-invariance exact HlKernelSpec[{idx}]"
+      assertEq obf.verdict orig.verdict s!"hl alpha-invariance verdict[{idx}]"
+      assertTrue obf.leanChecked s!"hl alpha-invariance leanChecked[{idx}]"
+      assertEq (obf.findings.map (·.code)) (orig.findings.map (·.code)) s!"hl alpha-invariance findings[{idx}]"
+
+    -- 3. Official Triton MLIR `TTIR` (`tt.func`) narrow-precision vs fp32 `tt.reduce` live Lean check
+    let ttirFile := tmpDir / "hl_reduce_suite.ttir"
+    IO.FS.writeFile ttirFile (String.intercalate "\n" [
+      "module {",
+      "  tt.func @buggy_ttir_fp16_reduce(%xptr: !tt.ptr<f16>, %out: !tt.ptr<f32>) {",
+      "    %pid = tt.get_program_id x : i32",
+      "    %rk = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>",
+      "    %px = tt.addptr %xptr, %rk : tensor<128x!tt.ptr<f16>>",
+      "    %x = tt.load %px : tensor<128xf16>",
+      "    %s = \"tt.reduce\"(%x) <{axis = 0 : i32}> ({",
+      "    ^bb0(%arg0: f16, %arg1: f16):",
+      "      %sum = arith.addf %arg0, %arg1 : f16",
+      "      tt.reduce.return %sum : f16",
+      "    }) : (tensor<128xf16>) -> f16",
+      "    %po = tt.addptr %out, %pid : !tt.ptr<f32>",
+      "    tt.store %po, %s : !tt.ptr<f32>, f32",
+      "    tt.return",
+      "  }",
+      "  tt.func @safe_ttir_fp32_reduce(%xptr: !tt.ptr<f16>, %out: !tt.ptr<f32>) {",
+      "    %pid = tt.get_program_id x : i32",
+      "    %rk = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>",
+      "    %px = tt.addptr %xptr, %rk : tensor<128x!tt.ptr<f16>>",
+      "    %x = tt.load %px : tensor<128xf16>",
+      "    %xf = arith.extf %x : tensor<128xf16> to tensor<128xf32>",
+      "    %s = \"tt.reduce\"(%xf) <{axis = 0 : i32}> ({",
+      "    ^bb0(%arg0: f32, %arg1: f32):",
+      "      %sum = arith.addf %arg0, %arg1 : f32",
+      "      tt.reduce.return %sum : f32",
+      "    }) : (tensor<128xf32>) -> f32",
+      "    %po = tt.addptr %out, %pid : !tt.ptr<f32>",
+      "    tt.store %po, %s : !tt.ptr<f32>, f32",
+      "    tt.return",
+      "  }",
+      "}",
+      ""
+    ])
+    let ttirRes ← auditHighLevelFile ttirFile (tmpDir / "hl_ttir_certs") true repoRoot
+    assertEq ttirRes.size 2 "2 tt.func kernels parsed for HL TTIR check"
+    assertEq ttirRes[0]!.verdict "FAIL" s!"buggy_ttir_fp16_reduce FAIL: {ttirRes[0]!.leanOutput}"
+    assertTrue ttirRes[0]!.leanChecked "buggy_ttir_fp16_reduce leanChecked"
+    assertTrue (ttirRes[0]!.findings.any (·.code == "HL_LOW_PRECISION_REDUCE_OVERFLOW"))
+      "TTIR flags HL_LOW_PRECISION_REDUCE_OVERFLOW"
+    assertEq ttirRes[1]!.verdict "PROVED" s!"safe_ttir_fp32_reduce PROVED: {ttirRes[1]!.leanOutput}"
+    assertTrue ttirRes[1]!.leanChecked "safe_ttir_fp32_reduce leanChecked"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -1515,7 +1734,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_cdna4_gfx950_isa_and_snop", testCdna4Gfx950IsaAndSnop),
   ("test_hopper_wgmma_cfg_audit_live_lean", testHopperWgmmaCfgAuditLiveLean),
   ("test_triton_sem_and_audit_triton_live_lean", testTritonSemAndAuditTritonLiveLean),
-  ("test_universal_async_hw_spec_and_audit_live_lean", testUniversalAsyncHwSpecAndAuditLiveLean)
+  ("test_universal_async_hw_spec_and_audit_live_lean", testUniversalAsyncHwSpecAndAuditLiveLean),
+  ("test_high_level_sem_and_audit_dsl_hl_live_lean", testHighLevelSemAndAuditDslHlLiveLean)
 ]
 
 end OpLeanTool.Tests

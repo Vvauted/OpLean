@@ -304,3 +304,19 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Hardware.universal_conditional_tma_expect_tx_deadlock_refuted
 #print axioms OpLean.Hardware.universal_spec_distinguishes_in_order_waw
 #print axioms OpLean.Hardware.universal_cross_cta_missing_release_fence_refuted
+
+-- High-Level Algebraic, Numerical & Spatial DSL Semantics (HighLevelSem):
+#print axioms OpLean.Tile.HlCone.le_refl
+#print axioms OpLean.Tile.HlCone.le_trans
+#print axioms OpLean.Tile.HlCone.join_lub
+#print axioms OpLean.Tile.checkHlCfgTrieSafe_sound
+#print axioms OpLean.Tile.checkHlFailPath_not_safe
+#print axioms OpLean.Tile.hl_noncausal_logcumsumexp_refuted
+#print axioms OpLean.Tile.hl_causal_associative_logcumsumexp_proved
+#print axioms OpLean.Tile.hl_cumprod_bwd_subtraction_refuted
+#print axioms OpLean.Tile.hl_cumprod_bwd_reverse_scan_proved
+#print axioms OpLean.Tile.hl_naive_variance_cancellation_refuted
+#print axioms OpLean.Tile.hl_fp16_reduce_overflow_refuted
+#print axioms OpLean.Tile.hl_fp32_upcast_reduce_proved
+#print axioms OpLean.Tile.hl_zero_pad_tie_count_refuted
+#print axioms OpLean.Tile.hl_triton3_zero_fill_dot_proved
