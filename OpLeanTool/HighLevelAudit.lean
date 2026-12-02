@@ -70,7 +70,7 @@ private def parseHlFmtExpr? (e : PyExpr) (paramFmt? : Std.HashMap String HlFloat
 private def evalStaticConstFlags? : PyExpr → Option (HlFloatFmt × Bool × Bool × Bool × Bool × Bool)
   | .intLit 0 => some (.int32, true, false, false, false, false)
   | .intLit 1 => some (.int32, false, true, true, false, false)
-  | .intLit n => some (.int32, false, false, n > 0, false, false)
+  | .intLit n => some (.int32, false, false, n > 0, false, n >= 2147483647)
   | .boolLit false => some (.boolTy, true, false, false, false, false)
   | .boolLit true => some (.boolTy, false, true, true, false, false)
   | .floatLit raw =>

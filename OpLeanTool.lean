@@ -19,4 +19,5 @@ import OpLeanTool.HopperAudit
 import OpLeanTool.PythonAst
 import OpLeanTool.TritonAudit
 import OpLeanTool.HighLevelAudit
+import OpLeanTool.VerifiedTileEmit
 import OpLeanTool.Cli

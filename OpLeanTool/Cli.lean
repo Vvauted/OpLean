@@ -16,6 +16,7 @@ import OpLeanTool.NcuReconcile
 import OpLeanTool.HopperAudit
 import OpLeanTool.TritonAudit
 import OpLeanTool.HighLevelAudit
+import OpLeanTool.VerifiedTileEmit
 
 namespace OpLeanTool
 
@@ -64,7 +65,7 @@ private def parseCliArgs (args : List String) (valueFlags : List String) : Excep
           res := { res with kv := (a, v) :: res.kv }
           cur := restCur
     else if a.startsWith "-" && a != "-" then
-      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--check-large-tensor" || a == "--help" || a == "-h" then
+      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--check-large-tensor" || a == "--list" || a == "--all" || a == "--self-test" || a == "--help" || a == "-h" then
         res := { res with flags := a :: res.flags }
       else
         throw s!"Unknown flag: {a}"
@@ -95,6 +96,8 @@ private def printUsage : IO Unit := do
   IO.println "  patch-co <in_co> --out <out_co> [--cert-out FILE] [--isa FILE] [--json] [--no-lean]"
   IO.println "  audit-triton <triton_py_or_ttir_file> [--out DIR] [--check-large-tensor] [--json] [--no-lean]"
   IO.println "  audit-dsl-hl <triton_py_or_ttir_file> [--out DIR] [--dtype fp16|bf16|fp32] [--json] [--no-lean]"
+  IO.println "  emit-triton (--list | --all [--out DIR] | <kernel> --out FILE)"
+  IO.println "  verify-pipeline (<kernel> | --all) [--out DIR] [--ptx FILE] [--hw-spec FILE] [--json] [--no-lean]"
   IO.println "  audit-universal <ptx_s_or_co_file> [--hw-spec FILE] [--out DIR] [--json] [--no-lean]"
   IO.println "  audit-hopper <target_ptx_or_cu> [--out DIR] [--json] [--no-lean]"
   IO.println "  scan-hopper-corpus <corpus_dir> [--out DIR] [--report FILE] [--json-out FILE] [--label NAME] [--json] [--no-lean]"
@@ -622,6 +625,68 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         return if res.verdict == "PROVED" || res.verdict == "EMITTED" then 0 else 1
       catch err =>
         eprintln s!"[audit-universal] ERROR: {err}"
+        return 2
+
+  | "emit-triton" =>
+      let pa ← match parseCliArgs rest ["--out"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.hasFlag "--list" then
+        for vk in OpLean.Tile.allVerifiedTileKernels do
+          IO.println s!"{vk.config.name}  ({vk.mathTheoremName}; HBM passes {vk.hbmPassesOriginal} -> {vk.hbmPassesVerified})"
+        return 0
+      else if pa.hasFlag "--all" then
+        let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD (defaultOut / "verified_triton").toString)
+        let emitted ← emitVerifiedTileAll outDir
+        for (nm, path) in emitted do
+          IO.println s!"[oplean] EMIT-TRITON: {nm} -> {path}"
+        return 0
+      else if pa.pos.size == 1 then
+        let kName := pa.pos[0]!
+        let some vk := OpLean.Tile.findVerifiedTileKernel? kName
+          | eprintln s!"[emit-triton] Unknown VerifiedTileKernel: '{kName}'"; return 2
+        let outFile := System.FilePath.mk (pa.getOpt "--out" |>.getD (defaultOut / s!"{kName}.py").toString)
+        if let some p := outFile.parent then IO.FS.createDirAll p
+        IO.FS.writeFile outFile (emitVerifiedTileTritonPy vk)
+        IO.println s!"[oplean] EMIT-TRITON: {kName} -> {outFile}"
+        return 0
+      else
+        eprintln "emit-triton requires (--list | --all [--out DIR] | <kernel> [--out FILE])"
+        return 2
+
+  | "verify-pipeline" =>
+      let pa ← match parseCliArgs rest ["--out", "--ptx", "--hw-spec"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      let kernelOpt? : Option String :=
+        if pa.hasFlag "--all" then none
+        else if pa.pos.size == 1 then some pa.pos[0]!
+        else none
+      if !pa.hasFlag "--all" && pa.pos.size != 1 then
+        eprintln "verify-pipeline requires (<kernel> | --all) [--out DIR] [--ptx FILE] [--hw-spec FILE]"
+        return 2
+      let outDir := System.FilePath.mk (pa.getOpt "--out" |>.getD (defaultOut / "verified_pipeline").toString)
+      let ptx? := (pa.getOpt "--ptx").map System.FilePath.mk
+      let hwSpec? := (pa.getOpt "--hw-spec").map System.FilePath.mk
+      try
+        let (hlAudits, uniRes?) ← runVerifiedPipeline kernelOpt? outDir (!pa.hasFlag "--no-lean") repoRoot ptx? hwSpec?
+        if pa.hasFlag "--json" then
+          let jObj := Lean.Json.mkObj [
+            ("hl_audits", Lean.Json.arr (hlAudits.map (·.toJson))),
+            ("universal_audit", match uniRes? with | some u => u.toJson | none => Lean.Json.null)
+          ]
+          IO.println jObj.pretty
+        else
+          IO.println s!"[oplean] VERIFY-PIPELINE: {hlAudits.size} kernel(s) emitted & round-trip audited"
+          for r in hlAudits do
+            IO.println s!"  - {r.kernelName}: {r.verdict} (blocks={r.blockCount}, ops={r.opCount}, lean={r.leanChecked}, {formatFixed r.leanElapsedS 2}s)"
+            for f in r.findings do
+              IO.println s!"    [{f.code}] line {f.line}: {f.message}"
+          if let some u := uniRes? then
+            IO.println s!"  - PTX/ISA ({u.archName}): {u.verdict} (lean={u.leanChecked}, {formatFixed u.leanElapsedS 2}s)"
+        let hlFail := hlAudits.any (fun r => r.verdict != "PROVED" && r.verdict != "EMITTED")
+        let uniFail := match uniRes? with | some u => (u.verdict != "PROVED" && u.verdict != "EMITTED") | none => false
+        return if hlFail || uniFail then 1 else 0
+      catch err =>
+        eprintln s!"[verify-pipeline] ERROR: {err}"
         return 2
 
   | other =>

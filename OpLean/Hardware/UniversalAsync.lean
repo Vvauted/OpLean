@@ -242,9 +242,8 @@ def stepUniversalSafe (spec : HwSpec) (st : UState) (op : UAsyncOp) : Bool :=
       let asyncOk := (!isR || ((regMask &&& (st.allAsyncSmemWrites ||| st.mbarPendingSmem)) == 0)) &&
                      (!isW || ((regMask &&& st.allAsyncSmemReads) == 0))
       let epochOk :=
-        if isW then ((regMask &&& (st.smemEpochReads ||| st.smemEpochWrites)) == 0)
-        else if isR then ((regMask &&& st.smemEpochWrites) == 0)
-        else true
+        (!isW || ((regMask &&& st.smemEpochReads) == 0)) &&
+        (!isR || ((regMask &&& st.smemEpochWrites) == 0))
       asyncOk && epochOk
   | .mbarWait _ badParity =>
       !badParity && (st.mbarDeficitBytes == 0)
@@ -748,18 +747,22 @@ theorem stepUniversalSafe_mono {spec : HwSpec} {a b : UState} {op : UAsyncOp}
         | true =>
             simp only [Bool.not_true, Bool.false_or] at hasW ⊢
             exact u_disj_sub allSrSub hasW
-      have hepA : (if isW then (regMask &&& (a.smemEpochReads ||| a.smemEpochWrites)) == 0
-                   else if isR then (regMask &&& a.smemEpochWrites) == 0 else true) = true := by
-        cases isW with
-        | true =>
-            simp only [↓reduceIte] at hepoch ⊢
-            exact u_disj_sub (u_mask_ior her hew) hepoch
-        | false =>
-            cases isR with
-            | true =>
-                simp only [Bool.false_eq_true, ↓reduceIte] at hepoch ⊢
-                exact u_disj_sub hew hepoch
-            | false => rfl
+      have hepA : ((!isW || ((regMask &&& a.smemEpochReads) == 0)) &&
+                   (!isR || ((regMask &&& a.smemEpochWrites) == 0))) = true := by
+        obtain ⟨hepW, hepR⟩ := u_and_split hepoch
+        have hepWA : (!isW || ((regMask &&& a.smemEpochReads) == 0)) = true := by
+          cases isW with
+          | false => rfl
+          | true =>
+              simp only [Bool.not_true, Bool.false_or] at hepW ⊢
+              exact u_disj_sub her hepW
+        have hepRA : (!isR || ((regMask &&& a.smemEpochWrites) == 0)) = true := by
+          cases isR with
+          | false => rfl
+          | true =>
+              simp only [Bool.not_true, Bool.false_or] at hepR ⊢
+              exact u_disj_sub hew hepR
+        exact u_and_join hepWA hepRA
       exact u_and_join (u_and_join hasRA hasWA) hepA
 
 theorem stepUniversal_concretizes {c a : UState} (op : UAsyncOp)

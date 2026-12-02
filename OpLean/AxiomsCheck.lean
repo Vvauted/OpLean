@@ -320,3 +320,19 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Tile.hl_fp32_upcast_reduce_proved
 #print axioms OpLean.Tile.hl_zero_pad_tie_count_refuted
 #print axioms OpLean.Tile.hl_triton3_zero_fill_dot_proved
+
+-- Verified High-Level Tile DSL Exact ℝ Semantics & Certified Kernel Synthesis (VerifiedTileDsl):
+#print axioms OpLean.Tile.onlineLseCombine_assoc
+#print axioms OpLean.Tile.onlineLseCombine_invariant
+#print axioms OpLean.Tile.onlineLse_eval_eq_exact
+#print axioms OpLean.Tile.onlineLse_causal_shift_nonpos
+#print axioms OpLean.Tile.reverseSuffixSum_nonneg
+#print axioms OpLean.Tile.reverseSuffixSum_step
+#print axioms OpLean.Tile.centeredVar_nonneg
+#print axioms OpLean.Tile.centeredVar_shift_invariant
+#print axioms OpLean.Tile.centeredVar_const_zero
+#print axioms OpLean.Tile.gnBwdDot_split
+#print axioms OpLean.Tile.verifiedLogCumSumExp_hlSafe
+#print axioms OpLean.Tile.verifiedCumprodBackward_hlSafe
+#print axioms OpLean.Tile.verifiedGroupNormSilu_hlSafe
+#print axioms OpLean.Tile.verifiedGroupNormBackward_hlSafe

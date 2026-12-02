@@ -1700,6 +1700,64 @@ private def testHighLevelSemAndAuditDslHlLiveLean (repoRoot : System.FilePath) :
     assertEq ttirRes[1]!.verdict "PROVED" s!"safe_ttir_fp32_reduce PROVED: {ttirRes[1]!.leanOutput}"
     assertTrue ttirRes[1]!.leanChecked "safe_ttir_fp32_reduce leanChecked"
 
+private def testVerifiedTileDslEmitTritonAndRoundtripLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  IO.FS.withTempDir fun tmpDir => do
+    -- 1. Run Line 3 -> Line 1 proof-gated Triton emission & live Lean 4 round-trip audit
+    let (hlAudits, uniRes?) ← runVerifiedPipeline none (tmpDir / "verified_triton") true repoRoot none none
+    assertTrue uniRes?.isNone "runVerifiedPipeline without --ptx returns uniRes? = none"
+    assertEq hlAudits.size 5 "5 emitted @triton.jit functions audited (_oplean_lse_combine + 4 verified kernels)"
+    for r in hlAudits do
+      assertEq r.verdict "PROVED" s!"emitted verified kernel {r.kernelName} round-trip PROVED: {r.leanOutput}"
+      assertTrue r.leanChecked s!"emitted verified kernel {r.kernelName} leanChecked"
+
+    -- 2. Verify numerical/algorithmic fixes present in generated Triton source
+    let lcePy := emitVerifiedTileTritonPy OpLean.Tile.verifiedLogCumSumExp
+    let cpbPy := emitVerifiedTileTritonPy OpLean.Tile.verifiedCumprodBackward
+    let gnsPy := emitVerifiedTileTritonPy OpLean.Tile.verifiedGroupNormSilu
+    let gnbPy := emitVerifiedTileTritonPy OpLean.Tile.verifiedGroupNormBackward
+    assertTrue (lcePy.contains "_oplean_lse_combine" && lcePy.contains "tl.associative_scan")
+      "verifiedLogCumSumExp emits associative online LSE scan"
+    assertTrue (cpbPy.contains "reverse=True")
+      "verifiedCumprodBackward emits reverse suffix cumsum"
+    assertTrue (gnsPy.contains "tl.maximum(sum_sq_c * inv_group, 0.0)")
+      "verifiedGroupNormSilu emits centered clamped variance"
+    assertTrue (gnbPy.contains ".to(tl.float32)")
+      "verifiedGroupNormBackward promotes inputs to tl.float32 before reduction"
+
+    -- 3. Line 2 machine-ISA regression: consecutive shared stores in one write epoch + bar.sync PROVED,
+    --    while RAW without bar.sync remains refuted FAIL (lean=true) under nvidia_sm90a.json
+    let sm90Path := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
+    let okPtx := tmpDir / "smem_multi_write_ok.ptx"
+    IO.FS.writeFile okPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry smem_multi_write_ok() {",
+      "  st.shared.f32 [%r1], %f1;",
+      "  st.shared.f32 [%r2], %f2;",
+      "  bar.sync 0;",
+      "  ld.shared.f32 %f3, [%r1];",
+      "  ret;",
+      "}"
+    ])
+    let rOk ← auditUniversalFile okPtx sm90Path (tmpDir / "u_multi_ok") true repoRoot
+    assertEq rOk.verdict "PROVED" s!"multi-write shared epoch + bar.sync PROVED: {rOk.leanOutput}"
+    assertTrue rOk.leanChecked "multi-write shared epoch PROVED leanChecked"
+
+    let rawBugPtx := tmpDir / "smem_raw_bug.ptx"
+    IO.FS.writeFile rawBugPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry smem_raw_bug() {",
+      "  st.shared.f32 [%r1], %f1;",
+      "  ld.shared.f32 %f2, [%r1];",
+      "  ret;",
+      "}"
+    ])
+    let rBug ← auditUniversalFile rawBugPtx sm90Path (tmpDir / "u_raw_bug") true repoRoot
+    assertEq rBug.verdict "FAIL" s!"missing bar.sync RAW race refuted: {rBug.leanOutput}"
+    assertTrue rBug.leanChecked "missing bar.sync RAW race leanChecked"
+    assertTrue (rBug.findings.any (·.code == "UNIVERSAL_SHARED_EPOCH_RACE")) "RAW race flags UNIVERSAL_SHARED_EPOCH_RACE"
+
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
   ("test_xml_parser_roundtrip", testXmlParser),
@@ -1735,7 +1793,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_hopper_wgmma_cfg_audit_live_lean", testHopperWgmmaCfgAuditLiveLean),
   ("test_triton_sem_and_audit_triton_live_lean", testTritonSemAndAuditTritonLiveLean),
   ("test_universal_async_hw_spec_and_audit_live_lean", testUniversalAsyncHwSpecAndAuditLiveLean),
-  ("test_high_level_sem_and_audit_dsl_hl_live_lean", testHighLevelSemAndAuditDslHlLiveLean)
+  ("test_high_level_sem_and_audit_dsl_hl_live_lean", testHighLevelSemAndAuditDslHlLiveLean),
+  ("test_verified_tile_dsl_emit_triton_and_roundtrip_live_lean", testVerifiedTileDslEmitTritonAndRoundtripLiveLean)
 ]
 
 end OpLeanTool.Tests
