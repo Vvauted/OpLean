@@ -1,6 +1,6 @@
 # OpLean
 
-**OpLean v2: A Lean 4 verified self-healing and auto-optimizing GPU compiler — from exact `ℝ` operator mathematics and cost-guided equational rewrites down to multi-wave SIMT semantics, proof-gated `.co`/Triton compilation, and machine-code verification.**
+**OpLean: A Lean 4 verified GPU compiler and static verifier — separating high-level N-D tensor algorithms, exact `ℝ` mathematics, and `Complexity` proofs from automated low-level `s_waitcnt`, ABI, layout, realizability, and binary `.co` ELF64 proof discharge.**
 
 OpLean unifies the mathematical, architectural, and binary layers of GPU kernel engineering inside a single theorem prover. Every proof across the stack is checked directly by Lean 4's kernel with **zero `sorry`**, **zero `native_decide`**, and **zero external SMT solvers**.
 
@@ -27,11 +27,11 @@ OpLean unifies the mathematical, architectural, and binary layers of GPU kernel 
 │    • Schedule-universal multi-wave workgroup confluence (∀ NW! wave schedules)   │
 │    • Proof-gated ELF64 `.co` emission (`oplean emit-co`) -> live GPU execution   │
 ├──────────────────────────────────────────────────────────────────────────────────┤
-│ 5. OpLean v2 Self-Healing & Auto-Optimizing Tile Compiler (OpLean.Tile, Tool)    │
-│    • `MathTileIR` (12-combinator DAG) + 8 proved `VerifiedTileRewrite` rules     │
-│    • α-invariant `TileLift`, generic recursive `TileCodegen` & CEGR `oplean heal`│
-│    • Cost-guided `oplean optimize` gated by `HlKernelSafe` + L0 `.ptx`/`.co`     │
-│    • `HighLevelSem` / `TritonSem` Python AST & TTIR -> cyclic CFG proof tries    │
+│ 5. Strong High-Level IR & Automated Proof-Gap Discharge (OpLean.High, AutoVerify)│
+│    • N-D `StrongIR` (`TensorLayout`, `SmemTileSpec`, `forLoop`, `pipelinedLoop`) │
+│    • `Lowering` + `AutoVerify`: minimal `s_waitcnt` sync, ABI, layout & wave fit │
+│    • Vertical Roofline/Complexity transfer (`lowerHKernel_computeBound_iff`)     │
+│    • `HighLevelSem` / `TritonSem` static Python AST & TTIR -> cyclic CFG audits  │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │ 6. Universal Hardware & Machine Code    (OpLean.Hardware, Sync, AMDGPU, Tool)    │
 │    • JSON-parameterized `UniversalAsync` core on `.ptx`/`.s`/`.co` (NVIDIA & AMD)│
@@ -82,12 +82,12 @@ structure VerifiedKernel where
 - **Schedule-Universal Multi-Wave Semantics (`WorkgroupSem.lean`)** — Models `NW` wavefronts × `W` lanes sharing `BitVec 64`-addressed HBM and LDS, proving barrier-epoch confluence (`wgEpoch_*_confluent`) across all `NW!` wavefront schedules, IEEE-754 BF16→FP32 `v_wmma`/`v_mfma` arithmetic, fallthrough branch elision (`elideFallthrough_preserves_bvWgExec`), and byte-exact instruction + 64-byte `.kd` encoding (`EncodeSound`, `ElfDescriptorSound`).
 - **11 End-to-End Verified Kernels (`OpLean/Examples/`)** — Spanning CDNA3 (`gfx942`) and RDNA3 (`gfx1100`): `SwizzledTranspose` (single- & 4-wave `64×64`), `TiledMfmaGemm`, `FlashAttentionKernel`, `AllReduce`, `WmmaGemmRdna3`, multi-CTA ping-pong `TiledWmmaGemmRdna3` (**`7.71 TFLOPS`** bit-exact on **AMD Radeon RX 7900 XT** via [`hip_runner/`](hip_runner/README.md)), 8-wave `128×128×32` `IndustrialWmmaGemmRdna3` (`8×` HBM read sharing), and `FusedFmaReduceRdna3`.
 
-### 5. OpLean v2 Self-Healing & Auto-Optimizing Tile Compiler (`OpLean.Tile`, `OpLean.Hardware`, `OpLean.Sync`, `OpLean.AMDGPU`)
+### 5. Strong High-Level IR, Automated Proof-Gap Discharge & Static Verifiers (`OpLean.High`, `OpLean.Lang.AutoVerify`, `OpLean.Tile`, `OpLean.Hardware`, `OpLean.Sync`, `OpLean.AMDGPU`)
 
-OpLean v2 unifies exact `ℝ` equational rewriting, α-invariant AST lifting, generic recursive Triton codegen, and hardware synchronization verification ([`reports/oplean_v2_self_healing_compiler.md`](reports/oplean_v2_self_healing_compiler.md), [`reports/unified_verified_operator_pipeline.md`](reports/unified_verified_operator_pipeline.md)):
+OpLean cleanly separates authoring from low-level hardware proof obligations ([`reports/strong_ir_automated_proof_gap.md`](reports/strong_ir_automated_proof_gap.md)):
 
-- **Exact `ℝ` MathTileIR & Proved Rewrites (`TileIR.lean`, `VerifiedRewrite.lean`, `TileCodegen.lean`, `TileLift.lean`, `AutoPipeline.lean`)** — Represents tile operators as a 12-combinator DAG (`MathTileKernel`) with three single-source interpreters (`denoteReal : Fin n → ℝ`, `costModel : TileCost`, `lowerToHlSpecWithMap : HlKernelSpec`). Eight `VerifiedTileRewrite` rules are proved over exact `ℝ` (`applyChain_sound`), powering generic template-free Triton emission (`oplean emit-triton --tileir`), CEGR automated self-healing (`oplean heal`), and L2/L0-gated beam optimization (`oplean optimize`) with live Lean 4 equational (`by rfl` + `applyChain_sound`) and safety certificates, validated end-to-end on real buggy kernels from `FlagGems`, `SGLang`, and `Liger-Kernel`.
-- **Verified High-Level Tile DSL & Triton Emission (`VerifiedTileDsl.lean`, `VerifiedTileEmit.lean`, `oplean emit-triton`, `oplean verify-pipeline`)** — Couples exact `ℝ` mathematical theorems (`onlineLseCombine_assoc`, `onlineLse_eval_eq_exact`, `reverseSuffixSum_nonneg`, `centeredVar_shift_invariant`, `gnBwdDot_split`) with constructive `HlKernelSafe` certificates (`VerifiedTileKernel`) to emit self-contained `@triton.jit` kernels (`verified_logcumsumexp_kernel`, `verified_cumprod_backward_kernel`, `verified_group_norm_silu_kernel`, `verified_group_norm_backward_kernel`), round-trip them through `audit-dsl-hl`, and certify their Hopper `sm_90` PTX via `audit-universal`.
+- **Strong High-Level N-D IR & Complexity (`OpLean.High.StrongIR`, `OpLean.Kernels.NumericalLaws`, `OpLean.Lang.Complexity`)** — Kernel authors work purely with symbolic strided `TensorLayout`s, explicit staged/swizzled `SmemTileSpec`s, structured loops (`forLoop`, `pipelinedLoop`), and pure `ℝ`/`ℕ` theorems (`onlineLseCombine_assoc`, `onlineLse_eval_eq_exact`, `reverseSuffixSum_nonneg`, `centeredVar_shift_invariant`, `gnBwdDot_split`, `IsBigO_nat`, `IsLittleO_nat`, `IsBigO3`, `HIsComputeBound`).
+- **Automated Low-Level Proof Gap Discharge (`OpLean.Lang.AutoVerify`, `OpLean.High.Lowering`)** — `lowerHKernel` + `insertAutoSync` + `checkSyncAuto_sound` + `checkLayoutSafeBool_sound` + `checkAbiValidBool_sound` + `checkRealizableBool_sound` automatically pack AMDHSA kernargs, map registers, synthesize minimal hardware `s_waitcnt` schedules and `pingPong` invariants, transfer Roofline/complexity bounds (`lowerHKernel_io_flops_eq`, `lowerHKernel_ai_eq`, `lowerHKernel_computeBound_iff`), and emit certified ELF64 `.co` binaries via zero-touch `compileToVerifiedKernel` — or report structured `LowLevelDiag` errors (`LDS_OVERFLOW`, `LAYOUT_BANK_CONFLICT`, `SYNC_HAZARD`, `ABI_INVALID`, `REGISTER_OR_OCCUPANCY`) when budgets fail (`OpLean.High.Examples`).
 - **High-Level Algorithmic, Numerical & Spatial DSL Semantics (`HighLevelSem.lean`, `HighLevelAudit.lean`, `oplean audit-dsl-hl`)** — Compiles `@triton.jit` Python ASTs and MLIR `.ttir` (`tt.func`) modules into cyclic `HlKernelSpec` control-flow graphs strictly invariant under arbitrary identifier $\alpha$-renaming (`v0, v1, v2, ...`). Proves (`checkHlCfgTrieSafe_sound`) or constructively refutes (`checkHlFailPath_not_safe`) causal vs full-slice dependency cones (`HL_NONCAUSAL_SCAN_UNDERFLOW`, `HL_SCAN_SUBTRACTION_CANCELLATION`), log-base consistency (`HL_LOG_BASE_MISMATCH`), narrow `fp16`/`fp8` dynamic-width reductions (`HL_LOW_PRECISION_REDUCE_OVERFLOW`), uncentered unclamped `E[X^2] - E[X]^2` variance cancellation (`HL_NAIVE_VARIANCE_CANCELLATION`), Triton 3.x zero-fill pad-homomorphism (`HL_NONHOMOMORPHIC_PAD_REDUCE`), and multi-CTA `HlPidMask` store disjointness (`HL_CROSS_CTA_STORE_ALIASING`).
 
 - **High-Level Tile & Triton DSL Semantics (`TritonSem.lean`, `PythonAst.lean`, `oplean audit-triton`)** — Parses `@triton.jit` Python ASTs (and Triton MLIR `.ttir` `tt.func` modules) into cyclic `TileCfg` control-flow graphs with `if/else` diamonds and `for`/`while` (`scf.for`) back-edges, verifying symbolic non-divisible tail tiles `(M, N, K)`, contracted vs outer `tl.dot` axes, reduction padding identities (`other=` vs `tl.max` / `tl.min` / `tl.sum` / `tl.prod`), IEEE-754 `{0, ±finite, ±∞, NaN, uninit}` propagation, and `int32` vs `int64` pointer offsets (`checkTileCfgGridTriesSafe_mem_sound`, `checkTileCfgFailWitness_not_safe`).
@@ -104,27 +104,19 @@ Requires [elan](https://github.com/leanprover/elan) (automatically selects the p
 ```bash
 lake exe cache get   # optional: fetch prebuilt Mathlib4 cache
 lake build           # builds OpLean, OpLeanTool, oplean, oplean_emit, oplean_test
-lake test            # runs all 39 end-to-end regression tests
+lake test            # runs all 37 end-to-end regression tests
 lake env lean OpLean/AxiomsCheck.lean
 ```
 
 ### CLI Overview (`oplean`)
 
 ```bash
-# 1. Self-heal buggy Triton kernels, optimize costs, or emit generic TileIR kernels:
-.lake/build/bin/oplean heal path/to/buggy.py --out /tmp/healed.py --json
-.lake/build/bin/oplean optimize path/to/kernel.py --out /tmp/opt.py [--ptx kernel.ptx] --json
-.lake/build/bin/oplean optimize path/to/kernel.co --out /tmp/opt.co --json
-.lake/build/bin/oplean emit-triton --tileir --all --out /tmp/tileir_triton
-.lake/build/bin/oplean emit-triton --all --out /tmp/verified_triton
-.lake/build/bin/oplean verify-pipeline --all --out /tmp/verified_triton
-
-# 2. Audit high-level @triton.jit (.py / .ttir) kernels & machine-ISA (.ptx / .s / .co) synchronization:
+# 1. Audit high-level @triton.jit (.py / .ttir) kernels & machine-ISA (.ptx / .s / .co) synchronization:
 .lake/build/bin/oplean audit-dsl-hl path/to/kernel.py
 .lake/build/bin/oplean audit-triton path/to/kernel.py
 .lake/build/bin/oplean audit-universal path/to/kernel.ptx --hw-spec specs/hardware/nvidia_sm90a.json
 
-# 3. Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries from VerifiedKernel specs:
+# 2. Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries from VerifiedKernel specs:
 .lake/build/bin/oplean emit-co --list
 .lake/build/bin/oplean emit-co --all --out /tmp/verified_co --manifest /tmp/verified_co/manifest.json
 
@@ -153,18 +145,19 @@ lake env lean OpLean/AxiomsCheck.lean
 OpLean/
 ├── Core/          # HardwareCost algebra, Roofline arithmetic intensity, SIMT core IR
 ├── Layout/        # 2D affine layouts, 128B sector coalescing, XOR swizzle zero-conflict proofs
-├── Kernels/       # Certified FlashAttention (online softmax), Tiled GEMM, and Transpose
+├── Kernels/       # Certified FlashAttention, Tiled GEMM, Transpose, and NumericalLaws
 ├── Opt/           # Granlund-Montgomery fast div/mod, LDG.128 vectorization, fusion, pipelining
-├── Tile/          # High-level Triton / Tile-IR & algebraic/numerical DSL semantics, witnesses & verifiers
+├── High/          # StrongIR (N-D tensor/loop/SMEM), Lowering compiler & verified evolutions
+├── Tile/          # High-level Triton / Tile-IR & algebraic/numerical DSL semantics & verifiers
 ├── Hardware/      # JSON-parameterized UniversalAsync hardware core (queues, mbarrier, epochs)
 ├── Sync/          # Hopper/Blackwell multi-stage TMA + WGMMA/UMMA mbarrier & cyclic CFG verifiers
 ├── Machine/       # Warp-level SIMT operational machine & cost-annotated execution
-├── Lang/          # `roof_kernel` DSL, WP tactics, BitVec64/IEEE-754 & multi-wave WG semantics
+├── Lang/          # `roof_kernel` DSL, `AutoVerify`, Complexity, BitVec64 & multi-wave WG semantics
 ├── AMDGPU/        # CDNA3/CDNA4/RDNA3 ISA specs, codecs, lifters, binary patcher & scalar pruner
 ├── Examples/      # 11 end-to-end VerifiedKernel implementations (CDNA3 & RDNA3)
 ├── EmitVerified.lean # Proof-gated ELF64 `.co` emitter entrypoint (`oplean_emit`)
 └── AxiomsCheck.lean  # `#print axioms` audit across all exported theorems
-OpLeanTool/        # CLI (`oplean`), α-invariant TileLift/TileCodegen/AutoPipeline, frontends, 39-test suite
+OpLeanTool/        # CLI (`oplean`), ELF64 `.co` emitter, Python/TTIR/ISA frontends, 37-test suite
 hip_runner/        # Standalone C++17 HIP host runner for executing emitted `.co` on ROCm GPUs
 kernels/           # Reference HIP & CUDA SM90 comparison kernels
 specs/             # Parameterized GPU hardware specs (`hardware/`) & official XML ISA tables (`amdgpu/`)

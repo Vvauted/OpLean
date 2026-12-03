@@ -1,0 +1,217 @@
+/-
+Copyright (c) 2026 OpLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+module
+
+public import OpLean.Lang.Complexity
+
+/-!
+# Strong Structured High-Level GPU IR (`OpLean.High.StrongIR`)
+
+Expressive N-D tensor + loop + memory-hierarchy IR separating concerns cleanly across abstraction
+layers:
+* **Author / Agent surface**: writes multi-dimensional `TensorLayout`s, explicit `SmemTileSpec`
+  (with stage counts & `GSwizzle` bank discipline), structured loops (`forLoop`, `pipelinedLoop`),
+  and tensor compute (`tileMap`, `tileContract`, `tileReduce`, `tileScan`) directly in `HKernel`,
+  proving high-level functional specs (`SpecProp`), exact `hKernelCost` bounds, and asymptotic
+  `OpLean.Lang.Complexity` (`IsBigO_nat`, `IsLittleO_nat`, `IsBigO3`, `HIsComputeBound`).
+* **Compiler (`OpLean.High.Lowering`) + `AutoVerify`**: automatically handles physical register
+  allocation, AMDHSA ABI packing, minimal `s_waitcnt` sync synthesis, `GSyncTripleArch` loop/ping-pong
+  invariants, `GLayoutSafe`, `GAbiValid`, `GRealizable`, and cost/complexity transfer proofs.
+-/
+
+@[expose] public section
+
+namespace OpLean.High
+
+open OpLean.Lang
+
+/-- N-dimensional symbolic strided global tensor layout descriptor. -/
+structure TensorLayout where
+  name : String
+  dims : List GDimExpr
+  strides : List GDimExpr
+  elemBytes : Nat := 4
+  readOnly : Bool := false
+  deriving Repr, DecidableEq, Inhabited
+
+/-- On-chip shared-memory (LDS/SMEM) staged tile descriptor with explicit swizzle discipline. -/
+structure SmemTileSpec where
+  id : Nat
+  name : String
+  rows : Nat
+  cols : Nat
+  elemBytes : Nat := 4
+  stages : Nat := 1
+  swizzle : GSwizzle := .xorSwizzle 3 3
+  offsetBytes : Nat := 0
+  deriving Repr, DecidableEq, Inhabited
+
+namespace SmemTileSpec
+
+def singleStageBytes (s : SmemTileSpec) : Nat :=
+  s.rows * s.cols * s.elemBytes
+
+def byteSize (s : SmemTileSpec) : Nat :=
+  s.singleStageBytes * s.stages
+
+def stageOffset (s : SmemTileSpec) (stageIdx : Nat) : Nat :=
+  s.offsetBytes + stageIdx * s.singleStageBytes
+
+/-- Bank-conflict replay penalty implied by the high-level swizzle schedule.
+`xorSwizzle` and non-zero `padded` layouts achieve `0` replays; `linear` layouts induce replays. -/
+def bankReplays (s : SmemTileSpec) : Nat :=
+  match s.swizzle with
+  | .xorSwizzle _ _ => 0
+  | .padded _ pad => if pad == 0 then 31 else 0
+  | .linear _ => 31
+
+end SmemTileSpec
+
+def lookupSmemTile (smems : List SmemTileSpec) (id : Nat) : SmemTileSpec :=
+  (smems.find? (·.id == id)).getD { id := id, name := "default", rows := 8, cols := 8 }
+
+/-- Logical high-level tile register class decoupled from physical hardware register allocation. -/
+structure TileReg where
+  id : Nat
+  isAccum : Bool := false
+  dwords : Nat := 1
+  deriving Repr, DecidableEq, Inhabited
+
+namespace TileReg
+
+@[inline] def vec (id : Nat) (dwords : Nat := 1) : TileReg := ⟨id, false, dwords⟩
+@[inline] def acc (id : Nat) (dwords : Nat := 4) : TileReg := ⟨id, true, dwords⟩
+
+end TileReg
+
+/-- Elementwise / scalar-vector compute operations on tiles. -/
+inductive HMapOp where
+  | mov
+  | add
+  | mul
+  | fma
+  | exp
+  | xor
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Tensor-core contraction kind. -/
+inductive HContractKind where
+  | mfmaBf16 (m n k : Nat) (mnemonic : String := "v_mfma_f32_16x16x16_bf16")
+  | wmmaBf16 (m n k : Nat) (mnemonic : String := "v_wmma_f32_16x16x16_bf16")
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Structured intra-tile reduction kind. -/
+inductive HReduceKind where
+  | sum
+  | max
+  | onlineLse
+  | centeredVar
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Structured intra-tile causal / reverse scan kind. -/
+inductive HScanKind where
+  | cumsumFwd
+  | cumsumRev
+  | onlineLseScan
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Structured loop, grid, memory-hierarchy, and compute AST for high-level GPU algorithms. -/
+inductive HStmt where
+  | skip
+  | seq (s₁ s₂ : HStmt)
+  | parGrid (tag : String) (gridDims : List GDimExpr) (wavesPerCta : Nat) (body : HStmt)
+  | forLoop (tag : String) (iterId : Nat) (trips : GDimExpr) (body : HStmt)
+  | pipelinedLoop (tag : String) (iterId : Nat) (halfTrips : GDimExpr)
+      (prolog stage0 stage1 epilog : HStmt)
+  | condBranch (tag : String) (condId : Nat) (thenBr elseBr : HStmt)
+  | loadTile (dst : TileReg) (tensorId tileElems tx : Nat) (width : GWidth := .b32)
+  | storeTile (src : TileReg) (tensorId tileElems tx : Nat) (width : GWidth := .b32)
+  | stageToSmem (smemId : Nat) (src : TileReg) (stageIdx : Nat := 0) (width : GWidth := .b32)
+  | loadFromSmem (dst : TileReg) (smemId : Nat) (stageIdx : Nat := 0) (width : GWidth := .b32)
+  | tileMap (dst : TileReg) (op : HMapOp) (srcs : List TileReg) (flopsPerLane : Nat := 1)
+  | tileContract (accDst srcA srcB accSrc : TileReg) (kind : HContractKind)
+  | tileReduce (dst src : TileReg) (kind : HReduceKind) (flopsPerLane : Nat := 1)
+  | tileScan (dst src : TileReg) (kind : HScanKind) (flopsPerLane : Nat := 2)
+  | syncThreads
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Fold a list of grid-axis expressions into total workgroup count. -/
+def gridCtaCount (dims : List GDimExpr) : GDimExpr :=
+  match dims with
+  | [] => .const 1
+  | [d] => d
+  | d :: rest => .mul d (gridCtaCount rest)
+
+/-- Complete structured high-level kernel declaration. -/
+structure HKernel where
+  name : String
+  arch : String := "gfx942"
+  dimParams : List String := []
+  tensors : List TensorLayout := []
+  u32Params : List String := []
+  smemTiles : List SmemTileSpec := []
+  minWaves : Nat := 1
+  blockDim : Nat × Nat × Nat := (64, 1, 1)
+  body : HStmt
+  deriving Repr, DecidableEq, Inhabited
+
+-- ===========================================================================
+-- Exact First-Class HardwareCost & Roofline Semantics on `HStmt` / `HKernel`
+-- ===========================================================================
+
+/-- Exact symbolic `HardwareCost` semantics of structured `HStmt` under parameter env `env`. -/
+def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → HardwareCost
+  | .skip => HardwareCost.zero
+  | .seq s₁ s₂ => HardwareCost.seq (hStmtCost env smems s₁) (hStmtCost env smems s₂)
+  | .parGrid _ gridDims waves body =>
+      HardwareCost.parN ((gridCtaCount gridDims).eval env)
+        (HardwareCost.parN waves (hStmtCost env smems body))
+  | .forLoop _ _ trips body =>
+      HardwareCost.repeatN (trips.eval env) (hStmtCost env smems body)
+  | .pipelinedLoop _ _ halfTrips prolog stage0 stage1 epilog =>
+      HardwareCost.seq (hStmtCost env smems prolog)
+        (HardwareCost.seq
+          (HardwareCost.repeatN (halfTrips.eval env)
+            (HardwareCost.seq (hStmtCost env smems stage0) (hStmtCost env smems stage1)))
+          (hStmtCost env smems epilog))
+  | .condBranch _ _ t e =>
+      HardwareCost.maxCost (hStmtCost env smems t) (hStmtCost env smems e)
+  | .loadTile _ _ elems tx _ =>
+      { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
+  | .storeTile _ _ elems tx _ =>
+      { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := tx, span := 1 }
+  | .stageToSmem smemId _ _ _ =>
+      let r := (lookupSmemTile smems smemId).bankReplays
+      { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
+  | .loadFromSmem _ smemId _ _ =>
+      let r := (lookupSmemTile smems smemId).bankReplays
+      { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
+  | .tileMap _ _ _ flopsPerLane =>
+      { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
+  | .tileContract _ _ _ _ kind =>
+      match kind with
+      | .mfmaBf16 m n k _ | .wmmaBf16 m n k _ =>
+          { HardwareCost.zero with flops := 2 * m * n * k, span := 1 }
+  | .tileReduce _ _ _ flopsPerLane =>
+      { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
+  | .tileScan _ _ _ flopsPerLane =>
+      { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
+  | .syncThreads =>
+      { HardwareCost.zero with syncBarriers := 1, span := 1 }
+
+/-- Total `HardwareCost` of an `HKernel`. -/
+def hKernelCost (hk : HKernel) (env : String → Nat) : HardwareCost :=
+  hStmtCost env hk.smemTiles hk.body
+
+/-- Roofline arithmetic intensity (FLOPs per HBM byte transferred) of an `HKernel`. -/
+noncomputable def hKernelAI (hk : HKernel) (env : String → Nat) (elemBytes : Nat) : ℝ :=
+  arithmeticIntensity (hKernelCost hk env) elemBytes
+
+/-- Compute-boundness predicate at Roofline ridge point `ridge`. -/
+def HIsComputeBound (hk : HKernel) (env : String → Nat) (elemBytes : Nat) (ridge : ℝ) : Prop :=
+  ridge ≤ hKernelAI hk env elemBytes
+
+end OpLean.High

@@ -321,40 +321,31 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Tile.hl_zero_pad_tie_count_refuted
 #print axioms OpLean.Tile.hl_triton3_zero_fill_dot_proved
 
--- Verified High-Level Tile DSL Exact ℝ Semantics & Certified Kernel Synthesis (VerifiedTileDsl):
-#print axioms OpLean.Tile.onlineLseCombine_assoc
-#print axioms OpLean.Tile.onlineLseCombine_invariant
-#print axioms OpLean.Tile.onlineLse_eval_eq_exact
-#print axioms OpLean.Tile.onlineLse_causal_shift_nonpos
-#print axioms OpLean.Tile.reverseSuffixSum_nonneg
-#print axioms OpLean.Tile.reverseSuffixSum_step
-#print axioms OpLean.Tile.centeredVar_nonneg
-#print axioms OpLean.Tile.centeredVar_shift_invariant
-#print axioms OpLean.Tile.centeredVar_const_zero
-#print axioms OpLean.Tile.gnBwdDot_split
-#print axioms OpLean.Tile.verifiedLogCumSumExp_hlSafe
-#print axioms OpLean.Tile.verifiedCumprodBackward_hlSafe
-#print axioms OpLean.Tile.verifiedGroupNormSilu_hlSafe
-#print axioms OpLean.Tile.verifiedGroupNormBackward_hlSafe
+-- Exact Real Numerical Stability & Algebraic Operator Laws (OpLean.Kernels.NumericalLaws):
+#print axioms OpLean.Kernels.onlineLseCombine_assoc
+#print axioms OpLean.Kernels.onlineLseCombine_invariant
+#print axioms OpLean.Kernels.onlineLse_eval_eq_exact
+#print axioms OpLean.Kernels.onlineLse_causal_shift_nonpos
+#print axioms OpLean.Kernels.reverseSuffixSum_nonneg
+#print axioms OpLean.Kernels.reverseSuffixSum_step
+#print axioms OpLean.Kernels.centeredVar_nonneg
+#print axioms OpLean.Kernels.centeredVar_shift_invariant
+#print axioms OpLean.Kernels.centeredVar_const_zero
+#print axioms OpLean.Kernels.gnBwdDot_split
 
--- Unified MathTileIR (OpLean.Tile.TileIR):
-#print axioms OpLean.Tile.tileLogCumSumExp_hlSafe
-#print axioms OpLean.Tile.tileCumprodBackward_hlSafe
-#print axioms OpLean.Tile.tileGroupNormSilu_hlSafe
-#print axioms OpLean.Tile.tileGroupNormBackward_hlSafe
-#print axioms OpLean.Tile.tileFusedResidualRmsNorm_hlSafe
-#print axioms OpLean.Tile.tileOnlineSoftmax_hlSafe
-
--- Proof-Carrying Verified Rewrite Engine (OpLean.Tile.VerifiedRewrite):
-#print axioms OpLean.Tile.applyOnce_sound
-#print axioms OpLean.Tile.applyEverywhere_sound
-#print axioms OpLean.Tile.applyChain_sound
-#print axioms OpLean.Tile.fuseInputExpr_sound
-#print axioms OpLean.Tile.rw_noncausal_lse_to_online_scan
-#print axioms OpLean.Tile.rw_suffix_sub_to_reverse_scan
-#print axioms OpLean.Tile.rw_naive_var_to_centered_var
-#print axioms OpLean.Tile.rw_narrow_sum_upcast_fp32
-#print axioms OpLean.Tile.rw_unmasked_eq_pad_guard
-#print axioms OpLean.Tile.rw_fuse_map_map
-#print axioms OpLean.Tile.rw_fuse_norm_act
-#print axioms OpLean.Tile.rw_cse_let_share
+-- Automated Low-Level Proof Gap Discharge & Strong High-Level IR (AutoVerify, Lowering, Examples):
+#print axioms OpLean.Lang.insertAutoSync_preserves_io_flops
+#print axioms OpLean.Lang.checkSyncAuto_sound
+#print axioms OpLean.Lang.checkLayoutSafeBool_sound
+#print axioms OpLean.Lang.checkAbiValidBool_sound
+#print axioms OpLean.Lang.checkRealizableBool_sound
+#print axioms OpLean.High.lowerHStmtRaw_io_flops_eq
+#print axioms OpLean.High.lowerHKernel_io_flops_eq
+#print axioms OpLean.High.lowerHKernel_ai_eq
+#print axioms OpLean.High.lowerHKernel_computeBound_iff
+#print axioms OpLean.High.Examples.fusedResidualRmsNorm_high_spec
+#print axioms OpLean.High.Examples.fusedResidualRmsNormVerified
+#print axioms OpLean.High.Examples.doubleBufSwizzledGemm_high_spec
+#print axioms OpLean.High.Examples.doubleBufSwizzledGemmVerified
+#print axioms OpLean.High.Examples.oversizedLdsGemm_diagnosed
+#print axioms OpLean.High.Examples.linearConflictGemm_diagnosed

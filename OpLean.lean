@@ -11,12 +11,10 @@ public import OpLean.Sync.MBarrier
 public import OpLean.Sync.HopperCfg
 public import OpLean.Tile.TritonSem
 public import OpLean.Tile.HighLevelSem
-public import OpLean.Tile.TileIR
-public import OpLean.Tile.VerifiedTileDsl
-public import OpLean.Tile.VerifiedRewrite
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
+public import OpLean.Kernels.NumericalLaws
 public import OpLean.Kernels.Transpose
 public import OpLean.Kernels.TiledGemm
 public import OpLean.Kernels.TiledGemmExec
@@ -48,6 +46,7 @@ public import OpLean.Lang.Cost
 public import OpLean.Lang.Complexity
 public import OpLean.Lang.Sync
 public import OpLean.Lang.Layout
+public import OpLean.Lang.AutoVerify
 public import OpLean.Lang.CompileSound
 public import OpLean.Lang.MachineSemCore
 public import OpLean.Lang.MachineSem
@@ -74,3 +73,6 @@ public import OpLean.Examples.TiledWmmaGemmRdna3
 public import OpLean.Examples.IndustrialWmmaGemmRdna3
 public import OpLean.Examples.SwizzledTransposeMultiWaveRdna3
 public import OpLean.Examples.FusedFmaReduceRdna3
+public import OpLean.High.StrongIR
+public import OpLean.High.Lowering
+public import OpLean.High.Examples

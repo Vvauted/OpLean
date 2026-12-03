@@ -30,14 +30,19 @@ import OpLean.Examples.TiledWmmaGemmRdna3
 import OpLean.Examples.IndustrialWmmaGemmRdna3
 import OpLean.Examples.SwizzledTransposeMultiWaveRdna3
 import OpLean.Examples.FusedFmaReduceRdna3
-import OpLean.Tile.TileIR
-import OpLean.Tile.VerifiedRewrite
+import OpLean.Lang.AutoVerify
+import OpLean.High.StrongIR
+import OpLean.High.Lowering
+import OpLean.High.Examples
+import OpLeanTool.AmdgpuCoEmitter
 import OpLeanTool
 
 namespace OpLeanTool.Tests
 
 open OpLean.AMDGPU
 open OpLean.Lang
+open OpLean.High
+open OpLean.High.Examples
 
 private def assertTrue (cond : Bool) (msg : String) : IO Unit := do
   if !cond then
@@ -1483,6 +1488,38 @@ private def testUniversalAsyncHwSpecAndAuditLiveLean (repoRoot : System.FilePath
     assertEq rMarlinOk.verdict "PROVED" s!"Marlin PTX with release.gpu PROVED: {rMarlinOk.leanOutput}"
     assertTrue rMarlinOk.leanChecked "Marlin PTX PROVED leanChecked"
 
+    -- 5. Consecutive shared stores in one write epoch + bar.sync PROVED, RAW without bar.sync FAIL
+    let okMultiPtx := tmpDir / "smem_multi_write_ok.ptx"
+    IO.FS.writeFile okMultiPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry smem_multi_write_ok() {",
+      "  st.shared.f32 [%r1], %f1;",
+      "  st.shared.f32 [%r2], %f2;",
+      "  bar.sync 0;",
+      "  ld.shared.f32 %f3, [%r1];",
+      "  ret;",
+      "}"
+    ])
+    let rMultiOk ← auditUniversalFile okMultiPtx sm90Path (tmpDir / "u_multi_ok") true repoRoot
+    assertEq rMultiOk.verdict "PROVED" s!"multi-write shared epoch + bar.sync PROVED: {rMultiOk.leanOutput}"
+    assertTrue rMultiOk.leanChecked "multi-write shared epoch PROVED leanChecked"
+
+    let rawBugPtx := tmpDir / "smem_raw_bug.ptx"
+    IO.FS.writeFile rawBugPtx (String.intercalate "\n" [
+      ".version 8.5",
+      ".target sm_90a",
+      ".visible .entry smem_raw_bug() {",
+      "  st.shared.f32 [%r1], %f1;",
+      "  ld.shared.f32 %f2, [%r1];",
+      "  ret;",
+      "}"
+    ])
+    let rRawBug ← auditUniversalFile rawBugPtx sm90Path (tmpDir / "u_raw_bug") true repoRoot
+    assertEq rRawBug.verdict "FAIL" s!"missing bar.sync RAW race refuted: {rRawBug.leanOutput}"
+    assertTrue rRawBug.leanChecked "missing bar.sync RAW race leanChecked"
+    assertTrue (rRawBug.findings.any (·.code == "UNIVERSAL_SHARED_EPOCH_RACE")) "RAW race flags UNIVERSAL_SHARED_EPOCH_RACE"
+
 private def testHighLevelSemAndAuditDslHlLiveLean (repoRoot : System.FilePath) : IO Unit := do
   IO.FS.withTempDir fun tmpDir => do
     -- 1. Live Lean 4 Python `@triton.jit` suite covering all 6 high-level bug/proof pairs
@@ -1702,297 +1739,85 @@ private def testHighLevelSemAndAuditDslHlLiveLean (repoRoot : System.FilePath) :
     assertEq ttirRes[1]!.verdict "PROVED" s!"safe_ttir_fp32_reduce PROVED: {ttirRes[1]!.leanOutput}"
     assertTrue ttirRes[1]!.leanChecked "safe_ttir_fp32_reduce leanChecked"
 
-private def testVerifiedTileDslEmitTritonAndRoundtripLiveLean (repoRoot : System.FilePath) : IO Unit := do
+private def testAutoverifySoundnessAndDiagnostics (_repoRoot : System.FilePath) : IO Unit := do
+  -- 1. Automatic `insertAutoSync` repairs unsynchronized RAW schedules while preserving I/O & FLOPs
+  let v4 := GRegSpan.v 4 1
+  let v5 := GRegSpan.v 5 1
+  let rawSchedule : GStmt :=
+    .seq (.sLoad 4 2 0 0)
+      (.seq (.globalLoad v4 2 4 0 .b32 2 64)
+        (.seq (.valu v5 .add [GRegSpan.v 4 1, GRegSpan.v 4 1] 1)
+              (.globalStore v5 2 4 0 .b32 2 64)))
+  assertTrue (checkSyncAuto "gfx942" emptyAbs rawSchedule).isNone
+    "unsynchronized schedule fails checkSyncAuto"
+  let synced := insertAutoSync "gfx942" rawSchedule
+  assertTrue (checkSyncAuto "gfx942" emptyAbs synced).isSome
+    "insertAutoSync output passes checkSyncAuto"
+  let cRaw := stmtCost (fun _ => 1) rawSchedule
+  let cSync := stmtCost (fun _ => 1) synced
+  assertEq cSync.hbmReadElems cRaw.hbmReadElems "insertAutoSync preserves hbmReadElems"
+  assertEq cSync.hbmWriteElems cRaw.hbmWriteElems "insertAutoSync preserves hbmWriteElems"
+  assertEq cSync.flops cRaw.flops "insertAutoSync preserves flops"
+
+  -- 2. Auto-discharging bool checkers agree with VerifiedKernel lowering
+  let gkFused := lowerHKernel fusedResidualRmsNormHK
+  assertTrue (checkLayoutSafeBool gkFused.body) "fusedResidualRmsNormHK layout safe"
+  assertTrue (checkAbiValidBool gkFused) "fusedResidualRmsNormHK ABI valid"
+  assertTrue (checkRealizableBool gkFused fusedResidualRmsNormHK.minWaves) "fusedResidualRmsNormHK realizable"
+  assertEq (diagnoseKernel gkFused fusedResidualRmsNormHK.minWaves) [] "fusedResidualRmsNormHK zero diags"
+
+  -- 3. Negative hardware diagnostics: LDS overflow and unswizzled bank conflict
+  let ovDiags := diagnoseKernel (lowerHKernel oversizedLdsGemmHK) oversizedLdsGemmHK.minWaves
+  assertTrue (ovDiags.any (·.code == "LDS_OVERFLOW")) "oversizedLdsGemmHK flagged LDS_OVERFLOW"
+  let lcDiags := diagnoseKernel (lowerHKernel linearConflictGemmHK) linearConflictGemmHK.minWaves
+  assertTrue (lcDiags.any (·.code == "LAYOUT_BANK_CONFLICT")) "linearConflictGemmHK flagged LAYOUT_BANK_CONFLICT"
+
+private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  -- 1. High-level cost comparisons & Roofline gains match lowered physical kernels
+  let envRms := rmsnormEnv 8 16
+  let cUnfused := hKernelCost unfusedResidualRmsNormHK envRms
+  let cFused := hKernelCost fusedResidualRmsNormHK envRms
+  assertEq (cFused.hbmTotalElems * 7) (cUnfused.hbmTotalElems * 3) "fused RMSNorm 7/3 HBM reduction"
+  assertEq cFused.flops cUnfused.flops "fused RMSNorm FLOPs preserved"
+  let cFusedLow := stmtCost envRms (lowerHKernel fusedResidualRmsNormHK).body
+  assertEq cFusedLow.hbmTotalElems cFused.hbmTotalElems "lowerHKernel preserves HBM total elems"
+  assertEq cFusedLow.flops cFused.flops "lowerHKernel preserves FLOPs"
+
+  let envGemm := gemmEnv 4 4 8
+  let cGemm := hKernelCost doubleBufSwizzledGemmHK envGemm
+  assertEq cGemm.smemExtraReplays 0 "doubleBufSwizzledGemm zero SMEM bank replays"
+  let cGemmLow := stmtCost envGemm (lowerHKernel doubleBufSwizzledGemmHK).body
+  assertEq cGemmLow.flops cGemm.flops "doubleBufSwizzledGemm lowerHKernel preserves FLOPs"
+  assertEq cGemmLow.hbmReadElems cGemm.hbmReadElems "doubleBufSwizzledGemm lowerHKernel preserves HBM reads"
+
+  -- 2. Emit real CDNA3 `.co` ELF64 binaries directly from zero-touch VerifiedKernels and run live binary audit
+  let cdna3IsaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let dec ← loadCdna3XmlDecoder cdna3IsaPath
   IO.FS.withTempDir fun tmpDir => do
-    -- 1. Run Line 3 -> Line 1 proof-gated Triton emission & live Lean 4 round-trip audit
-    let (hlAudits, uniRes?) ← runVerifiedPipeline none (tmpDir / "verified_triton") true repoRoot none none
-    assertTrue uniRes?.isNone "runVerifiedPipeline without --ptx returns uniRes? = none"
-    assertEq hlAudits.size 5 "5 emitted @triton.jit functions audited (_oplean_lse_combine + 4 verified kernels)"
-    for r in hlAudits do
-      assertEq r.verdict "PROVED" s!"emitted verified kernel {r.kernelName} round-trip PROVED: {r.leanOutput}"
-      assertTrue r.leanChecked s!"emitted verified kernel {r.kernelName} leanChecked"
-
-    -- 2. Verify numerical/algorithmic fixes present in generated Triton source
-    let lcePy := emitVerifiedTileTritonPy OpLean.Tile.verifiedLogCumSumExp
-    let cpbPy := emitVerifiedTileTritonPy OpLean.Tile.verifiedCumprodBackward
-    let gnsPy := emitVerifiedTileTritonPy OpLean.Tile.verifiedGroupNormSilu
-    let gnbPy := emitVerifiedTileTritonPy OpLean.Tile.verifiedGroupNormBackward
-    assertTrue (lcePy.contains "_oplean_lse_combine" && lcePy.contains "tl.associative_scan")
-      "verifiedLogCumSumExp emits associative online LSE scan"
-    assertTrue (cpbPy.contains "reverse=True")
-      "verifiedCumprodBackward emits reverse suffix cumsum"
-    assertTrue (gnsPy.contains "tl.maximum(sum_sq_c * inv_group, 0.0)")
-      "verifiedGroupNormSilu emits centered clamped variance"
-    assertTrue (gnbPy.contains ".to(tl.float32)")
-      "verifiedGroupNormBackward promotes inputs to tl.float32 before reduction"
-
-    -- 3. Line 2 machine-ISA regression: consecutive shared stores in one write epoch + bar.sync PROVED,
-    --    while RAW without bar.sync remains refuted FAIL (lean=true) under nvidia_sm90a.json
-    let sm90Path := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
-    let okPtx := tmpDir / "smem_multi_write_ok.ptx"
-    IO.FS.writeFile okPtx (String.intercalate "\n" [
-      ".version 8.5",
-      ".target sm_90a",
-      ".visible .entry smem_multi_write_ok() {",
-      "  st.shared.f32 [%r1], %f1;",
-      "  st.shared.f32 [%r2], %f2;",
-      "  bar.sync 0;",
-      "  ld.shared.f32 %f3, [%r1];",
-      "  ret;",
-      "}"
-    ])
-    let rOk ← auditUniversalFile okPtx sm90Path (tmpDir / "u_multi_ok") true repoRoot
-    assertEq rOk.verdict "PROVED" s!"multi-write shared epoch + bar.sync PROVED: {rOk.leanOutput}"
-    assertTrue rOk.leanChecked "multi-write shared epoch PROVED leanChecked"
-
-    let rawBugPtx := tmpDir / "smem_raw_bug.ptx"
-    IO.FS.writeFile rawBugPtx (String.intercalate "\n" [
-      ".version 8.5",
-      ".target sm_90a",
-      ".visible .entry smem_raw_bug() {",
-      "  st.shared.f32 [%r1], %f1;",
-      "  ld.shared.f32 %f2, [%r1];",
-      "  ret;",
-      "}"
-    ])
-    let rBug ← auditUniversalFile rawBugPtx sm90Path (tmpDir / "u_raw_bug") true repoRoot
-    assertEq rBug.verdict "FAIL" s!"missing bar.sync RAW race refuted: {rBug.leanOutput}"
-    assertTrue rBug.leanChecked "missing bar.sync RAW race leanChecked"
-    assertTrue (rBug.findings.any (·.code == "UNIVERSAL_SHARED_EPOCH_RACE")) "RAW race flags UNIVERSAL_SHARED_EPOCH_RACE"
-
-private def tileKernelStructEq (a b : OpLean.Tile.MathTileKernel) : Bool :=
-  a.gridAxes == b.gridAxes &&
-  a.paramCount == b.paramCount &&
-  a.tensors.length == b.tensors.length &&
-  a.outputs.length == b.outputs.length &&
-  (List.zip a.outputs b.outputs).all fun ((id1, e1), (id2, e2)) =>
-    id1 == id2 && OpLean.Tile.tileExprBeq e1 e2
-
-private def testTileIrGenericCodegenAndSixKernelsLiveLean (repoRoot : System.FilePath) : IO Unit := do
-  IO.FS.withTempDir fun tmpDir => do
-    -- 1. All 6 `allMathTileKernels` emitted via single generic `emitTileModuleTriton` + live Lean audit
-    let allPy := emitTileModuleTriton OpLean.Tile.allMathTileKernels ["Regression #37: 6 TileIR kernels"]
-    assertTrue (allPy.contains "_oplean_lse_combine" && allPy.contains "tl.associative_scan")
-      "generic TileCodegen emits associative online LSE scan helper & call"
-    assertTrue (allPy.contains "reverse=True")
-      "generic TileCodegen emits reverse suffix scan"
-    assertTrue (allPy.contains "tl.maximum(")
-      "generic TileCodegen emits clamped centered variance"
-    let allPyPath := tmpDir / "tileir_six_kernels.py"
-    IO.FS.writeFile allPyPath allPy
-    let sixAudits ← auditHighLevelFile allPyPath (tmpDir / "tileir_six_certs") true repoRoot
-    assertEq sixAudits.size 7 "7 @triton.jit functions audited (_oplean_lse_combine + 6 TileIR kernels)"
-    for r in sixAudits do
-      assertEq r.verdict "PROVED" s!"TileIR generic codegen kernel {r.kernelName} PROVED: {r.leanOutput}"
-      assertTrue r.leanChecked s!"TileIR generic codegen kernel {r.kernelName} leanChecked"
-
-    -- 2. 7th novel inline `MathTileKernel`: fused SiLU-scaled masked RMS residual norm
-    let xIn := OpLean.Tile.TileExpr.cast
-      (.input 0 .fp16 true .zero 1) .fp32
-    let sqMean := OpLean.Tile.TileExpr.binary .div
-      (.reduce .sum (.binary .mul xIn xIn) false)
-      (.scalarConst .sliceLen .fp32 .noTail)
-    let rstd := OpLean.Tile.TileExpr.unary .rsqrt
-      (.binary .add sqMean (.scalarConst (.rat 1 100000) .fp32 .nonZeroFinite))
-    let novelExpr := OpLean.Tile.TileExpr.unary .silu (.binary .mul xIn rstd)
-    let novelTk : OpLean.Tile.MathTileKernel := {
-      name := "novel_rms_silu_scale"
-      gridAxes := 1
-      tensors := [
-        { id := 0, fmt := .fp16, name := "t0_ptr", access := .slice1D, isOutput := false },
-        { id := 1, fmt := .fp32, name := "t1_ptr", access := .slice1D, isOutput := true }
-      ]
-      paramCount := 0
-      outputs := [(1, novelExpr)]
-    }
-    assertTrue (checkTileKernelL2Safe novelTk).isNone "novel 7th MathTileKernel passes L2 HlKernelSafe check"
-    let novelPath := tmpDir / "novel_rms_silu.py"
-    IO.FS.writeFile novelPath (emitTileKernelTriton novelTk)
-    let novelAudits ← auditHighLevelFile novelPath (tmpDir / "novel_certs") true repoRoot
-    assertEq novelAudits.size 1 "1 novel kernel audited"
-    assertEq novelAudits[0]!.verdict "PROVED" s!"novel 7th TileIR kernel PROVED: {novelAudits[0]!.leanOutput}"
-    assertTrue novelAudits[0]!.leanChecked "novel 7th TileIR kernel leanChecked"
-
-private def testCegrHealAndAlphaInvarianceLiveLean (repoRoot : System.FilePath) : IO Unit := do
-  IO.FS.withTempDir fun tmpDir => do
-    -- Fixture covering all 5 auto-healable high-level bug classes
-    let pySrc := String.intercalate "\n" [
-      "import triton",
-      "import triton.language as tl",
-      "",
-      "@triton.jit",
-      "def heal_logcumsumexp(x_ptr, out_ptr, stride, N, BLOCK: tl.constexpr):",
-      "    pid = tl.program_id(0)",
-      "    offs = tl.arange(0, BLOCK)",
-      "    mask = offs < N",
-      "    x = tl.load(x_ptr + pid * stride + offs, mask=mask, other=float('-inf')).to(tl.float32)",
-      "    rmax = tl.max(x, axis=0)",
-      "    res = rmax + tl.log(tl.cumsum(tl.exp(x - rmax), axis=0))",
-      "    tl.store(out_ptr + pid * stride + offs, res, mask=mask)",
-      "",
-      "@triton.jit",
-      "def heal_cumprod_suffix(g_ptr, out_ptr, stride, N, BLOCK: tl.constexpr):",
-      "    pid = tl.program_id(0)",
-      "    offs = tl.arange(0, BLOCK)",
-      "    mask = offs < N",
-      "    g = tl.load(g_ptr + pid * stride + offs, mask=mask, other=0.0).to(tl.float32)",
-      "    tot = tl.sum(g, axis=0)",
-      "    inc = tl.cumsum(g, axis=0)",
-      "    rev = tot - inc + g",
-      "    tl.store(out_ptr + pid * stride + offs, rev, mask=mask)",
-      "",
-      "@triton.jit",
-      "def heal_naive_variance(x_ptr, out_ptr, stride, N, BLOCK: tl.constexpr):",
-      "    pid = tl.program_id(0)",
-      "    offs = tl.arange(0, BLOCK)",
-      "    mask = offs < N",
-      "    x = tl.load(x_ptr + pid * stride + offs, mask=mask, other=0.0).to(tl.float32)",
-      "    mean = tl.sum(x, axis=0) / N",
-      "    var = tl.sum(x * x, axis=0) / N - mean * mean",
-      "    rstd = tl.rsqrt(var + 1e-5)",
-      "    tl.store(out_ptr + pid * stride + offs, (x - mean) * rstd, mask=mask)",
-      "",
-      "@triton.jit",
-      "def heal_narrow_fp16_sum(x_ptr, out_ptr, stride, N, dtype: tl.constexpr, BLOCK: tl.constexpr):",
-      "    pid = tl.program_id(0)",
-      "    offs = tl.arange(0, BLOCK)",
-      "    mask = offs < N",
-      "    x = tl.load(x_ptr + pid * stride + offs, mask=mask, other=0.0)",
-      "    s = tl.sum(x, axis=0)",
-      "    tl.store(out_ptr + pid, s.to(dtype))",
-      "",
-      "@triton.jit",
-      "def heal_unmasked_eq_reduce(x_ptr, out_ptr, stride, N, BLOCK: tl.constexpr):",
-      "    pid = tl.program_id(0)",
-      "    offs = tl.arange(0, BLOCK)",
-      "    mask = offs < N",
-      "    x = tl.load(x_ptr + pid * stride + offs, mask=mask, other=0.0)",
-      "    cnt = tl.sum(x == 0.0, axis=0)",
-      "    tl.store(out_ptr + pid, cnt.to(tl.float32))",
-      ""
+    let specs : List (String × VerifiedKernel) := [
+      ("fused_residual_rmsnorm", fusedResidualRmsNormVerified),
+      ("double_buf_swizzled_gemm", doubleBufSwizzledGemmVerified)
     ]
-    let inFile := tmpDir / "five_bugs_suite.py"
-    IO.FS.writeFile inFile pySrc
+    for (slug, vk) in specs do
+      let _hSafe := vk.compiledOptimized_cfgSafe
+      let _hReg := vk.compiledOptimized_cfgRegSafe
+      let _hAbi := vk.abiProof
+      let _hZero := vk.compiledOptimized_zeroSpill
+      let _hLds := vk.compiledOptimized_ldsFit
+      let coPath := tmpDir / s!"{slug}_verified.co"
+      let rep ← emitAndVerifyCo vk.compiledOptimized cdna3IsaPath coPath
+      assertEq rep.decodeRate 1.0 s!"{slug} CoEmitter decodeRate=1.0"
+      assertTrue rep.mnemonicsMatch s!"{slug} CoEmitter mnemonicsMatch"
+      assertEq rep.scratchBytes 0 s!"{slug} CoEmitter scratchBytes=0"
+      let ks ← decodeAmdgpuCoWithDecoder dec coPath
+      assertTrue (ks.size ≥ 1) s!"{slug} decoded kernel count >= 1"
+      assertEq ks[0]!.decodeRate 1.0 s!"{slug} decoded decodeRate=1.0"
+      assertTrue ks[0]!.undecodedPcs.isEmpty s!"{slug} undecoded empty"
+      assertEq ks[0]!.scratchBytes 0 s!"{slug} decoded scratch=0"
+      let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) cdna3IsaPath true false repoRoot true
+      assertEq res.verdict "PROVED" s!"{slug} live binary audit verdict=PROVED: {res.leanOutput}"
+      assertTrue res.leanChecked s!"{slug} live binary audit leanChecked=true"
 
-    -- 1. Before healing: all 5 must fail L2 audit
-    let beforeAudits ← auditHighLevelFile inFile (tmpDir / "before_certs") false repoRoot
-    assertEq beforeAudits.size 5 "5 buggy kernels audited before healing"
-    assertTrue (!beforeAudits[0]!.safe) "heal_logcumsumexp unsafe before heal"
-    assertTrue (!beforeAudits[1]!.safe) "heal_cumprod_suffix unsafe before heal"
-    assertTrue (!beforeAudits[2]!.safe) "heal_naive_variance unsafe before heal"
-    assertTrue (!beforeAudits[3]!.safe) "heal_narrow_fp16_sum unsafe before heal"
-    assertTrue (!beforeAudits[4]!.safe) "heal_unmasked_eq_reduce unsafe before heal"
-
-    -- 2. Run live CEGR self-healing (`eq_cert` + `hl_cert`, `leanChecked = true`)
-    let outPy := tmpDir / "five_healed.py"
-    let healRes ← healFile inFile outPy (tmpDir / "heal_certs") none true repoRoot
-    assertEq healRes.verdict "HEALED" s!"5-bug suite HEALED: {healRes.error?.getD ""}"
-    assertTrue healRes.leanChecked "5-bug suite HEALED leanChecked"
-    assertEq healRes.findingsAfter.size 0 "0 findings remain after heal"
-    for expRw in ["rw_noncausal_lse_to_online_scan", "rw_suffix_sub_to_reverse_scan",
-                  "rw_naive_var_to_centered_var", "rw_narrow_sum_upcast_fp32",
-                  "rw_unmasked_eq_pad_guard"] do
-      assertTrue (healRes.appliedRewrites.contains expRw) s!"appliedRewrites contains {expRw}"
-
-    -- 3. Mandatory α-renaming invariance gate across all 5 kernels
-    let fns := parseTritonFunctionsFromPy pySrc
-    assertEq fns.size 5 "5 functions parsed for heal α-renaming"
-    let obfSrc := "import triton\nimport triton.language as tl\n\n" ++
-      String.intercalate "\n" (fns.toList.map (fun f => renderPyFuncDef (alphaRenamePyFunc f)))
-    assertTrue (!(obfSrc.contains "rmax") && !(obfSrc.contains "rstd") && !(obfSrc.contains "cnt"))
-      "alpha-renamed heal fixture strips original variable names"
-    let origTks := liftPySourceToTileKernels pySrc
-    let obfTks := liftPySourceToTileKernels obfSrc
-    assertEq obfTks.size origTks.size "lifted TileKernel count invariant under α-renaming"
-    for i in [0 : origTks.size] do
-      assertTrue (tileKernelStructEq origTks[i]! obfTks[i]!) s!"lifted TileKernel[{i}] identical under α-renaming"
-    let obfIn := tmpDir / "five_bugs_obf.py"
-    IO.FS.writeFile obfIn obfSrc
-    let obfHealRes ← healFile obfIn (tmpDir / "five_healed_obf.py") (tmpDir / "heal_obf_certs") none true repoRoot
-    assertEq obfHealRes.verdict healRes.verdict "heal verdict identical under α-renaming"
-    assertTrue obfHealRes.leanChecked "alpha-renamed heal leanChecked"
-    assertEq obfHealRes.appliedRewrites healRes.appliedRewrites "appliedRewrites identical under α-renaming"
-    assertEq obfHealRes.costBefore.hbmPasses healRes.costBefore.hbmPasses "costBefore identical under α-renaming"
-    assertEq obfHealRes.costAfter.hbmPasses healRes.costAfter.hbmPasses "costAfter identical under α-renaming"
-
-private def testCostGuidedOptimizeAndL0GateLiveLean (repoRoot : System.FilePath) : IO Unit := do
-  IO.FS.withTempDir fun tmpDir => do
-    -- Unfused norm + naive variance + explicit `y * tl.sigmoid(y)` + redundant reads
-    let pySrc := String.intercalate "\n" [
-      "import triton",
-      "import triton.language as tl",
-      "",
-      "@triton.jit",
-      "def unfused_norm_silu_dup(x_ptr, w_ptr, out_ptr, stride, N, BLOCK: tl.constexpr):",
-      "    pid = tl.program_id(0)",
-      "    offs = tl.arange(0, BLOCK)",
-      "    mask = offs < N",
-      "    x = tl.load(x_ptr + pid * stride + offs, mask=mask, other=0.0).to(tl.float32)",
-      "    w = tl.load(w_ptr + offs, mask=mask, other=1.0).to(tl.float32)",
-      "    mean = tl.sum(x, axis=0) / N",
-      "    var = tl.sum(x * x, axis=0) / N - mean * mean",
-      "    xhat = (x - mean) * tl.rsqrt(var + 1e-5)",
-      "    y = xhat * w",
-      "    act = y * tl.sigmoid(y)",
-      "    tl.store(out_ptr + pid * stride + offs, act, mask=mask)",
-      ""
-    ]
-    let inFile := tmpDir / "unfused_norm_silu.py"
-    IO.FS.writeFile inFile pySrc
-
-    let sm90Spec := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
-    let okPtx := tmpDir / "safe_opt.ptx"
-    IO.FS.writeFile okPtx (String.intercalate "\n" [
-      ".version 8.5",
-      ".target sm_90a",
-      ".visible .entry unfused_norm_silu_dup() {",
-      "  st.shared.f32 [%r1], %f1;",
-      "  bar.sync 0;",
-      "  ld.shared.f32 %f2, [%r1];",
-      "  ret;",
-      "}"
-    ])
-
-    let outOpt := tmpDir / "opt_norm_silu.py"
-    let optRes ← optimizeFile inFile outOpt (tmpDir / "opt_certs") none 4 (some okPtx) (some sm90Spec) false none true repoRoot
-    assertEq optRes.verdict "PROVED" s!"optimizeFile PROVED: {optRes.error?.getD ""}"
-    assertTrue optRes.leanChecked "optimizeFile leanChecked (eq_cert + hl_cert + l0_audit)"
-    assertEq optRes.findingsAfter.size 0 "optimizeFile leaves zero high-level findings"
-    assertTrue (OpLean.Tile.TileCost.lt optRes.costAfter optRes.costBefore)
-      s!"optimizeFile strictly reduces cost ({optRes.costBefore.hbmPasses} -> {optRes.costAfter.hbmPasses} passes, {optRes.costBefore.opCount} -> {optRes.costAfter.opCount} ops)"
-    assertTrue (optRes.appliedRewrites.contains "rw_naive_var_to_centered_var") "applied rw_naive_var_to_centered_var"
-    assertTrue (optRes.appliedRewrites.contains "rw_fuse_norm_act") "applied rw_fuse_norm_act"
-    assertTrue (optRes.appliedRewrites.contains "rw_cse_let_share") "applied rw_cse_let_share"
-    match optRes.l0Audit with
-    | some u =>
-        assertEq u.verdict "PROVED" "L0 PTX gate PROVED"
-        assertTrue u.leanChecked "L0 PTX gate leanChecked"
-    | none => throw (IO.userError "expected L0 PTX audit result")
-
-    -- Mandatory α-renaming invariance gate on optimizer
-    let fns := parseTritonFunctionsFromPy pySrc
-    let obfSrc := "import triton\nimport triton.language as tl\n\n" ++ renderPyFuncDef (alphaRenamePyFunc fns[0]!)
-    let obfIn := tmpDir / "unfused_norm_silu_obf.py"
-    IO.FS.writeFile obfIn obfSrc
-    let obfOpt ← optimizeFile obfIn (tmpDir / "opt_obf.py") (tmpDir / "opt_obf_certs") none 4 (some okPtx) (some sm90Spec) false none true repoRoot
-    assertEq obfOpt.verdict "PROVED" "alpha-renamed optimizeFile PROVED"
-    assertEq obfOpt.appliedRewrites optRes.appliedRewrites "optimize appliedRewrites identical under α-renaming"
-    assertEq obfOpt.costAfter.hbmPasses optRes.costAfter.hbmPasses "optimize hbmPasses identical under α-renaming"
-    assertEq obfOpt.costAfter.opCount optRes.costAfter.opCount "optimize opCount identical under α-renaming"
-
-    -- Unsafe L0 PTX must fail optimizeFile gate cleanly
-    let badPtx := tmpDir / "bad_opt.ptx"
-    IO.FS.writeFile badPtx (String.intercalate "\n" [
-      ".version 8.5",
-      ".target sm_90a",
-      ".visible .entry bad_race() {",
-      "  st.shared.f32 [%r1], %f1;",
-      "  ld.shared.f32 %f2, [%r1];",
-      "  ret;",
-      "}"
-    ])
-    let badOptRes ← optimizeFile inFile (tmpDir / "opt_bad.py") (tmpDir / "opt_bad_certs") none 4 (some badPtx) (some sm90Spec) false none true repoRoot
-    assertEq badOptRes.verdict "FAIL" "unsafe L0 PTX fails optimizeFile L0 gate"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
@@ -2030,10 +1855,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_triton_sem_and_audit_triton_live_lean", testTritonSemAndAuditTritonLiveLean),
   ("test_universal_async_hw_spec_and_audit_live_lean", testUniversalAsyncHwSpecAndAuditLiveLean),
   ("test_high_level_sem_and_audit_dsl_hl_live_lean", testHighLevelSemAndAuditDslHlLiveLean),
-  ("test_verified_tile_dsl_emit_triton_and_roundtrip_live_lean", testVerifiedTileDslEmitTritonAndRoundtripLiveLean),
-  ("test_tile_ir_generic_codegen_and_six_kernels_live_lean", testTileIrGenericCodegenAndSixKernelsLiveLean),
-  ("test_cegr_heal_and_alpha_invariance_live_lean", testCegrHealAndAlphaInvarianceLiveLean),
-  ("test_cost_guided_optimize_and_l0_gate_live_lean", testCostGuidedOptimizeAndL0GateLiveLean)
+  ("test_autoverify_soundness_and_diagnostics", testAutoverifySoundnessAndDiagnostics),
+  ("test_strong_ir_complexity_and_zero_touch_co_live_lean", testStrongIrComplexityAndZeroTouchCoLiveLean)
 ]
 
 end OpLeanTool.Tests
