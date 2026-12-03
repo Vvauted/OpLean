@@ -1790,31 +1790,35 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
   assertEq cGemmLow.flops cGemm.flops "doubleBufSwizzledGemm lowerHKernel preserves FLOPs"
   assertEq cGemmLow.hbmReadElems cGemm.hbmReadElems "doubleBufSwizzledGemm lowerHKernel preserves HBM reads"
 
-  -- 2. Emit real CDNA3 `.co` ELF64 binaries directly from zero-touch VerifiedKernels and run live binary audit
+  -- 2. Emit real CDNA3 & RDNA3 `.co` ELF64 binaries directly from zero-touch VerifiedKernels and run live binary audit
   let cdna3IsaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+  let rdna3IsaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
   let dec ← loadCdna3XmlDecoder cdna3IsaPath
+  let rdna3Dec ← loadCdna3XmlDecoder rdna3IsaPath
   IO.FS.withTempDir fun tmpDir => do
-    let specs : List (String × VerifiedKernel) := [
-      ("fused_residual_rmsnorm", fusedResidualRmsNormVerified),
-      ("double_buf_swizzled_gemm", doubleBufSwizzledGemmVerified)
+    let specs := [
+      ("fused_residual_rmsnorm", fusedResidualRmsNormVerified, cdna3IsaPath, dec),
+      ("double_buf_swizzled_gemm", doubleBufSwizzledGemmVerified, cdna3IsaPath, dec),
+      ("dual_path_reduce_rdna3", dualPathReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("multiwave_fma_reduce_rdna3", multiWaveFmaReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
     ]
-    for (slug, vk) in specs do
+    for (slug, vk, isaPath, isaDec) in specs do
       let _hSafe := vk.compiledOptimized_cfgSafe
       let _hReg := vk.compiledOptimized_cfgRegSafe
       let _hAbi := vk.abiProof
       let _hZero := vk.compiledOptimized_zeroSpill
       let _hLds := vk.compiledOptimized_ldsFit
       let coPath := tmpDir / s!"{slug}_verified.co"
-      let rep ← emitAndVerifyCo vk.compiledOptimized cdna3IsaPath coPath
+      let rep ← emitAndVerifyCo vk.compiledOptimized isaPath coPath
       assertEq rep.decodeRate 1.0 s!"{slug} CoEmitter decodeRate=1.0"
       assertTrue rep.mnemonicsMatch s!"{slug} CoEmitter mnemonicsMatch"
       assertEq rep.scratchBytes 0 s!"{slug} CoEmitter scratchBytes=0"
-      let ks ← decodeAmdgpuCoWithDecoder dec coPath
+      let ks ← decodeAmdgpuCoWithDecoder isaDec coPath
       assertTrue (ks.size ≥ 1) s!"{slug} decoded kernel count >= 1"
       assertEq ks[0]!.decodeRate 1.0 s!"{slug} decoded decodeRate=1.0"
       assertTrue ks[0]!.undecodedPcs.isEmpty s!"{slug} undecoded empty"
       assertEq ks[0]!.scratchBytes 0 s!"{slug} decoded scratch=0"
-      let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) cdna3IsaPath true false repoRoot true
+      let res ← auditAmdgpu coPath (tmpDir / "audit" / slug) isaPath true false repoRoot true
       assertEq res.verdict "PROVED" s!"{slug} live binary audit verdict=PROVED: {res.leanOutput}"
       assertTrue res.leanChecked s!"{slug} live binary audit leanChecked=true"
 

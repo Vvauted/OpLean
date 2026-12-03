@@ -37,6 +37,26 @@ structure TensorLayout where
   readOnly : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
+namespace TensorLayout
+
+/-- Power-of-two byte shift implied by `elemBytes` (`1 → 0`, `2 → 1`, `4 → 2`, `8 → 3`, `16 → 4`). -/
+def elemShift (t : TensorLayout) : Nat :=
+  if t.elemBytes ≥ 16 then 4
+  else if t.elemBytes ≥ 8 then 3
+  else if t.elemBytes ≥ 4 then 2
+  else if t.elemBytes ≥ 2 then 1
+  else 0
+
+end TensorLayout
+
+def isPow2Bool (n : Nat) : Bool :=
+  n > 0 && (n &&& (n - 1)) == 0
+
+def GWidth.byteShift : GWidth → Nat
+  | .b32 => 2
+  | .b64 => 3
+  | .b128 => 4
+
 /-- On-chip shared-memory (LDS/SMEM) staged tile descriptor with explicit swizzle discipline. -/
 structure SmemTileSpec where
   id : Nat
@@ -106,10 +126,15 @@ inductive HContractKind where
 /-- Structured intra-tile reduction kind. -/
 inductive HReduceKind where
   | sum
+  | sumU32
   | max
   | onlineLse
   | centeredVar
   deriving Repr, DecidableEq, Inhabited
+
+def HReduceKind.isFloat : HReduceKind → Bool
+  | .sumU32 => false
+  | _ => true
 
 /-- Structured intra-tile causal / reverse scan kind. -/
 inductive HScanKind where
@@ -133,10 +158,20 @@ inductive HStmt where
   | loadFromSmem (dst : TileReg) (smemId : Nat) (stageIdx : Nat := 0) (width : GWidth := .b32)
   | tileMap (dst : TileReg) (op : HMapOp) (srcs : List TileReg) (flopsPerLane : Nat := 1)
   | tileContract (accDst srcA srcB accSrc : TileReg) (kind : HContractKind)
-  | tileReduce (dst src : TileReg) (kind : HReduceKind) (flopsPerLane : Nat := 1)
-  | tileScan (dst src : TileReg) (kind : HScanKind) (flopsPerLane : Nat := 2)
+  | tileReduce (dst src : TileReg) (kind : HReduceKind) (flopsPerLane : Nat := 1) (stages : Nat := 6)
+  | tileScan (dst src : TileReg) (kind : HScanKind) (flopsPerLane : Nat := 2) (stages : Nat := 6)
   | syncThreads
   deriving Repr, DecidableEq, Inhabited
+
+def HStmt.hasCollectiveLds : HStmt → Bool
+  | .tileReduce .. | .tileScan .. => true
+  | .seq a b => a.hasCollectiveLds || b.hasCollectiveLds
+  | .parGrid _ _ _ b => b.hasCollectiveLds
+  | .forLoop _ _ _ b => b.hasCollectiveLds
+  | .pipelinedLoop _ _ _ p s0 s1 e =>
+      p.hasCollectiveLds || s0.hasCollectiveLds || s1.hasCollectiveLds || e.hasCollectiveLds
+  | .condBranch _ _ t e => t.hasCollectiveLds || e.hasCollectiveLds
+  | _ => false
 
 /-- Fold a list of grid-axis expressions into total workgroup count. -/
 def gridCtaCount (dims : List GDimExpr) : GDimExpr :=
@@ -157,6 +192,12 @@ structure HKernel where
   blockDim : Nat × Nat × Nat := (64, 1, 1)
   body : HStmt
   deriving Repr, DecidableEq, Inhabited
+
+def HKernel.ctaThreads (hk : HKernel) : Nat :=
+  max 1 (hk.blockDim.1 * hk.blockDim.2.1 * hk.blockDim.2.2)
+
+def HKernel.waveSize (hk : HKernel) : Nat :=
+  if hk.arch == "gfx1100" then 32 else 64
 
 -- ===========================================================================
 -- Exact First-Class HardwareCost & Roofline Semantics on `HStmt` / `HKernel`
@@ -195,10 +236,18 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
       match kind with
       | .mfmaBf16 m n k _ | .wmmaBf16 m n k _ =>
           { HardwareCost.zero with flops := 2 * m * n * k, span := 1 }
-  | .tileReduce _ _ _ flopsPerLane =>
-      { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
-  | .tileScan _ _ _ flopsPerLane =>
-      { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
+  | .tileReduce _ _ _ flopsPerLane stages =>
+      let stg := max 1 stages
+      { HardwareCost.zero with
+        flops := stg * (64 * flopsPerLane)
+        syncBarriers := 1 + stg * 2
+        span := 1 + stg * 3 }
+  | .tileScan _ _ _ flopsPerLane stages =>
+      let stg := max 1 stages
+      { HardwareCost.zero with
+        flops := stg * (64 * flopsPerLane)
+        syncBarriers := 1 + stg * 2
+        span := 1 + stg * 3 }
   | .syncThreads =>
       { HardwareCost.zero with syncBarriers := 1, span := 1 }
 

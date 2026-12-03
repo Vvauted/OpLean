@@ -349,3 +349,17 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.Examples.doubleBufSwizzledGemmVerified
 #print axioms OpLean.High.Examples.oversizedLdsGemm_diagnosed
 #print axioms OpLean.High.Examples.linearConflictGemm_diagnosed
+
+-- Structured Wait-Elision, Generalized Butterfly & End-to-End Refinement (OpLean.High.Refinement, Evolution 4A/4B):
+#print axioms OpLean.High.insertAutoSync_preserves_bvExec
+#print axioms OpLean.High.bvGStmtWP_implies_bvCfgExec
+#print axioms OpLean.High.insertAutoSync_preserves_bvWgExec
+#print axioms OpLean.High.bvWgGStmtWP_implies_bvWgExec
+#print axioms OpLean.High.bSumNat_eq_range_sum
+#print axioms OpLean.High.butterflyFloat_eq_nat
+#print axioms OpLean.High.lowerHKernel_refines_bvCfgExec
+#print axioms OpLean.High.lowerHKernel_refines_bvWgExec
+#print axioms OpLean.High.Examples.dualPathReduceRdna3Verified
+#print axioms OpLean.High.Examples.dualPathReduceRdna3_bv_refines_hbm
+#print axioms OpLean.High.Examples.multiWaveFmaReduceRdna3Verified
+#print axioms OpLean.High.Examples.multiWaveFmaReduceRdna3_wg_refines_hbm

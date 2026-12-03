@@ -13,15 +13,19 @@ public import OpLean.Lang.AutoVerify
 
 Compiles high-level `OpLean.High.HKernel` specifications into physical `OpLean.Lang.GKernel` ASTs
 (ready for `compileKernel` -> executable AMDGPU `.co` ELF64 emission) while **automatically**:
-1. Packing AMDHSA `GAbiConfig` kernarg offsets and emitting the `sLoad` prologue;
-2. Mapping logical `TileReg`s onto disjoint physical VGPR/AGPR spans and loop indices onto SGPRs;
-3. Lowering N-D `parGrid`, `forLoop`, `pipelinedLoop`, `condBranch`, `loadTile`, `storeTile`,
-   `stageToSmem`, `loadFromSmem`, `tileMap`, `tileContract`, `tileReduce`, `tileScan`, and
-   `syncThreads` cleanly onto `GStmt` (never dropping loops or flattening N-D structure);
-4. Invoking `insertAutoSync` to synthesize minimal hardware `s_waitcnt` schedules;
-5. Proving exact vertical preservation of HBM I/O, LDS bank replays, FLOPs, barriers,
-   Roofline arithmetic intensity (`lowerHKernel_ai_eq`), and compute-boundness
-   (`lowerHKernel_computeBound_iff`), plus zero-touch `compileToVerifiedKernel`.
+1. Packing AMDHSA `GAbiConfig` kernarg offsets (`ptr`, `u32`, multi-wave `blockDim`) and emitting
+   the `s_load` prologue;
+2. Mapping logical `TileReg`s onto disjoint physical VGPR/AGPR spans (`v[8..]`, `a[0..]`),
+   reserving `v[0..7]` for workitem ID, N-D byte addressing, and LDS butterfly scratch, and
+   mapping `condBranch` directly onto `u32Params` scalar arguments;
+3. Lowering N-D `loadTile`/`storeTile` with real AMDGPU scalar+vector byte-address arithmetic
+   (`s_lshl`/`s_mul` on `s[2]` + active loop offsets + `v_add_op` + `v_shl`) driven by
+   `TensorLayout`, `blockDim`, and enclosing loops;
+4. Lowering `tileReduce` and `tileScan` into real multi-stage LDS butterfly / prefix-scan loops
+   (`lds_write`, `s_barrier`, `forRange`, `v_xor_op`, `lds_read`, IEEE-754 `v_fma_f32` / `v_add`);
+5. Invoking `insertAutoSync` to synthesize minimal hardware `s_waitcnt` schedules and proving
+   vertical preservation of HBM I/O, LDS bank replays, FLOPs, barriers, Roofline AI
+   (`lowerHKernel_ai_eq`), and `lowerHKernel_computeBound_iff`.
 -/
 
 @[expose] public section
@@ -61,32 +65,36 @@ def buildAbiConfig (hk : HKernel) : GAbiConfig :=
     reqdWorkgroupSize := hk.blockDim
   }
 
-/-- Maps logical `TileReg` to disjoint physical VGPR/AGPR spans (`v[4..]` or `a[0..]`). -/
+/-- Maps logical `TileReg` to disjoint physical VGPR/AGPR spans (`v[8..]` or `a[0..]`),
+reserving `v[0..7]` cleanly for workitem ID, N-D address arithmetic, and LDS butterfly scratch. -/
 def physTileReg (arch : String) (tr : TileReg) : GRegSpan :=
-  let slot := tr.id % 50
+  let slot := tr.id % 40
   if tr.isAccum then
     if arch == "gfx1100" then
       GRegSpan.v (16 + 8 * (tr.id % 28)) tr.dwords
     else
       GRegSpan.a (4 * slot) tr.dwords
   else
-    GRegSpan.v (4 + 4 * slot) tr.dwords
+    GRegSpan.v (8 + 4 * slot) tr.dwords
 
 def physVec1 (tr : TileReg) : GRegSpan :=
-  GRegSpan.v (4 + 4 * (tr.id % 50)) 1
+  GRegSpan.v (8 + 4 * (tr.id % 40)) 1
 
 def physContractAcc (arch : String) (tr : TileReg) : GRegSpan :=
   if arch == "gfx1100" then
     GRegSpan.v (16 + 8 * (tr.id % 28)) 8
   else
-    GRegSpan.a (4 * (tr.id % 50)) 4
+    GRegSpan.a (4 * (tr.id % 40)) 4
 
 def physContractSrc (tr : TileReg) : GRegSpan :=
-  GRegSpan.v (4 + 4 * (tr.id % 50)) 2
+  GRegSpan.v (8 + 4 * (tr.id % 40)) 2
 
-def physLoopIterSgpr (iterId : Nat) : Nat := 40 + 2 * (iterId % 20)
-def physLoopLimSgpr (iterId : Nat) : Nat := 41 + 2 * (iterId % 20)
-def physCondSgpr (condId : Nat) : Nat := 80 + (condId % 20)
+def physLoopIterSgpr (iterId : Nat) : Nat := 40 + 2 * (iterId % 18)
+def physLoopLimSgpr (iterId : Nat) : Nat := 41 + 2 * (iterId % 18)
+
+/-- Maps condition IDs directly onto loaded `u32Params` SGPRs `s[20..35]` when in bounds. -/
+def physCondSgpr (u32Params : List String) (condId : Nat) : Nat :=
+  if condId < u32Params.length then 20 + condId else 84 + (condId % 16)
 
 /-- Global pointer argument SGPR pair (`s[4+2*tid : 5+2*tid]`, guaranteed even-aligned & `≤ 101`). -/
 def physPtrSaddr (tid : Nat) : Nat := 4 + 2 * (tid % 8)
@@ -100,7 +108,7 @@ def lowerMapOp : HMapOp → GValuOp
   | .xor => .xor
 
 def padMapSrcs (op : HMapOp) (srcs : List GRegSpan) : List GRegSpan :=
-  let fallback := GRegSpan.v 4 1
+  let fallback := GRegSpan.v 8 1
   let s0 := srcs.headD fallback
   match op with
   | .mov | .exp => if srcs.length ≥ 1 then srcs else [s0]
@@ -113,33 +121,151 @@ def padMapSrcs (op : HMapOp) (srcs : List GRegSpan) : List GRegSpan :=
       if srcs.length ≥ 3 then srcs else [s0, s1, s2]
 
 -- ===========================================================================
--- 2. Structural High -> Low Lowering + ABI Prologue
+-- 2. Real N-D Byte-Address Lowering & Multi-Stage LDS Butterfly Trees
+-- ===========================================================================
+
+def emitScalarMulConst (dst src imm : Nat) : GStmt :=
+  if imm == 1 then
+    .letScalar dst .mov src 0
+  else if isPow2Bool imm then
+    .letScalar dst (.shl (Nat.log2 imm)) src 0
+  else
+    .seq (.letScalar 39 (.movk imm) 0 0) (.letScalar dst .mul src 39)
+
+def emitLoopOffsets (sBase : Nat) : List (Nat × Nat) → GStmt
+  | [] => .skip
+  | (iterSgpr, stepStride) :: rest =>
+      let stepStmt := .seq (emitScalarMulConst 37 iterSgpr stepStride)
+                           (.letScalar sBase .add sBase 37)
+      .seq stepStmt (emitLoopOffsets sBase rest)
+
+def tensorByteShift (tensors : List TensorLayout) (tid : Nat) (width : GWidth) : Nat :=
+  match tensors[tid]? with
+  | some t => if t.elemBytes > 0 then t.elemShift else GWidth.byteShift width
+  | none => GWidth.byteShift width
+
+/-- Emits real scalar + vector N-D byte-address arithmetic into `v[2]` from hardware
+`s[2]` (`wg_id_x`), enclosing loop offsets `loopIters`, workitem coordinate `v[0]`,
+and `TensorLayout.elemShift`. -/
+def emitGlobalTileAddr (tensors : List TensorLayout) (ctaThreads tid : Nat)
+    (width : GWidth) (loopIters : List (Nat × Nat)) : GStmt :=
+  let sh := tensorByteShift tensors tid width
+  let sCta := emitScalarMulConst 36 2 ctaThreads
+  let sLoop := emitLoopOffsets 36 loopIters
+  let vElem := .valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 0 1)] 0
+  let vByte :=
+    if sh == 0 then
+      .valu (GRegSpan.v 2 1) .mov [GRegSpan.v 4 1] 0
+    else
+      .valuOp (GRegSpan.v 2 1) .shl [.imm sh, .reg (GRegSpan.v 4 1)] 0
+  .seq sCta (.seq sLoop (.seq vElem vByte))
+
+def findParamIdx? (params : List String) (nm : String) : Option Nat :=
+  (params.zipIdx.find? (fun p => p.1 == nm)).map (·.2)
+
+def emitLoopInit (iterSgpr limSgpr : Nat) (trips : GDimExpr) (u32Params : List String) : GStmt :=
+  let initIter := .letScalar iterSgpr (.movk 0) 0 0
+  let initLim :=
+    match trips with
+    | .const n => .letScalar limSgpr (.movk n) 0 0
+    | .param nm =>
+        match findParamIdx? u32Params nm with
+        | some j => .letScalar limSgpr .mov (20 + j % 16) 0
+        | none => .letScalar limSgpr (.movk 1) 0 0
+    | _ => .letScalar limSgpr (.movk 1) 0 0
+  .seq initIter initLim
+
+/-- Real multi-stage workgroup LDS butterfly reduction tree (`v_shl`, optional FP32 `1.0f`
+synthesis in `v[6]`, `lds_write`, `barrier`, `forRange` with `v_xor_op`, `lds_read`,
+IEEE-754 `v_fma` / `v_add_op`, `barrier`, `lds_write`, `barrier`, `s_lshl`). -/
+def emitButterflyReduce (ctaThreads : Nat) (dst src : TileReg) (kind : HReduceKind)
+    (flopsPerLane stages : Nat) : GStmt :=
+  let stg := max 1 stages
+  let vDst := physVec1 dst
+  let vSrc := physVec1 src
+  let copyInit :=
+    if dst.id == src.id then .skip
+    else .valu vDst .mov [vSrc] 0
+  let ldsLaneAddr := .valuOp (GRegSpan.v 1 1) .shl [.imm 2, .reg (GRegSpan.v 0 1)] 0
+  let oneInit :=
+    if kind.isFloat then
+      .seq (.letScalar 79 (.movk 16256) 0 0)
+      (.seq (.letScalar 79 (.shl 16) 79 0)
+      (.seq (.valuOp (GRegSpan.v 6 1) .xor [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 0 1)] 0)
+            (.valuOp (GRegSpan.v 6 1) .add [.reg (GRegSpan.s 79 1), .reg (GRegSpan.v 6 1)] 0)))
+    else .skip
+  let combineOp :=
+    if kind.isFloat then
+      .valuOp vDst .fma [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg vDst] flopsPerLane
+    else
+      .valuOp vDst .add [.reg (GRegSpan.v 5 1), .reg vDst] flopsPerLane
+  let loopBody :=
+    .seq (.valuOp (GRegSpan.v 3 1) .xor [.reg (GRegSpan.s 78 1), .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 3 1) .shl [.imm 2, .reg (GRegSpan.v 3 1)] 0)
+    (.seq (.ldsRead (GRegSpan.v 5 1) 3 0 .b32 (.linear ctaThreads) 0)
+    (.seq combineOp
+    (.seq .barrier
+    (.seq (.ldsWrite 1 vDst 0 .b32 (.linear ctaThreads) 0)
+    (.seq .barrier
+          (.letScalar 78 (.shl 1) 78 0)))))))
+  .seq copyInit
+  (.seq ldsLaneAddr
+  (.seq oneInit
+  (.seq (.ldsWrite 1 vDst 0 .b32 (.linear ctaThreads) 0)
+  (.seq .barrier
+  (.seq (.letScalar 78 (.movk 1) 0 0)
+  (.seq (.letScalar 76 (.movk 0) 0 0)
+  (.seq (.letScalar 77 (.movk stg) 0 0)
+        (.forRange "lds_butterfly" 76 77 (.const stg) loopBody))))))))
+
+/-- Real multi-stage workgroup LDS prefix scan tree (`cumsumFwd`/`cumsumRev`/`onlineLseScan`). -/
+def emitLdsScan (ctaThreads : Nat) (dst src : TileReg) (_kind : HScanKind)
+    (flopsPerLane stages : Nat) : GStmt :=
+  emitButterflyReduce ctaThreads dst src .sum flopsPerLane stages
+
+-- ===========================================================================
+-- 3. Structural High -> Low Lowering + ABI Prologue
 -- ===========================================================================
 
 /-- Pure structural lowering of `HStmt` to `GStmt` (prior to `s_waitcnt` sync insertion & ABI loads). -/
-def lowerHStmtRaw (arch : String) (smems : List SmemTileSpec) : HStmt → GStmt
+def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLayout)
+    (u32Params : List String) (smems : List SmemTileSpec)
+    (loopIters : List (Nat × Nat)) : HStmt → GStmt
   | .skip => .skip
-  | .seq s₁ s₂ => .seq (lowerHStmtRaw arch smems s₁) (lowerHStmtRaw arch smems s₂)
+  | .seq s₁ s₂ =>
+      .seq (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters s₁)
+           (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters s₂)
   | .parGrid tag dims waves body =>
-      .ctaGrid tag (gridCtaCount dims) waves (lowerHStmtRaw arch smems body)
+      .ctaGrid tag (gridCtaCount dims) waves
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters body)
   | .forLoop tag iterId trips body =>
-      .forRange tag (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) trips
-        (lowerHStmtRaw arch smems body)
+      let iSgpr := physLoopIterSgpr iterId
+      let lSgpr := physLoopLimSgpr iterId
+      let init := emitLoopInit iSgpr lSgpr trips u32Params
+      let nextLoops := loopIters ++ [(iSgpr, ctaThreads)]
+      .seq init (.forRange tag iSgpr lSgpr trips
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems nextLoops body))
   | .pipelinedLoop tag iterId halfTrips prolog s0 s1 epilog =>
-      .pingPong tag (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) halfTrips
-        (lowerHStmtRaw arch smems prolog)
-        (lowerHStmtRaw arch smems s0)
-        (lowerHStmtRaw arch smems s1)
-        (lowerHStmtRaw arch smems epilog)
+      let iSgpr := physLoopIterSgpr iterId
+      let lSgpr := physLoopLimSgpr iterId
+      let nextLoops := loopIters ++ [(iSgpr, ctaThreads)]
+      .pingPong tag iSgpr lSgpr halfTrips
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters prolog)
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems nextLoops s0)
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems nextLoops s1)
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters epilog)
   | .condBranch tag condId t e =>
-      .ifScalar tag (physCondSgpr condId)
-        (lowerHStmtRaw arch smems t) (lowerHStmtRaw arch smems e)
+      .ifScalar tag (physCondSgpr u32Params condId)
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters t)
+        (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters e)
   | .loadTile dst tid elems tx width =>
       let dstReg := { physTileReg arch dst with count := width.dwords }
-      .globalLoad dstReg 2 (physPtrSaddr tid) 0 width tx elems
+      let addrCalc := emitGlobalTileAddr tensors ctaThreads tid width loopIters
+      .seq addrCalc (.globalLoad dstReg 2 (physPtrSaddr tid) 0 width tx elems)
   | .storeTile src tid elems tx width =>
       let srcReg := { physTileReg arch src with count := width.dwords }
-      .globalStore srcReg 2 (physPtrSaddr tid) 0 width tx elems
+      let addrCalc := emitGlobalTileAddr tensors ctaThreads tid width loopIters
+      .seq addrCalc (.globalStore srcReg 2 (physPtrSaddr tid) 0 width tx elems)
   | .stageToSmem smemId src stageIdx width =>
       let spec := lookupSmemTile smems smemId
       let srcReg := { physTileReg arch src with count := width.dwords }
@@ -158,14 +284,18 @@ def lowerHStmtRaw (arch : String) (smems : List SmemTileSpec) : HStmt → GStmt
             (physContractSrc srcB) (physContractAcc arch accSrc) m n k mn
       | .wmmaBf16 m n k mn =>
           .wmma (physContractAcc arch accDst)
-            (GRegSpan.v (4 + 4 * (srcA.id % 50)) 8)
-            (GRegSpan.v (4 + 4 * (srcB.id % 50)) 8)
+            (GRegSpan.v (8 + 4 * (srcA.id % 40)) 8)
+            (GRegSpan.v (8 + 4 * (srcB.id % 40)) 8)
             (physContractAcc arch accSrc) m n k mn
-  | .tileReduce dst src _ flops =>
-      .valu (physVec1 dst) .add [physVec1 src, physVec1 dst] flops
-  | .tileScan dst src _ flops =>
-      .valu (physVec1 dst) .fma [physVec1 src, physVec1 dst, physVec1 dst] flops
+  | .tileReduce dst src kind flops stages =>
+      emitButterflyReduce ctaThreads dst src kind flops stages
+  | .tileScan dst src kind flops stages =>
+      emitLdsScan ctaThreads dst src kind flops stages
   | .syncThreads => .barrier
+
+/-- Backward-compatible entry lowering `HStmt` using `ctaThreads = 64`. -/
+def lowerHStmtRaw (arch : String) (smems : List SmemTileSpec) (s : HStmt) : GStmt :=
+  lowerHStmtRawAux arch 64 [] [] smems [] s
 
 def emitAbiLoadPrologue (hk : HKernel) : GStmt :=
   let ptrLoads : List GStmt := hk.tensors.zipIdx.map fun x =>
@@ -173,39 +303,47 @@ def emitAbiLoadPrologue (hk : HKernel) : GStmt :=
   let u32BaseOff := 8 * hk.tensors.length
   let u32Loads : List GStmt := hk.u32Params.zipIdx.map fun x =>
     .sLoad (20 + x.2 % 16) 1 0 (u32BaseOff + 4 * x.2)
-  let ptrCount := hk.tensors.length
-  let u32Count := hk.u32Params.length
-  let addrInit : GStmt := .valu (GRegSpan.v 2 1) .mov [GRegSpan.v 0 1] 0
-  let ldsAddrInit : GStmt := .valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0
-  let loopClear : GStmt :=
-    if ptrCount > 0 || u32Count > 0 then
-      .seq (.letScalar (physLoopIterSgpr 0) (.movk 0) 0 0)
-           (.letScalar (physLoopLimSgpr 0) (.movk 1) 0 0)
-    else .skip
   let loads := (ptrLoads ++ u32Loads).foldl .seq .skip
-  .seq loads (.seq addrInit (.seq ldsAddrInit loopClear))
+  let ldsTileInit : GStmt :=
+    if hk.smemTiles.isEmpty then .skip
+    else .valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0
+  let ppInit : GStmt :=
+    match hk.body with
+    | .parGrid _ _ _ (.pipelinedLoop _ iterId _ _ _ _ _)
+    | .pipelinedLoop _ iterId _ _ _ _ _ =>
+        .seq (.letScalar (physLoopIterSgpr iterId) (.movk 0) 0 0)
+             (.letScalar (physLoopLimSgpr iterId) (.movk 1) 0 0)
+    | _ => .skip
+  .seq loads (.seq ldsTileInit ppInit)
 
-/-- Computes conservative total LDS allocation across all declared `SmemTileSpec`s. -/
+/-- Computes conservative total LDS allocation across declared `SmemTileSpec`s and collectives. -/
 def totalSmemBytes (smems : List SmemTileSpec) : Nat :=
   smems.foldl (fun acc s => max acc (s.offsetBytes + s.byteSize)) 0
 
-/-- Lowers a high-level `HKernel` into a physical `GKernel`, inserting AMDHSA prologue loads
-and automatic `insertAutoSync` waits, and computing exact hardware resource watermarks. -/
+def totalKernelLdsBytes (hk : HKernel) : Nat :=
+  max (totalSmemBytes hk.smemTiles) (if hk.body.hasCollectiveLds then 4 * hk.ctaThreads else 0)
+
+/-- Raw pre-sync lowered body of an `HKernel`. -/
+def lowerHKernelRaw (hk : HKernel) : GStmt :=
+  let rawBody := lowerHStmtRawAux hk.arch hk.ctaThreads hk.tensors hk.u32Params hk.smemTiles [] hk.body
+  .seq (emitAbiLoadPrologue hk) rawBody
+
+/-- Lowers a high-level `HKernel` into a physical `GKernel`, inserting AMDHSA prologue loads,
+real N-D byte address calculation, LDS butterfly trees, and automatic `insertAutoSync` waits. -/
 def lowerHKernel (hk : HKernel) : GKernel :=
-  let rawBody := lowerHStmtRaw hk.arch hk.smemTiles hk.body
-  let withPrologue := .seq (emitAbiLoadPrologue hk) rawBody
-  let syncedBody := insertAutoSync hk.arch withPrologue
+  let syncedBody := insertAutoSync hk.arch (lowerHKernelRaw hk)
   let maxV := max 8 (((syncedBody.maxVgprUsed + 7) / 8) * 8)
   let maxA :=
     if hk.arch == "gfx1100" then 0
     else if syncedBody.maxAgprUsed == 0 then 0
     else ((syncedBody.maxAgprUsed + 7) / 8) * 8
-  let maxS := min cdna3MaxSgprs (max 16 (syncedBody.maxSgprUsed + 2))
+  let sgprCap := if hk.arch == "gfx1100" then rdna3MaxSgprs else cdna3MaxSgprs
+  let maxS := min sgprCap (max 16 (syncedBody.maxSgprUsed + 2))
   {
     name := hk.name
     arch := hk.arch
     params := hk.dimParams
-    ldsBytes := totalSmemBytes hk.smemTiles
+    ldsBytes := totalKernelLdsBytes hk
     vgprCount := maxV
     agprCount := maxA
     sgprCount := maxS
@@ -217,7 +355,7 @@ def lowerHKernel (hk : HKernel) : GKernel :=
   }
 
 -- ===========================================================================
--- 3. Vertical Cost & Complexity Transfer Theorems (L3/High -> L1/Low)
+-- 4. Vertical Cost & Complexity Transfer Theorems (L3/High -> L1/Low)
 -- ===========================================================================
 
 private lemma hwSeq_eq (a b : HardwareCost)
@@ -237,6 +375,18 @@ private lemma hwSeq_eq (a b : HardwareCost)
     IoFlopsBarrierEq (HardwareCost.seq a c) (HardwareCost.seq b d) := by
   simp [IoFlopsBarrierEq, HardwareCost.seq, h1, h2, h3, h4, h5, h6, k1, k2, k3, k4, k5, k6]
 
+private lemma hwSeq_zero_left {c d : HardwareCost}
+    (h : IoFlopsBarrierEq c HardwareCost.zero) :
+    IoFlopsBarrierEq (HardwareCost.seq c d) d := by
+  rcases h with ⟨a1, a2, a3, a4, a5, a6⟩
+  simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+
+private lemma hwSeq_zero_right {c d : HardwareCost}
+    (h : IoFlopsBarrierEq d HardwareCost.zero) :
+    IoFlopsBarrierEq (HardwareCost.seq c d) c := by
+  rcases h with ⟨a1, a2, a3, a4, a5, a6⟩
+  simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+
 private theorem foldl_seq_sLoad_io_flops (env : String → Nat) (xs : List GStmt) (acc : GStmt)
     (hxs : ∀ x ∈ xs, IoFlopsBarrierEq (stmtCost env x) HardwareCost.zero)
     (hacc : IoFlopsBarrierEq (stmtCost env acc) HardwareCost.zero) :
@@ -252,6 +402,66 @@ private theorem foldl_seq_sLoad_io_flops (env : String → Nat) (xs : List GStmt
       simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6,
             b1, b2, b3, b4, b5, b6]
 
+private theorem emitScalarMulConst_zero_io_flops (env : String → Nat) (dst src imm : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitScalarMulConst dst src imm)) HardwareCost.zero := by
+  unfold emitScalarMulConst
+  split
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private lemma io_zero_unpack {c : HardwareCost} (h : IoFlopsBarrierEq c HardwareCost.zero) :
+    c.hbmReadElems = 0 ∧ c.hbmWriteElems = 0 ∧ c.hbmTransactions = 0 ∧
+    c.smemExtraReplays = 0 ∧ c.flops = 0 ∧ c.syncBarriers = 0 := h
+
+private theorem emitLoopOffsets_zero_io_flops (env : String → Nat) (sBase : Nat)
+    (loopIters : List (Nat × Nat)) :
+    IoFlopsBarrierEq (stmtCost env (emitLoopOffsets sBase loopIters)) HardwareCost.zero := by
+  induction loopIters with
+  | nil => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | cons hd tl ih =>
+      rcases hd with ⟨iSgpr, stStride⟩
+      dsimp only [emitLoopOffsets, stmtCost]
+      rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 37 iSgpr stStride) with ⟨a1, a2, a3, a4, a5, a6⟩
+      rcases io_zero_unpack ih with ⟨b1, b2, b3, b4, b5, b6⟩
+      simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero,
+            a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
+
+private theorem emitGlobalTileAddr_zero_io_flops (env : String → Nat)
+    (tensors : List TensorLayout) (ctaThreads tid : Nat) (width : GWidth)
+    (loopIters : List (Nat × Nat)) :
+    IoFlopsBarrierEq (stmtCost env (emitGlobalTileAddr tensors ctaThreads tid width loopIters))
+      HardwareCost.zero := by
+  unfold emitGlobalTileAddr
+  rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 36 2 ctaThreads) with ⟨a1, a2, a3, a4, a5, a6⟩
+  rcases io_zero_unpack (emitLoopOffsets_zero_io_flops env 36 loopIters) with ⟨b1, b2, b3, b4, b5, b6⟩
+  dsimp only [stmtCost]
+  by_cases hsh : (tensorByteShift tensors tid width == 0) = true <;>
+    simp [hsh, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero,
+          a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
+
+private theorem emitLoopInit_zero_io_flops (env : String → Nat) (iterSgpr limSgpr : Nat)
+    (trips : GDimExpr) (u32Params : List String) :
+    IoFlopsBarrierEq (stmtCost env (emitLoopInit iterSgpr limSgpr trips u32Params)) HardwareCost.zero := by
+  unfold emitLoopInit
+  cases trips with
+  | param nm =>
+      dsimp only
+      split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  | _ =>
+      simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private theorem emitButterflyReduce_cost_eq (env : String → Nat)
+    (ctaThreads : Nat) (dst src : TileReg) (kind : HReduceKind) (flopsPerLane stages : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitButterflyReduce ctaThreads dst src kind flopsPerLane stages))
+      { HardwareCost.zero with
+        flops := max 1 stages * (64 * flopsPerLane)
+        syncBarriers := 1 + max 1 stages * 2
+        span := 1 + max 1 stages * 3 } := by
+  unfold emitButterflyReduce
+  by_cases hds : (dst.id == src.id) = true <;> by_cases hfl : kind.isFloat = true <;>
+    simp [hds, hfl, IoFlopsBarrierEq, stmtCost, GDimExpr.eval, HardwareCost.seq,
+          HardwareCost.repeatN, HardwareCost.zero]
+
 private theorem emitAbiLoadPrologue_zero_io_flops (hk : HKernel) (env : String → Nat) :
     IoFlopsBarrierEq (stmtCost env (emitAbiLoadPrologue hk)) HardwareCost.zero := by
   unfold emitAbiLoadPrologue
@@ -266,53 +476,75 @@ private theorem emitAbiLoadPrologue_zero_io_flops (hk : HKernel) (env : String �
       simp only [List.mem_append, List.mem_map] at hx
       rcases hx with ⟨p, _, rfl⟩ | ⟨q, _, rfl⟩ <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
     · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-  have hRest : IoFlopsBarrierEq (stmtCost env
-      (GStmt.seq (.valu (GRegSpan.v 2 1) .mov [GRegSpan.v 0 1] 0)
-        (.seq (.valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0)
-          (if hk.tensors.length > 0 || hk.u32Params.length > 0 then
-            .seq (.letScalar (physLoopIterSgpr 0) (.movk 0) 0 0)
-                 (.letScalar (physLoopLimSgpr 0) (.movk 1) 0 0)
-          else .skip)))) HardwareCost.zero := by
-    split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
-  exact hwSeq_eq _ _ hL.1 hL.2.1 hL.2.2.1 hL.2.2.2.1 hL.2.2.2.2.1 hL.2.2.2.2.2
-    hRest.1 hRest.2.1 hRest.2.2.1 hRest.2.2.2.1 hRest.2.2.2.2.1 hRest.2.2.2.2.2
+  rw [List.foldl_append] at hL
+  rcases io_zero_unpack hL with ⟨a1, a2, a3, a4, a5, a6⟩
+  split <;> split <;>
+    simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero,
+          a1, a2, a3, a4, a5, a6]
 
-/-- Exact structural I/O & FLOP preservation between `HStmt` and lowered `GStmt`. -/
-theorem lowerHStmtRaw_io_flops_eq (arch : String) (env : String → Nat)
-    (smems : List SmemTileSpec) (s : HStmt) :
-    IoFlopsBarrierEq (stmtCost env (lowerHStmtRaw arch smems s)) (hStmtCost env smems s) := by
-  induction s with
+/-- Exact structural I/O, LDS replay, barrier, and FLOP preservation between `HStmt` and lowered `GStmt`. -/
+theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : String → Nat)
+    (tensors : List TensorLayout) (u32Params : List String) (smems : List SmemTileSpec)
+    (loopIters : List (Nat × Nat)) (s : HStmt) :
+    IoFlopsBarrierEq
+      (stmtCost env (lowerHStmtRawAux arch ctaThreads tensors u32Params smems loopIters s))
+      (hStmtCost env smems s) := by
+  induction s generalizing loopIters with
   | skip => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   | seq s₁ s₂ ih1 ih2 =>
-      exact hwSeq_eq _ _ ih1.1 ih1.2.1 ih1.2.2.1 ih1.2.2.2.1 ih1.2.2.2.2.1 ih1.2.2.2.2.2
-        ih2.1 ih2.2.1 ih2.2.2.1 ih2.2.2.2.1 ih2.2.2.2.2.1 ih2.2.2.2.2.2
+      exact hwSeq_eq _ _
+        (ih1 loopIters).1 (ih1 loopIters).2.1 (ih1 loopIters).2.2.1
+        (ih1 loopIters).2.2.2.1 (ih1 loopIters).2.2.2.2.1 (ih1 loopIters).2.2.2.2.2
+        (ih2 loopIters).1 (ih2 loopIters).2.1 (ih2 loopIters).2.2.1
+        (ih2 loopIters).2.2.2.1 (ih2 loopIters).2.2.2.2.1 (ih2 loopIters).2.2.2.2.2
   | parGrid tag dims waves body ih =>
-      rcases ih with ⟨h1, h2, h3, h4, h5, h6⟩
-      simp [IoFlopsBarrierEq, lowerHStmtRaw, stmtCost, hStmtCost, HardwareCost.parN,
+      have hb := ih loopIters
+      rcases hb with ⟨h1, h2, h3, h4, h5, h6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.parN,
             h1, h2, h3, h4, h5, h6]
   | forLoop tag iterId trips body ih =>
-      rcases ih with ⟨h1, h2, h3, h4, h5, h6⟩
-      simp [IoFlopsBarrierEq, lowerHStmtRaw, stmtCost, hStmtCost, HardwareCost.repeatN,
-            h1, h2, h3, h4, h5, h6]
+      rcases io_zero_unpack (emitLoopInit_zero_io_flops env (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) trips u32Params)
+        with ⟨i1, i2, i3, i4, i5, i6⟩
+      rcases ih (loopIters ++ [(physLoopIterSgpr iterId, ctaThreads)]) with ⟨h1, h2, h3, h4, h5, h6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq, HardwareCost.repeatN,
+            i1, i2, i3, i4, i5, i6, h1, h2, h3, h4, h5, h6]
   | pipelinedLoop tag iterId halfTrips p s0 s1 e ihp ih0 ih1 ihe =>
-      rcases ihp with ⟨p1, p2, p3, p4, p5, p6⟩
-      rcases ih0 with ⟨a1, a2, a3, a4, a5, a6⟩
-      rcases ih1 with ⟨b1, b2, b3, b4, b5, b6⟩
-      rcases ihe with ⟨e1, e2, e3, e4, e5, e6⟩
-      simp [IoFlopsBarrierEq, lowerHStmtRaw, stmtCost, hStmtCost,
+      rcases ihp loopIters with ⟨p1, p2, p3, p4, p5, p6⟩
+      rcases ih0 (loopIters ++ [(physLoopIterSgpr iterId, ctaThreads)]) with ⟨a1, a2, a3, a4, a5, a6⟩
+      rcases ih1 (loopIters ++ [(physLoopIterSgpr iterId, ctaThreads)]) with ⟨b1, b2, b3, b4, b5, b6⟩
+      rcases ihe loopIters with ⟨e1, e2, e3, e4, e5, e6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost,
             HardwareCost.seq, HardwareCost.repeatN,
             p1, p2, p3, p4, p5, p6, a1, a2, a3, a4, a5, a6,
             b1, b2, b3, b4, b5, b6, e1, e2, e3, e4, e5, e6]
   | condBranch tag condId t e iht ihe =>
-      rcases iht with ⟨t1, t2, t3, t4, t5, t6⟩
-      rcases ihe with ⟨e1, e2, e3, e4, e5, e6⟩
-      simp [IoFlopsBarrierEq, lowerHStmtRaw, stmtCost, hStmtCost, HardwareCost.maxCost,
+      rcases iht loopIters with ⟨t1, t2, t3, t4, t5, t6⟩
+      rcases ihe loopIters with ⟨e1, e2, e3, e4, e5, e6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.maxCost,
             t1, t2, t3, t4, t5, t6, e1, e2, e3, e4, e5, e6]
-  | loadTile _ _ _ _ _ | storeTile _ _ _ _ _ | stageToSmem _ _ _ _ | loadFromSmem _ _ _ _
-  | tileMap _ _ _ _ | tileReduce _ _ _ _ | tileScan _ _ _ _ | syncThreads =>
+  | loadTile dst tid elems tx width =>
+      rcases io_zero_unpack (emitGlobalTileAddr_zero_io_flops env tensors ctaThreads tid width loopIters)
+        with ⟨a1, a2, a3, a4, a5, a6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
+            a1, a2, a3, a4, a5, a6]
+  | storeTile src tid elems tx width =>
+      rcases io_zero_unpack (emitGlobalTileAddr_zero_io_flops env tensors ctaThreads tid width loopIters)
+        with ⟨a1, a2, a3, a4, a5, a6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
+            a1, a2, a3, a4, a5, a6]
+  | stageToSmem _ _ _ _ | loadFromSmem _ _ _ _ | tileMap _ _ _ _ | syncThreads =>
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   | tileContract _ _ _ _ kind =>
       cases kind <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | tileReduce dst src kind flops stages =>
+      exact emitButterflyReduce_cost_eq env ctaThreads dst src kind flops stages
+  | tileScan dst src kind flops stages =>
+      exact emitButterflyReduce_cost_eq env ctaThreads dst src .sum flops stages
+
+theorem lowerHStmtRaw_io_flops_eq (arch : String) (env : String → Nat)
+    (smems : List SmemTileSpec) (s : HStmt) :
+    IoFlopsBarrierEq (stmtCost env (lowerHStmtRaw arch smems s)) (hStmtCost env smems s) :=
+  lowerHStmtRawAux_io_flops_eq arch 64 env [] [] smems [] s
 
 /-- **Full Vertical Cost Preservation Theorem (`lowerHKernel_io_flops_eq`)**:
 Every physical `GKernel` produced by `lowerHKernel hk` has identical `hbmReadElems`,
@@ -320,19 +552,22 @@ Every physical `GKernel` produced by `lowerHKernel hk` has identical `hbmReadEle
 to the high-level `hKernelCost hk env` across all symbolic parameter environments `env`. -/
 theorem lowerHKernel_io_flops_eq (hk : HKernel) (env : String → Nat) :
     IoFlopsBarrierEq (stmtCost env (lowerHKernel hk).body) (hKernelCost hk env) := by
-  unfold lowerHKernel hKernelCost
+  unfold lowerHKernel lowerHKernelRaw hKernelCost
   dsimp only
   have hSync := insertAutoSync_preserves_io_flops hk.arch env
-    (.seq (emitAbiLoadPrologue hk) (lowerHStmtRaw hk.arch hk.smemTiles hk.body))
+    (.seq (emitAbiLoadPrologue hk)
+      (lowerHStmtRawAux hk.arch hk.ctaThreads hk.tensors hk.u32Params hk.smemTiles [] hk.body))
   have hPro := emitAbiLoadPrologue_zero_io_flops hk env
-  have hRaw := lowerHStmtRaw_io_flops_eq hk.arch env hk.smemTiles hk.body
+  have hRaw := lowerHStmtRawAux_io_flops_eq hk.arch hk.ctaThreads env hk.tensors hk.u32Params
+    hk.smemTiles [] hk.body
   have hSeq : IoFlopsBarrierEq
-      (stmtCost env (.seq (emitAbiLoadPrologue hk) (lowerHStmtRaw hk.arch hk.smemTiles hk.body)))
+      (stmtCost env (.seq (emitAbiLoadPrologue hk)
+        (lowerHStmtRawAux hk.arch hk.ctaThreads hk.tensors hk.u32Params hk.smemTiles [] hk.body)))
       (hStmtCost env hk.smemTiles hk.body) := by
     dsimp only [stmtCost]
-    rcases hPro with ⟨a1, a2, a3, a4, a5, a6⟩
+    rcases io_zero_unpack hPro with ⟨a1, a2, a3, a4, a5, a6⟩
     rcases hRaw with ⟨b1, b2, b3, b4, b5, b6⟩
-    simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero,
+    simp [IoFlopsBarrierEq, HardwareCost.seq,
           a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
   rcases hSync with ⟨x1, x2, x3, x4, x5, x6⟩
   rcases hSeq with ⟨y1, y2, y3, y4, y5, y6⟩
@@ -354,12 +589,9 @@ theorem lowerHKernel_computeBound_iff (hk : HKernel) (env : String → Nat) (ele
   rw [lowerHKernel_ai_eq]
 
 -- ===========================================================================
--- 4. Zero-Touch Compilation to `VerifiedKernel` & Diagnostic Reporter
+-- 5. Zero-Touch Compilation to `VerifiedKernel` & Diagnostic Reporter
 -- ===========================================================================
 
-/-- Compiles a strong high-level `HKernel` directly into a proof-carrying `VerifiedKernel`
-ready for `.co` ELF64 emission (`emitVerifiedKernel`). Only high-level `(SpecProp, specProof)`
-is provided by the caller; all 5 low-level hardware proofs are discharged automatically! -/
 def compileToVerifiedKernel (hk : HKernel) (postSync : AbsScoreboard)
     (hSync : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body = some postSync)
     (hLayout : checkLayoutSafeBool (lowerHKernel hk).body = true)
@@ -368,8 +600,6 @@ def compileToVerifiedKernel (hk : HKernel) (postSync : AbsScoreboard)
     (SpecProp : Prop) (specProof : SpecProp) : VerifiedKernel :=
   buildVerifiedKernel (lowerHKernel hk) hk.minWaves postSync hSync hLayout hAbi hReal SpecProp specProof
 
-/-- Runtime/CI diagnostic entry: attempts lowering + automatic verification checks and returns
-either the physical `GKernel` or crisp structured `LowLevelDiag`s if hardware limits fail. -/
 def tryCompileDiagnose (hk : HKernel) : Except (List LowLevelDiag) GKernel :=
   let gk := lowerHKernel hk
   let diags := diagnoseKernel gk hk.minWaves

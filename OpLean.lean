@@ -75,4 +75,5 @@ public import OpLean.Examples.SwizzledTransposeMultiWaveRdna3
 public import OpLean.Examples.FusedFmaReduceRdna3
 public import OpLean.High.StrongIR
 public import OpLean.High.Lowering
+public import OpLean.High.Refinement
 public import OpLean.High.Examples

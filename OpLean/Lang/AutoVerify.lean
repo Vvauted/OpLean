@@ -272,13 +272,13 @@ private lemma stmtCost_wrapSeq_eq (env : String → ℕ) (a b : GStmt) :
   cases a <;> cases b <;>
     simp only [wrapSeq, stmtCost, seq_zero_left, seq_zero_right]
 
-private lemma minimalWaitForOp_isWait (sb : AbsScoreboard) (op : SbOp) :
+theorem minimalWaitForOp_isWait (sb : AbsScoreboard) (op : SbOp) :
     isWaitOnlyStmt (minimalWaitForOp sb op).1 = true := by
   unfold minimalWaitForOp
   dsimp only
   repeat (first | rfl | dsimp only | split)
 
-private lemma drainAllWait_isWait (sb : AbsScoreboard) :
+theorem drainAllWait_isWait (sb : AbsScoreboard) :
     isWaitOnlyStmt (drainAllWait sb).1 = true := by
   unfold drainAllWait
   dsimp only
@@ -290,14 +290,14 @@ private lemma drainAllWait_isWait (sb : AbsScoreboard) :
       sb.vs.overflow.writesLds || sb.vs.overflow.writesHbm) <;>
     rfl
 
-private lemma drainIfPending_isWait (regs : List Nat) (sb : AbsScoreboard) :
+theorem drainIfPending_isWait (regs : List Nat) (sb : AbsScoreboard) :
     isWaitOnlyStmt (drainIfPending regs sb).1 = true := by
   unfold drainIfPending
   split
   · exact drainAllWait_isWait sb
   · rfl
 
-private lemma pingPongBackEdgeWait_isWait (a b : AbsScoreboard) :
+theorem pingPongBackEdgeWait_isWait (a b : AbsScoreboard) :
     isWaitOnlyStmt (pingPongBackEdgeWait a b) = true := by
   unfold pingPongBackEdgeWait
   split
