@@ -88,7 +88,7 @@ private def parseCliArgs (args : List String) (valueFlags : List String) : Excep
           res := { res with kv := (a, v) :: res.kv }
           cur := restCur
     else if a.startsWith "-" && a != "-" then
-      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--check-large-tensor" || a == "--list" || a == "--all" || a == "--self-test" || a == "--help" || a == "-h" then
+      if a == "--json" || a == "--no-lean" || a == "--check-relax" || a == "--certify-binary" || a == "--check-large-tensor" || a == "--list" || a == "--all" || a == "--self-test" || a == "--allow-skeleton" || a == "--help" || a == "-h" then
         res := { res with flags := a :: res.flags }
       else
         throw s!"Unknown flag: {a}"
@@ -129,7 +129,7 @@ private def printUsage : IO Unit := do
   IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  emit-co (--list | --self-test | --all [--out DIR] [--manifest FILE] | <kernel> [--out FILE] [--manifest FILE]) [--isa FILE]"
   IO.println "  emit-high-co (--list | <kernel> [--out FILE | FILE])"
-  IO.println "  emit-high-ptx (--list | <kernel> [--out FILE | FILE])"
+  IO.println "  emit-high-ptx (--list | <kernel> [--allow-skeleton] [--out FILE | FILE])"
   IO.println "  diagnose-high (--list | <kernel>) [--json]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
 
@@ -686,23 +686,35 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       let pa ← match parseCliArgs rest ["--out"] with
         | .ok x => pure x | .error e => eprintln e; return 2
       if pa.hasFlag "--list" then
-        for (nm, hk, _) in highKernelCatalog do
-          IO.println s!"{nm} ({hk.arch} -> sm_90a)"
+        for (nm, hk, vk?) in highKernelCatalog do
+          let hopperOk := OpLean.High.isHopperSafeBool hk
+          let gate := if vk?.isSome && hopperOk then "verified+hopper-safe" else "unverified/skeleton-only"
+          IO.println s!"{nm} ({hk.arch} -> sm_90a, {gate})"
         return 0
       if pa.pos.size < 1 || pa.pos.size > 2 then
-        eprintln "emit-high-ptx requires (--list | <kernel> [--out FILE | FILE])"
+        eprintln "emit-high-ptx requires (--list | <kernel> [--allow-skeleton] [--out FILE | FILE])"
         return 2
       let name := pa.pos[0]!
+      let allowSkeleton := pa.hasFlag "--allow-skeleton"
       match findHighKernel? name with
       | none => eprintln s!"Unknown high-level kernel: '{name}'"; return 2
-      | some (_, hk, _) =>
+      | some (_, hk, vk?) =>
+          let hopperSafe := OpLean.High.isHopperSafeBool hk
+          if !allowSkeleton then
+            if vk?.isNone then
+              eprintln s!"Kernel '{name}' is an unverified/negative diagnostic example and has no VerifiedKernel (pass --allow-skeleton to emit an unverified Hopper sync skeleton)"
+              return 1
+            if !hopperSafe then
+              eprintln s!"Kernel '{name}' failed Hopper async pipeline verification (`isHopperSafeBool = false`, pass --allow-skeleton to force unverified sync skeleton)"
+              return 1
           let outPath :=
             if pa.pos.size == 2 then System.FilePath.mk pa.pos[1]!
             else System.FilePath.mk (pa.getOpt "--out" |>.getD s!"/tmp/{name}_hopper.ptx")
           if let some p := outPath.parent then IO.FS.createDirAll p
           let ptx := OpLean.High.lowerHKernelToHopperPtx hk
           IO.FS.writeFile outPath ptx
-          IO.println s!"[emit-high-ptx] {name} (sm_90a) -> {outPath} ({ptx.length} bytes)"
+          let status := if vk?.isSome && hopperSafe then "verified+hopper-safe" else "skeleton-unverified"
+          IO.println s!"[emit-high-ptx] {name} (sm_90a, {status}) -> {outPath} ({ptx.length} bytes)"
           return 0
 
   | "diagnose-high" =>

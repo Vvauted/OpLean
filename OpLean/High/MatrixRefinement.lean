@@ -440,19 +440,22 @@ def HStmt.wfMatRef (ptrLen u32Len : Nat) (smems : List SmemTileSpec)
       waves == 1 && dims.length ≥ 2 && body.wfMatRef ptrLen u32Len smems allowPipelined
   | .tileZero dst =>
       if dst.isAccum then dst.id < 28 else dst.id < 40
-  | .loadMatrixTile dst tid ldParamId iterId iterScale iterBias _ _ _ width =>
+  | .loadMatrixTile dst tid ldParamId iterId iterScale iterBias _ _ _ width layout =>
       !dst.isAccum && dst.id < 40 && dst.dwords == 4 &&
       width == .b128 && tid < ptrLen && ldParamId < u32Len &&
       iterId < 18 && iterBias < 4096 &&
-      (iterScale == 0 || (iterScale ≤ 64 && iterBias < 65536))
+      (iterScale == 0 || (iterScale ≤ 64 && iterBias < 65536)) &&
+      layout == {}
   | .stageToSmem smemId src _ width =>
       let spec := lookupSmemTile smems smemId
       !src.isAccum && src.id < 40 && src.dwords ≥ 4 &&
-      width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2
+      width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
+      spec.usesMatrixFragLayout width
   | .loadFromSmem dst smemId _ width =>
       let spec := lookupSmemTile smems smemId
       !dst.isAccum && dst.id < 40 && dst.dwords == 8 &&
-      width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2
+      width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
+      spec.usesMatrixFragLayout width
   | .tileContract accDst srcA srcB accSrc kind =>
       match kind with
       | .wmmaBf16 16 16 16 _ =>
@@ -461,8 +464,9 @@ def HStmt.wfMatRef (ptrLen u32Len : Nat) (smems : List SmemTileSpec)
           !srcA.isAccum && srcA.id < 40 &&
           !srcB.isAccum && srcB.id < 40
       | _ => false
-  | .storeMatrixTile srcAcc tid ldParamId _ _ _ =>
-      srcAcc.isAccum && srcAcc.id < 28 && tid < ptrLen && ldParamId < u32Len
+  | .storeMatrixTile srcAcc tid ldParamId _ _ _ layout =>
+      srcAcc.isAccum && srcAcc.id < 28 && tid < ptrLen && ldParamId < u32Len &&
+      layout == { elemBytes := 4 }
   | .pipelinedLoop _ iterId halfTrips prolog s0 s1 epilog =>
       let tripsOk :=
         match halfTrips with
@@ -526,7 +530,8 @@ inductive HMatrixExecWP (hk : HKernel) : HStmt → HMatrixState → (HMatrixStat
       Q { st with vregs := hWriteSpan st.vregs (tileRegBase dst) dst.dwords (fun _ _ => 0#32) } →
       HMatrixExecWP hk (.tileZero dst) st Q
   | loadMatrixTile (dst : TileReg) (tid ldParamId iterId iterScale iterBias : Nat)
-      (isRowByWgY : Bool) (elems tx : Nat) (width : GWidth) (st : HMatrixState) {Q} :
+      (isRowByWgY : Bool) (elems tx : Nat) (width : GWidth)
+      (layout : MatrixTileSpec := {}) (st : HMatrixState) {Q} :
       (let wg := if isRowByWgY then st.wgY else st.wgX
        let kTile := iterScale * (st.loopIters iterId).toNat + iterBias
        let ld := (st.u32s ldParamId).toNat
@@ -534,7 +539,7 @@ inductive HMatrixExecWP (hk : HKernel) : HStmt → HMatrixState → (HMatrixStat
        Q { st with
          vregs := hWriteSpan st.vregs (tileRegBase dst) 4 (fun l d =>
            st.hbm (st.ptrs tid + BitVec.ofNat 64 (matTileByteOff wg kTile ld l + 4 * d))) }) →
-      HMatrixExecWP hk (.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width) st Q
+      HMatrixExecWP hk (.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout) st Q
   | stageToSmem (smemId : Nat) (src : TileReg) (stageIdx : Nat) (width : GWidth)
       (st : HMatrixState) {Q} :
       (let spec := lookupSmemTile hk.smemTiles smemId
@@ -556,14 +561,14 @@ inductive HMatrixExecWP (hk : HKernel) : HStmt → HMatrixState → (HMatrixStat
         vregs := hWriteSpan st.vregs (tileRegBase accDst) 8 (wmmaTileStep st.vregs srcA srcB accSrc) } →
       HMatrixExecWP hk (.tileContract accDst srcA srcB accSrc kind) st Q
   | storeMatrixTile (srcAcc : TileReg) (tid ldParamId perStoreElems perStoreTx : Nat)
-      (width : GWidth) (st : HMatrixState) {Q} :
+      (width : GWidth) (layout : MatrixTileSpec := { elemBytes := 4 }) (st : HMatrixState) {Q} :
       (let ld := (st.u32s ldParamId).toNat
        16 ≤ ld ∧
        4 * ((16 * st.wgY + 16) * ld + (16 * st.wgX + 16)) < 2 ^ 32 ∧
        Q { st with
          hbm := matStoreHbm st.hbm (st.ptrs tid) st.wgX st.wgY ld
            (fun l ele => st.readTile srcAcc l ele) }) →
-      HMatrixExecWP hk (.storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width) st Q
+      HMatrixExecWP hk (.storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width layout) st Q
   | pipelinedLoop (Inv Mid : Nat → HMatrixState → Prop) (n : Nat)
       {tag : String} {iterId : Nat} {halfTrips : GDimExpr} {prolog s0 s1 epilog : HStmt}
       {st : HMatrixState} {Q : HMatrixState → Prop} :
@@ -1163,8 +1168,14 @@ private lemma emitMatrixTileAddr_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
       vregs_eq := fun l r hr => by rw [hv8 l r hr, hMatch.vregs_eq l r hr]
       ptrs_st := hMatch.ptrs_st
       u32s_st := hMatch.u32s_st }
-  unfold emitMatrixTileAddr
-  dsimp only
+  have hrS : ({} : MatrixTileSpec).rowShift = 4 := by decide
+  have hcS : ({} : MatrixTileSpec).colShift = 4 := by decide
+  have hebS : ({} : MatrixTileSpec).elemByteShift = 1 := by decide
+  have hcpr : ({} : MatrixTileSpec).chunksPerRow = 2 := by decide
+  have hchS : ({} : MatrixTileSpec).chunkShift = 1 := by decide
+  have hcbS : ({} : MatrixTileSpec).chunkByteShift = 4 := by decide
+  unfold emitMatrixTileAddr emitMatrixTileAddrSpec
+  simp only [hrS, hcS, hebS, hcpr, hchS, hcbS]
   -- 1. sRow -> s[36] = ofNat 32 (16 * wg * ld)
   have hSrow : BvGStmtWP
       (.seq (.letScalar 36 (.shl 4) wgSgpr 0) (.letScalar 36 .mul 36 ldSgpr)) bv₀
@@ -1939,12 +1950,12 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
                 rw [hWriteSpan_in bv₀.vgprs l hd, hWriteSpan_in st.vregs l hd]
           ptrs_st := hMatch.ptrs_st
           u32s_st := hMatch.u32s_st }
-  | loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width st hq =>
+  | loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout st hq =>
       intro _ bv₀ hMatch
       simp only [HStmt.wfMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
         decide_eq_true_eq, Bool.or_eq_true] at hsWf
-      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨hdstAcc, hdst40⟩, _⟩, hw128⟩, hTid⟩, hLd⟩, hIter⟩, hBias⟩, hScale⟩
-      subst hw128
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hdstAcc, hdst40⟩, _⟩, hw128⟩, hTid⟩, hLd⟩, hIter⟩, hBias⟩, hScale⟩, hLayout⟩
+      subst hw128 hLayout
       rcases hq with ⟨hBound, hq⟩
       have hAddr := emitMatrixTileAddr_bvWP hk ptrs u32s hU32Len ldParamId iterId iterScale iterBias
         isRowByWgY hLd hIter hBias hScale st bv₀ hMatch hBound
@@ -1999,10 +2010,14 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
       intro _ bv₀ hMatch
       simp only [HStmt.wfMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
         decide_eq_true_eq] at hsWf
-      rcases hsWf with ⟨⟨⟨⟨⟨⟨hSrcAcc, hSrc40⟩, hSrcDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨hSrcAcc, hSrc40⟩, hSrcDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, hMat⟩
       subst hw128
+      have hWriteEq : emitMatrixSmemWriteAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 =
+          emitMatrixSmemWriteAddr := by
+        simp [emitMatrixSmemWriteAddrSpec, emitMatrixSmemWriteAddr, SmemTileSpec.rowFragShift,
+          SmemTileSpec.rowFrags, SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hCols, hEb]
       dsimp only [lowerHStmtRawAux]
-      simp only [beq_self_eq_true, hRows, hCols, hEb, Bool.and_self, ↓reduceIte]
+      rw [if_pos hMat, hWriteEq]
       refine .seq _ _ (emitMatrixSmemWriteAddr_bvWP bv₀ hMatch.lane_eq) ?_
       intro bv1 ⟨hb1, hl1, _, hs1, hv0_1, hv8_1, hv4_1⟩
       have hSrcRegEq : ({ physTileReg hk.arch src with count := GWidth.b128.dwords } : GRegSpan) =
@@ -2046,10 +2061,22 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
       intro _ bv₀ hMatch
       simp only [HStmt.wfMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
         decide_eq_true_eq] at hsWf
-      rcases hsWf with ⟨⟨⟨⟨⟨⟨hDstAcc, hDst40⟩, hDstDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨hDstAcc, hDst40⟩, hDstDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, hMat⟩
       subst hw128
+      have hFragCnt : (lookupSmemTile hk.smemTiles smemId).loadFragCount .b128 = 2 := by
+        simp [SmemTileSpec.loadFragCount, hMat, SmemTileSpec.rowFrags,
+          SmemTileSpec.rowBytes, hCols, hEb, GWidth.dwords]
+      have hF0 : emitMatrixSmemFragAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 0 =
+          emitMatrixSmemFragAddr 0 := by
+        simp [emitMatrixSmemFragAddrSpec, emitMatrixSmemFragAddr, SmemTileSpec.rowFrags,
+          SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hRows, hCols, hEb, GWidth.dwords]
+      have hF1 : emitMatrixSmemFragAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 1 =
+          emitMatrixSmemFragAddr 1 := by
+        simp [emitMatrixSmemFragAddrSpec, emitMatrixSmemFragAddr, SmemTileSpec.rowFrags,
+          SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hRows, hCols, hEb, GWidth.dwords]
       dsimp only [lowerHStmtRawAux]
-      simp only [beq_self_eq_true, hRows, hCols, hEb, Bool.and_self, ↓reduceIte]
+      rw [if_pos hMat, hFragCnt]
+      simp only [emitLoadFromSmemFrags, hF0, hF1, GWidth.dwords, Nat.zero_mul, Nat.add_zero, Nat.one_mul]
       rw [hArch, tileRegBase_eq_phys]
       let spec := lookupSmemTile hk.smemTiles smemId
       let off := spec.stageOffset stageIdx
@@ -2223,10 +2250,11 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
                     rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd]
               ptrs_st := hMatch.ptrs_st
               u32s_st := hMatch.u32s_st }
-  | storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width st hq =>
+  | storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width layout st hq =>
       intro _ bv₀ hMatch
-      simp only [HStmt.wfMatRef, Bool.and_eq_true, decide_eq_true_eq] at hsWf
-      rcases hsWf with ⟨⟨⟨hAcc, hAccLt⟩, hTid⟩, hLd⟩
+      simp only [HStmt.wfMatRef, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨hAcc, hAccLt⟩, hTid⟩, hLd⟩, hLayout⟩
+      subst hLayout
       rcases hq with ⟨hLd16, hBound, hq⟩
       let ldSgpr := 20 + ldParamId % 16
       let ld := (st.u32s ldParamId).toNat

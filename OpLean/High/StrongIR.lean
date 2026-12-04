@@ -88,6 +88,46 @@ def bankReplays (s : SmemTileSpec) : Nat :=
   | .padded _ pad => if pad == 0 then 31 else 0
   | .linear _ => 31
 
+/-- Row stride in bytes for one SMEM tile stage (`cols * elemBytes`). -/
+def rowBytes (s : SmemTileSpec) : Nat :=
+  s.cols * s.elemBytes
+
+/-- Number of `width`-sized fragments spanning one SMEM tile row (`rowBytes / width.bytes`). -/
+def rowFrags (s : SmemTileSpec) (width : GWidth) : Nat :=
+  s.rowBytes / (4 * width.dwords)
+
+/-- Log2 byte shift per SMEM tile row (`5` for `16×16×2B` = `32B`). -/
+def rowByteShift (s : SmemTileSpec) : Nat :=
+  Nat.log2 (max 1 s.rowBytes)
+
+/-- Log2 fragments-per-row shift (`1` for `2` `.b128` fragments/row). -/
+def rowFragShift (s : SmemTileSpec) (width : GWidth) : Nat :=
+  Nat.log2 (max 1 (s.rowFrags width))
+
+/-- Whether `stageToSmem`/`loadFromSmem` at `width` uses the XOR-swizzled multi-fragment
+matrix SMEM schedule (`xorSwizzle` + `≥ 2` `.b128` row fragments covering wave32).
+Standard `16×16×2B` `.b128` (`rows = 16, rowFrags = 2`) falls out directly from this geometry. -/
+def usesMatrixFragLayout (s : SmemTileSpec) (width : GWidth) : Bool :=
+  match s.swizzle with
+  | .xorSwizzle _ _ =>
+      width == .b128 && s.rows > 0 && s.cols > 0 && s.elemBytes > 0 &&
+      s.rowFrags width ≥ 2 && s.rows * s.rowFrags width == 32
+  | _ => false
+
+/-- Number of sequential SMEM fragment loads issued by `loadFromSmem`. -/
+def loadFragCount (s : SmemTileSpec) (width : GWidth) : Nat :=
+  if s.usesMatrixFragLayout width then s.rowFrags width else 1
+
+@[simp] theorem usesMatrixFragLayout_b32 (s : SmemTileSpec) :
+    s.usesMatrixFragLayout .b32 = false := by
+  unfold usesMatrixFragLayout
+  cases s.swizzle <;> simp
+
+@[simp] theorem usesMatrixFragLayout_b64 (s : SmemTileSpec) :
+    s.usesMatrixFragLayout .b64 = false := by
+  unfold usesMatrixFragLayout
+  cases s.swizzle <;> simp
+
 end SmemTileSpec
 
 def lookupSmemTile (smems : List SmemTileSpec) (id : Nat) : SmemTileSpec :=
@@ -143,6 +183,27 @@ inductive HScanKind where
   | onlineLseScan
   deriving Repr, DecidableEq, Inhabited
 
+/-- Structured geometry and fragment descriptor for high-level matrix HBM tile operations. -/
+structure MatrixTileSpec where
+  rows : Nat := 16
+  cols : Nat := 16
+  elemBytes : Nat := 2
+  fragStores : Nat := 8
+  deriving Repr, DecidableEq, Inhabited
+
+namespace MatrixTileSpec
+
+def rowShift (m : MatrixTileSpec) : Nat := Nat.log2 (max 1 m.rows)
+def colShift (m : MatrixTileSpec) : Nat := Nat.log2 (max 1 m.cols)
+def elemByteShift (m : MatrixTileSpec) : Nat := Nat.log2 (max 1 m.elemBytes)
+def chunksPerRow (m : MatrixTileSpec) : Nat := max 1 (32 / max 1 m.rows)
+def chunkShift (m : MatrixTileSpec) : Nat := Nat.log2 m.chunksPerRow
+def chunkElems (m : MatrixTileSpec) : Nat := m.cols / m.chunksPerRow
+def chunkByteShift (m : MatrixTileSpec) : Nat := Nat.log2 (max 1 (m.chunkElems * m.elemBytes))
+def fragStrideShift (m : MatrixTileSpec) : Nat := Nat.log2 (max 1 m.fragStores)
+
+end MatrixTileSpec
+
 /-- Structured loop, grid, memory-hierarchy, and compute AST for high-level GPU algorithms. -/
 inductive HStmt where
   | skip
@@ -156,8 +217,9 @@ inductive HStmt where
   | storeTile (src : TileReg) (tensorId tileElems tx : Nat) (width : GWidth := .b32)
   | loadMatrixTile (dst : TileReg) (tensorId ldParamId iterId iterScale iterBias : Nat)
       (isRowByWgY : Bool) (elems tx : Nat) (width : GWidth := .b128)
+      (layout : MatrixTileSpec := {})
   | storeMatrixTile (srcAcc : TileReg) (tensorId ldParamId perStoreElems perStoreTx : Nat)
-      (width : GWidth := .b32)
+      (width : GWidth := .b32) (layout : MatrixTileSpec := { elemBytes := 4 })
   | loadTileTail (dst : TileReg) (tensorId lenParamId blockSize : Nat) (padVal : Nat := 0)
   | storeTileTail (src : TileReg) (tensorId lenParamId blockSize : Nat)
   | tileZero (dst : TileReg)
@@ -231,10 +293,10 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
       { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
   | .storeTile _ _ elems tx _ =>
       { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := tx, span := 1 }
-  | .loadMatrixTile _ _ _ _ _ _ _ elems tx _ =>
+  | .loadMatrixTile _ _ _ _ _ _ _ elems tx _ _ =>
       { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
-  | .storeMatrixTile _ _ _ perStoreElems perStoreTx _ =>
-      HardwareCost.repeatN 8
+  | .storeMatrixTile _ _ _ perStoreElems perStoreTx _ layout =>
+      HardwareCost.repeatN layout.fragStores
         { HardwareCost.zero with hbmWriteElems := perStoreElems, hbmTransactions := perStoreTx, span := 1 }
   | .loadTileTail _ _ _ blockSize _ =>
       let partialCost := HardwareCost.seq
@@ -261,8 +323,9 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
   | .loadFromSmem _ smemId _ width =>
       let spec := lookupSmemTile smems smemId
       let r := spec.bankReplays
-      if width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 then
-        { HardwareCost.zero with smemExtraReplays := r + r, span := 1 + r + (1 + r) }
+      if spec.usesMatrixFragLayout width then
+        let frags := spec.loadFragCount width
+        { HardwareCost.zero with smemExtraReplays := r * frags, span := frags * (1 + r) }
       else
         { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
   | .tileMap _ _ _ flopsPerLane =>

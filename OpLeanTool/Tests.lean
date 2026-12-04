@@ -1825,6 +1825,11 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       assertEq res.verdict "PROVED" s!"{slug} live binary audit verdict=PROVED: {res.leanOutput}"
       assertTrue res.leanChecked s!"{slug} live binary audit leanChecked=true"
 
+private def countLdsReads : GStmt → Nat
+  | .seq a b => countLdsReads a + countLdsReads b
+  | .ldsRead .. => 1
+  | _ => 0
+
 private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath) : IO Unit := do
   let sm90Path := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
   IO.FS.withTempDir fun tmpDir => do
@@ -1861,11 +1866,40 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
     assertEq rcPtx1 0 "CLI emit-high-ptx double_buf_wmma_gemm_rdna3"
     let cliPtx1Body ← IO.FS.readFile cliPtx1
     assertTrue (cliPtx1Body.contains ".target sm_90a") "CLI emit-high-ptx sm_90a target"
+    assertTrue (cliPtx1Body.contains "smem_stage0[512];") "CLI emit-high-ptx parameterizes 16x16x2B stageBytes=512"
+    assertTrue (cliPtx1Body.contains ", 512;") "CLI emit-high-ptx parameterizes expect_tx 512"
+    assertTrue (cliPtx1Body.contains ", 512, [gmem_tile]") "CLI emit-high-ptx parameterizes cp.async.bulk 512"
 
     let cliPtx2 := tmpDir / "cli_tail.ptx"
     let rcPtx2 ← OpLeanTool.cliMain ["emit-high-ptx", "predicated_tail_reduce_rdna3", "--out", cliPtx2.toString] (some repoRoot)
     assertEq rcPtx2 0 "CLI emit-high-ptx predicated_tail_reduce_rdna3"
     assertTrue (← cliPtx2.pathExists) "CLI emit-high-ptx wrote tail .ptx"
+
+    -- Proof-gate rejects unverified/negative kernels by default, allows only with --allow-skeleton
+    let cliPtxBad := tmpDir / "cli_bad.ptx"
+    let rcPtxBad1 ← OpLeanTool.cliMain ["emit-high-ptx", "oversized_lds_gemm", "--out", cliPtxBad.toString] (some repoRoot)
+    assertEq rcPtxBad1 1 "CLI emit-high-ptx rejects oversized_lds_gemm by default"
+    assertTrue (!(← cliPtxBad.pathExists)) "CLI emit-high-ptx did not write gated output on rejection"
+    let rcPtxBad2 ← OpLeanTool.cliMain ["emit-high-ptx", "linear_conflict_gemm", "--out", cliPtxBad.toString] (some repoRoot)
+    assertEq rcPtxBad2 1 "CLI emit-high-ptx rejects linear_conflict_gemm by default"
+    let rcPtxSkel ← OpLeanTool.cliMain ["emit-high-ptx", "linear_conflict_gemm", "--allow-skeleton", "--out", cliPtxBad.toString] (some repoRoot)
+    assertEq rcPtxSkel 0 "CLI emit-high-ptx --allow-skeleton emits unverified skeleton"
+    assertTrue (← cliPtxBad.pathExists) "CLI emit-high-ptx --allow-skeleton wrote .ptx"
+
+    -- Parameterized non-16x16x2B SMEM/matrix layout lowering check (8x32x2B xorSwizzle -> 4 frags/row)
+    let smem8x32 : OpLean.High.SmemTileSpec :=
+      OpLean.High.SmemTileSpec.mk 0 "lds_8x32" 8 32 2 2 (.xorSwizzle 4 4) 0
+    assertTrue (smem8x32.usesMatrixFragLayout .b128) "8x32x2B .b128 usesMatrixFragLayout=true"
+    assertEq (smem8x32.loadFragCount .b128) 4 "8x32x2B .b128 loadFragCount=4"
+    let hStmt8x32 :=
+      OpLean.High.HStmt.seq (.stageToSmem 0 (.vec 0 4) 0 .b128)
+        (.loadFromSmem (.vec 4 16) 0 0 .b128)
+    let cost8x32 := OpLean.High.hStmtCost (fun _ => 1) [smem8x32] hStmt8x32
+    assertEq cost8x32.span 5 "8x32x2B xorSwizzle hStmtCost span=5 (1 stage + 4 frag loads)"
+    assertEq cost8x32.smemExtraReplays 0 "8x32x2B xorSwizzle smemExtraReplays=0"
+    let g8x32 := OpLean.High.lowerHStmtRaw "gfx1100" [smem8x32] hStmt8x32
+    assertEq (countLdsReads g8x32) 4 "8x32x2B lowered loadFromSmem emits 4 .ldsRead fragments"
+    assertEq (stmtCost (fun _ => 1) g8x32).smemExtraReplays 0 "8x32x2B lowered smemExtraReplays=0"
 
     let rcDiagOk ← OpLeanTool.cliMain ["diagnose-high", "double_buf_wmma_gemm_rdna3", "--json"] (some repoRoot)
     assertEq rcDiagOk 0 "CLI diagnose-high double_buf_wmma_gemm_rdna3 clean"

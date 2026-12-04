@@ -888,19 +888,15 @@ private lemma doubleBufWmma_smemExtraReplays (env : String → Nat) :
 private lemma doubleBufWmma_flops (mt nt kh : Nat) :
     (hKernelCost doubleBufWmmaGemmRdna3HK (gemmEnv mt nt kh)).flops =
       mt * nt * (16384 * kh + 8192) := by
-  have hL0 :
-      (true && (lookupSmemTile wmmaSmemTiles 0).rows == 16 &&
-        (lookupSmemTile wmmaSmemTiles 0).cols == 16 &&
-        (lookupSmemTile wmmaSmemTiles 0).elemBytes == 2) = true := by decide
-  have hL1 :
-      (true && (lookupSmemTile wmmaSmemTiles 1).rows == 16 &&
-        (lookupSmemTile wmmaSmemTiles 1).cols == 16 &&
-        (lookupSmemTile wmmaSmemTiles 1).elemBytes == 2) = true := by decide
+  have hL0 : (lookupSmemTile wmmaSmemTiles 0).usesMatrixFragLayout .b128 = true := by decide
+  have hL1 : (lookupSmemTile wmmaSmemTiles 1).usesMatrixFragLayout .b128 = true := by decide
+  have hF0 : (lookupSmemTile wmmaSmemTiles 0).loadFragCount .b128 = 2 := by decide
+  have hF1 : (lookupSmemTile wmmaSmemTiles 1).loadFragCount .b128 = 2 := by decide
   simp only [hKernelCost, doubleBufWmmaGemmRdna3HK, gemmEnv, GDimExpr.eval, gridCtaCount,
     hStmtCost, HardwareCost.parN, HardwareCost.seq, HardwareCost.repeatN, HardwareCost.zero,
     beq_self_eq_true, show ("NT" == "MT") = false by decide,
     show ("KH" == "MT") = false by decide, show ("KH" == "NT") = false by decide,
-    hL0, hL1, ↓reduceIte, Bool.false_eq_true]
+    hL0, hL1, hF0, hF1, ↓reduceIte, Bool.false_eq_true]
   ring
 
 def doubleBufWmmaGemmRdna3Prop : Prop :=

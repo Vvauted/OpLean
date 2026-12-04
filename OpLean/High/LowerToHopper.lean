@@ -16,8 +16,17 @@ Multi-target lowering from hardware-independent `OpLean.High.HKernel` into:
 2. Pure-Lean fixed-point `PosTrie HopperState` invariant synthesis (`synthHopperTrie`),
 3. Kernel-checked soundness bridge `lowerHKernelToHopper_safe : checkHopperCfgTrieSafe ... = true → HopperCfgSafe ...`
    via `checkHopperCfgTrieSafe_sound` (with zero custom axioms or `native_decide`), and
-4. Native `sm_90a` PTX assembly emission (`lowerHKernelToHopperPtx`) verified jointly by both
-   `auditHopper` and `auditUniversalFile "specs/hardware/nvidia_sm90a.json"`.
+4. Parameterized `sm_90a` PTX synchronization-skeleton emission (`lowerHKernelToHopperPtx`).
+
+Verification boundary:
+- **Formally proved (zero custom axioms)**: `lowerHKernelToHopper_safe` establishes `HopperCfgSafe` on
+  `lowerHKernelToHopperCfg hk` (mbarrier `expect_tx`/parity wait discipline, TMA/cp.async stage
+  hazard freedom, WGMMA fence/wait ordering, and SMEM/accumulator non-interference across CFG loops).
+- **Synchronization skeleton vs full functional lowering**: `emitHopperCfgPtx` / `lowerHKernelToHopperPtx`
+  sizes `.shared` buffers and TMA/`mbarrier.arrive.expect_tx` byte counts from `hk.smemTiles` and emits
+  a structured `sm_90a` synchronization skeleton (verified cleanly by `auditHopper` and
+  `auditUniversalFile "specs/hardware/nvidia_sm90a.json"`). TensorMap descriptor construction and full
+  elementwise/address arithmetic functional refinement stay outside the Hopper PTX emitter's proof boundary.
 -/
 
 @[expose] public section
@@ -149,8 +158,20 @@ theorem lowerHKernelToHopper_safe (hk : HKernel)
     HopperCfgSafe (lowerHKernelToHopperCfg hk) :=
   checkHopperCfgTrieSafe_sound hOk
 
+/-- Decidable Hopper async synchronization safety check corresponding to `lowerHKernelToHopper_safe`. -/
+def isHopperSafeBool (hk : HKernel) : Bool :=
+  let cfg := lowerHKernelToHopperCfg hk
+  checkHopperCfgTrieSafe cfg (synthHopperTrie cfg)
+
+/-- Representative single-stage shared-memory footprint (bytes) derived from `hk.smemTiles`,
+falling back to `1024` bytes when no explicit SMEM tile spec is declared. -/
+def hopperStageBytes (hk : HKernel) : Nat :=
+  match hk.smemTiles with
+  | [] => 1024
+  | spec :: _ => max 1 spec.singleStageBytes
+
 -- ===========================================================================
--- 3. Native NVIDIA Hopper (`sm_90a`) PTX Assembly Emitter
+-- 3. Native NVIDIA Hopper (`sm_90a`) PTX Synchronization-Skeleton Emitter
 -- ===========================================================================
 
 def stageBitIndex (mask : Nat) : Nat :=
@@ -160,15 +181,26 @@ def stageBitIndex (mask : Nat) : Nat :=
     | n + 1 => if m % 2 == 1 then bit else findBit n (bit + 1) (m / 2)
   findBit 8 0 mask
 
-/-- Translates one `HopperInstr` into canonical `sm_90a` PTX accepted cleanly by both
-`auditHopper` (`HopperAudit.lean`) and `auditUniversalFile "specs/hardware/nvidia_sm90a.json"`. -/
-def emitHopperInstrPtx : HopperInstr → List String
+/-- Number of mbarrier/SMEM stage slots referenced by `cfg` (`2 ≤ slots ≤ 4`). -/
+def cfgStageSlots (cfg : HopperCfg) : Nat :=
+  let maxSlot := cfg.foldl (fun acc bb =>
+    bb.ops.foldl (fun a op =>
+      match op with
+      | .tmaLoad m | .mbarrierWait m _ | .smemRead m | .smemWrite m | .cpAsyncLoad m =>
+          max a (stageBitIndex m + 1)
+      | .wgmmaIssue _ m => max a (stageBitIndex m + 1)
+      | _ => a) acc) 2
+  min 4 (max 2 maxSlot)
+
+/-- Translates one `HopperInstr` into canonical `sm_90a` PTX synchronization-skeleton ops
+using parameterized `stageBytes` for `mbarrier.arrive.expect_tx` and `cp.async.bulk`. -/
+def emitHopperInstrPtx (stageBytes : Nat := 1024) : HopperInstr → List String
   | .wgmmaFence =>
       ["  wgmma.fence.aligned;"]
   | .tmaLoad mask =>
       let s := stageBitIndex mask
-      [ s!"  mbarrier.arrive.expect_tx.shared::cta.b64 [mbar_stage{s}], 1024;"
-      , s!"  cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [smem_stage{s}], 1024, [gmem_tile], [mbar_stage{s}];" ]
+      [ s!"  mbarrier.arrive.expect_tx.shared::cta.b64 [mbar_stage{s}], {stageBytes};"
+      , s!"  cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [smem_stage{s}], {stageBytes}, [gmem_tile], [mbar_stage{s}];" ]
   | .mbarrierWait mask _ =>
       let s := stageBitIndex mask
       [ s!"  mbarrier.try_wait.parity.shared::cta.b64 %p0, [mbar_stage{s}], %r_parity;" ]
@@ -198,8 +230,14 @@ def emitHopperInstrPtx : HopperInstr → List String
   | .ctaBarrier =>
       ["  bar.sync 0;"]
 
-/-- Formats a multi-block `HopperCfg` cleanly into labeled `.ptx` basic blocks (`BB_i:`). -/
-def emitHopperCfgPtx (kernelName : String) (cfg : HopperCfg) : String :=
+/-- Formats a multi-block `HopperCfg` into a parameterized `sm_90a` `.ptx` synchronization skeleton
+(`BB_i:`), declaring SMEM buffers of size `stageBytes` and mbarrier slots for all active stages. -/
+def emitHopperCfgPtx (kernelName : String) (cfg : HopperCfg) (stageBytes : Nat := 1024) : String :=
+  let numSlots := cfgStageSlots cfg
+  let smemDecls := (List.range numSlots).map fun s =>
+    s!"  .shared .align 128 .b8 smem_stage{s}[{stageBytes}];"
+  let mbarDecls := (List.range numSlots).map fun s =>
+    s!"  .shared .align 8 .b64 mbar_stage{s};"
   let header :=
     [ ".version 8.4"
     , ".target sm_90a"
@@ -212,16 +250,12 @@ def emitHopperCfgPtx (kernelName : String) (cfg : HopperCfg) : String :=
     , "  .reg .pred %p_loop;"
     , "  .reg .b32 %r_tmp, %r_parity;"
     , "  .reg .b64 %rd_out;"
-    , "  .reg .f32 %f0, %f1, %f2, %f3;"
-    , "  .shared .align 128 .b8 smem_stage0[1024];"
-    , "  .shared .align 128 .b8 smem_stage1[1024];"
-    , "  .shared .align 8 .b64 mbar_stage0;"
-    , "  .shared .align 8 .b64 mbar_stage1;" ]
+    , "  .reg .f32 %f0, %f1, %f2, %f3;" ] ++ smemDecls ++ mbarDecls
   let n := cfg.length
   let bodyLines := (List.range n).foldl (fun acc i =>
     let bb := cfg[i]!
     let lbl := s!"BB_{i}:"
-    let ops := bb.ops.foldl (fun oAcc op => oAcc ++ emitHopperInstrPtx op) []
+    let ops := bb.ops.foldl (fun oAcc op => oAcc ++ emitHopperInstrPtx stageBytes op) []
     let term :=
       match bb.succs with
       | [] => ["  ret;"]
@@ -233,8 +267,11 @@ def emitHopperCfgPtx (kernelName : String) (cfg : HopperCfg) : String :=
     acc ++ [lbl] ++ ops ++ term) []
   String.intercalate "\n" (header ++ bodyLines ++ ["}"])
 
-/-- Emits complete `sm_90a` NVIDIA Hopper PTX from a hardware-independent `HKernel`. -/
+/-- Emits a `sm_90a` NVIDIA Hopper PTX synchronization skeleton from `HKernel`, sizing shared-stage
+buffers and TMA/`expect_tx` byte counts from `hk.smemTiles`. Note: synchronization safety on the
+underlying `HopperCfg` is governed by `lowerHKernelToHopper_safe`; tensor-map/functional PTX payload
+is not proved equivalent to HBM semantics here. -/
 def lowerHKernelToHopperPtx (hk : HKernel) : String :=
-  emitHopperCfgPtx hk.name (lowerHKernelToHopperCfg hk)
+  emitHopperCfgPtx hk.name (lowerHKernelToHopperCfg hk) (hopperStageBytes hk)
 
 end OpLean.High
