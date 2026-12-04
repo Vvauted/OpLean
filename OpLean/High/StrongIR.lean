@@ -154,6 +154,13 @@ inductive HStmt where
   | condBranch (tag : String) (condId : Nat) (thenBr elseBr : HStmt)
   | loadTile (dst : TileReg) (tensorId tileElems tx : Nat) (width : GWidth := .b32)
   | storeTile (src : TileReg) (tensorId tileElems tx : Nat) (width : GWidth := .b32)
+  | loadMatrixTile (dst : TileReg) (tensorId ldParamId iterId iterScale iterBias : Nat)
+      (isRowByWgY : Bool) (elems tx : Nat) (width : GWidth := .b128)
+  | storeMatrixTile (srcAcc : TileReg) (tensorId ldParamId perStoreElems perStoreTx : Nat)
+      (width : GWidth := .b32)
+  | loadTileTail (dst : TileReg) (tensorId lenParamId blockSize : Nat) (padVal : Nat := 0)
+  | storeTileTail (src : TileReg) (tensorId lenParamId blockSize : Nat)
+  | tileZero (dst : TileReg)
   | stageToSmem (smemId : Nat) (src : TileReg) (stageIdx : Nat := 0) (width : GWidth := .b32)
   | loadFromSmem (dst : TileReg) (smemId : Nat) (stageIdx : Nat := 0) (width : GWidth := .b32)
   | tileMap (dst : TileReg) (op : HMapOp) (srcs : List TileReg) (flopsPerLane : Nat := 1)
@@ -164,7 +171,7 @@ inductive HStmt where
   deriving Repr, DecidableEq, Inhabited
 
 def HStmt.hasCollectiveLds : HStmt → Bool
-  | .tileReduce .. | .tileScan .. => true
+  | .tileReduce .. | .tileScan .. | .loadTileTail .. | .storeTileTail .. => true
   | .seq a b => a.hasCollectiveLds || b.hasCollectiveLds
   | .parGrid _ _ _ b => b.hasCollectiveLds
   | .forLoop _ _ _ b => b.hasCollectiveLds
@@ -224,12 +231,40 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
       { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
   | .storeTile _ _ elems tx _ =>
       { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := tx, span := 1 }
+  | .loadMatrixTile _ _ _ _ _ _ _ elems tx _ =>
+      { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := tx, span := 1 }
+  | .storeMatrixTile _ _ _ perStoreElems perStoreTx _ =>
+      HardwareCost.repeatN 8
+        { HardwareCost.zero with hbmWriteElems := perStoreElems, hbmTransactions := perStoreTx, span := 1 }
+  | .loadTileTail _ _ _ blockSize _ =>
+      let partialCost := HardwareCost.seq
+        { HardwareCost.zero with syncBarriers := 1, span := 1 }
+        (HardwareCost.seq
+          (HardwareCost.repeatN blockSize
+            { HardwareCost.zero with hbmReadElems := 1, hbmTransactions := 1, span := 1 })
+          { HardwareCost.zero with syncBarriers := 1, span := 1 })
+      let fastCost : HardwareCost :=
+        { HardwareCost.zero with hbmReadElems := blockSize, hbmTransactions := 1, span := 1 }
+      HardwareCost.maxCost (HardwareCost.maxCost partialCost fastCost) HardwareCost.zero
+  | .storeTileTail _ _ _ blockSize =>
+      let partialCost := HardwareCost.seq
+        { HardwareCost.zero with syncBarriers := 1, span := 1 }
+        (HardwareCost.repeatN blockSize
+          { HardwareCost.zero with hbmWriteElems := 1, hbmTransactions := 1, span := 1 })
+      let fastCost : HardwareCost :=
+        { HardwareCost.zero with hbmWriteElems := blockSize, hbmTransactions := 1, span := 1 }
+      HardwareCost.maxCost (HardwareCost.maxCost partialCost fastCost) HardwareCost.zero
+  | .tileZero _ => HardwareCost.zero
   | .stageToSmem smemId _ _ _ =>
       let r := (lookupSmemTile smems smemId).bankReplays
       { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
-  | .loadFromSmem _ smemId _ _ =>
-      let r := (lookupSmemTile smems smemId).bankReplays
-      { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
+  | .loadFromSmem _ smemId _ width =>
+      let spec := lookupSmemTile smems smemId
+      let r := spec.bankReplays
+      if width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 then
+        { HardwareCost.zero with smemExtraReplays := r + r, span := 1 + r + (1 + r) }
+      else
+        { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
   | .tileMap _ _ _ flopsPerLane =>
       { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
   | .tileContract _ _ _ _ kind =>

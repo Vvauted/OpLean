@@ -76,4 +76,7 @@ public import OpLean.Examples.FusedFmaReduceRdna3
 public import OpLean.High.StrongIR
 public import OpLean.High.Lowering
 public import OpLean.High.Refinement
+public import OpLean.High.MatrixRefinement
+public import OpLean.High.Tactic
+public import OpLean.High.LowerToHopper
 public import OpLean.High.Examples

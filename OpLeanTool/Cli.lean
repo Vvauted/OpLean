@@ -16,8 +16,32 @@ import OpLeanTool.NcuReconcile
 import OpLeanTool.HopperAudit
 import OpLeanTool.TritonAudit
 import OpLeanTool.HighLevelAudit
+import OpLeanTool.AmdgpuCoEmitter
+import OpLean.High.Examples
+import OpLean.High.LowerToHopper
 
 namespace OpLeanTool
+
+private def highKernelCatalog :
+    List (String × OpLean.High.HKernel × Option OpLean.Lang.VerifiedKernel) :=
+  [ ("double_buf_wmma_gemm_rdna3", OpLean.High.Examples.doubleBufWmmaGemmRdna3HK,
+      some OpLean.High.Examples.doubleBufWmmaGemmRdna3Verified)
+  , ("predicated_tail_reduce_rdna3", OpLean.High.Examples.predicatedTailReduceRdna3HK,
+      some OpLean.High.Examples.predicatedTailReduceRdna3Verified)
+  , ("fused_residual_rmsnorm", OpLean.High.Examples.fusedResidualRmsNormHK,
+      some OpLean.High.Examples.fusedResidualRmsNormVerified)
+  , ("double_buf_swizzled_gemm", OpLean.High.Examples.doubleBufSwizzledGemmHK,
+      some OpLean.High.Examples.doubleBufSwizzledGemmVerified)
+  , ("dual_path_reduce_rdna3", OpLean.High.Examples.dualPathReduceRdna3HK,
+      some OpLean.High.Examples.dualPathReduceRdna3Verified)
+  , ("multiwave_fma_reduce_rdna3", OpLean.High.Examples.multiWaveFmaReduceRdna3HK,
+      some OpLean.High.Examples.multiWaveFmaReduceRdna3Verified)
+  , ("oversized_lds_gemm", OpLean.High.Examples.oversizedLdsGemmHK, none)
+  , ("linear_conflict_gemm", OpLean.High.Examples.linearConflictGemmHK, none) ]
+
+private def findHighKernel? (name : String) :
+    Option (String × OpLean.High.HKernel × Option OpLean.Lang.VerifiedKernel) :=
+  highKernelCatalog.find? (fun e => e.1 == name)
 
 private def parseFloatArg? (s : String) : Option Float :=
   let t := trimStr s
@@ -104,6 +128,9 @@ private def printUsage : IO Unit := do
   IO.println "  gen-cdna4-isa [--xml FILE] [--zip FILE] [--out-json FILE]"
   IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  emit-co (--list | --self-test | --all [--out DIR] [--manifest FILE] | <kernel> [--out FILE] [--manifest FILE]) [--isa FILE]"
+  IO.println "  emit-high-co (--list | <kernel> [--out FILE | FILE])"
+  IO.println "  emit-high-ptx (--list | <kernel> [--out FILE | FILE])"
+  IO.println "  diagnose-high (--list | <kernel>) [--json]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
 
 private def eprintln (s : String) : IO Unit := do
@@ -623,6 +650,93 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       catch err =>
         eprintln s!"[audit-universal] ERROR: {err}"
         return 2
+
+  | "emit-high-co" =>
+      let pa ← match parseCliArgs rest ["--out"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.hasFlag "--list" then
+        for (nm, hk, vk?) in highKernelCatalog do
+          if vk?.isSome then
+            IO.println s!"{nm} ({hk.arch})"
+        return 0
+      if pa.pos.size < 1 || pa.pos.size > 2 then
+        eprintln "emit-high-co requires (--list | <kernel> [--out FILE | FILE])"
+        return 2
+      let name := pa.pos[0]!
+      match findHighKernel? name with
+      | none => eprintln s!"Unknown high-level kernel: '{name}'"; return 2
+      | some (_, _, none) => eprintln s!"Kernel '{name}' is a negative diagnostic example and has no VerifiedKernel"; return 1
+      | some (_, hk, some vk) =>
+          let outPath :=
+            if pa.pos.size == 2 then System.FilePath.mk pa.pos[1]!
+            else System.FilePath.mk (pa.getOpt "--out" |>.getD s!"/tmp/{name}_verified.co")
+          if let some p := outPath.parent then IO.FS.createDirAll p
+          let isaPath :=
+            if hk.arch == "gfx1100" then repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+            else repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
+          try
+            let rep ← emitAndVerifyCo vk.compiledOptimized isaPath outPath
+            IO.println s!"[emit-high-co] {name} ({hk.arch}) -> {outPath} (decodeRate={rep.decodeRate}, scratchBytes={rep.scratchBytes})"
+            return 0
+          catch err =>
+            eprintln s!"[emit-high-co] ERROR: {err}"
+            return 2
+
+  | "emit-high-ptx" =>
+      let pa ← match parseCliArgs rest ["--out"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.hasFlag "--list" then
+        for (nm, hk, _) in highKernelCatalog do
+          IO.println s!"{nm} ({hk.arch} -> sm_90a)"
+        return 0
+      if pa.pos.size < 1 || pa.pos.size > 2 then
+        eprintln "emit-high-ptx requires (--list | <kernel> [--out FILE | FILE])"
+        return 2
+      let name := pa.pos[0]!
+      match findHighKernel? name with
+      | none => eprintln s!"Unknown high-level kernel: '{name}'"; return 2
+      | some (_, hk, _) =>
+          let outPath :=
+            if pa.pos.size == 2 then System.FilePath.mk pa.pos[1]!
+            else System.FilePath.mk (pa.getOpt "--out" |>.getD s!"/tmp/{name}_hopper.ptx")
+          if let some p := outPath.parent then IO.FS.createDirAll p
+          let ptx := OpLean.High.lowerHKernelToHopperPtx hk
+          IO.FS.writeFile outPath ptx
+          IO.println s!"[emit-high-ptx] {name} (sm_90a) -> {outPath} ({ptx.length} bytes)"
+          return 0
+
+  | "diagnose-high" =>
+      let pa ← match parseCliArgs rest [] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.hasFlag "--list" then
+        for (nm, hk, _) in highKernelCatalog do
+          IO.println s!"{nm} ({hk.arch})"
+        return 0
+      if pa.pos.size != 1 then
+        eprintln "diagnose-high requires (--list | <kernel>) [--json]"
+        return 2
+      let name := pa.pos[0]!
+      match findHighKernel? name with
+      | none => eprintln s!"Unknown high-level kernel: '{name}'"; return 2
+      | some (_, hk, _) =>
+          let gk := OpLean.High.lowerHKernel hk
+          let diags := OpLean.Lang.diagnoseKernel gk hk.minWaves
+          if pa.hasFlag "--json" then
+            let diagJson := diags.map fun d => Lean.Json.mkObj [
+              ("code", Lean.Json.str d.code),
+              ("message", Lean.Json.str d.message)
+            ]
+            IO.println (Lean.Json.mkObj [
+              ("kernel", Lean.Json.str name),
+              ("arch", Lean.Json.str hk.arch),
+              ("ok", Lean.Json.bool diags.isEmpty),
+              ("diagnostics", Lean.Json.arr diagJson.toArray)
+            ]).pretty
+          else
+            IO.println s!"[diagnose-high] {name} ({hk.arch}): ok={diags.isEmpty}, diagnostics={diags.length}"
+            for d in diags do
+              IO.println s!"  [{d.code}] {d.message}"
+          return if diags.isEmpty then 0 else 1
 
   | other =>
       eprintln s!"Unknown subcommand: '{other}'"

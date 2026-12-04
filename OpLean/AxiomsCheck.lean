@@ -363,3 +363,11 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.Examples.dualPathReduceRdna3_bv_refines_hbm
 #print axioms OpLean.High.Examples.multiWaveFmaReduceRdna3Verified
 #print axioms OpLean.High.Examples.multiWaveFmaReduceRdna3_wg_refines_hbm
+#print axioms OpLean.High.lowerHKernel_matrix_refines_bvCfgExec_wp
+#print axioms OpLean.High.Examples.doubleBufWmmaGemmRdna3Verified
+#print axioms OpLean.High.Examples.doubleBufWmmaGemmRdna3_bv_refines_hbm
+#print axioms OpLean.High.Examples.predicatedTailReduceRdna3Verified
+#print axioms OpLean.High.Examples.predicatedTailReduceRdna3_bv_refines_hbm
+#print axioms OpLean.High.lowerHKernelToHopper_safe
+#print axioms OpLean.High.Examples.doubleBufWmmaGemmRdna3_hopper_safe
+#print axioms OpLean.High.Examples.predicatedTailReduceRdna3_hopper_safe

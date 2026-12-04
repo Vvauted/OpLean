@@ -54,7 +54,7 @@ Requires [elan](https://github.com/leanprover/elan) (the pinned Lean 4 version i
 ```bash
 lake exe cache get                        # optional: download prebuilt Mathlib4 cache
 lake build                                # build library, CLI (`oplean`), emitter & test runner
-lake test                                 # run all 37 end-to-end regression tests
+lake test                                 # run all 38 end-to-end regression tests
 lake env lean OpLean/AxiomsCheck.lean     # verify standard-axioms-only soundness
 ```
 
@@ -69,9 +69,12 @@ lake env lean OpLean/AxiomsCheck.lean     # verify standard-axioms-only soundnes
 .lake/build/bin/oplean audit-universal path/to/kernel.ptx --hw-spec specs/hardware/nvidia_sm90a.json
 .lake/build/bin/oplean audit-amdgpu tests/corpus/aiter_gfx942/all_reduce.co --check-relax --certify-binary
 
-# Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries
+# Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries & cross-vendor Hopper sm_90a PTX
 .lake/build/bin/oplean emit-co --list
 .lake/build/bin/oplean emit-co --all --out /tmp/verified_co --manifest /tmp/verified_co/manifest.json
+.lake/build/bin/oplean emit-high-co double_buf_wmma_gemm_rdna3 --out /tmp/wmma_gemm.co
+.lake/build/bin/oplean emit-high-ptx double_buf_wmma_gemm_rdna3 --out /tmp/wmma_gemm_hopper.ptx
+.lake/build/bin/oplean diagnose-high double_buf_wmma_gemm_rdna3 --json
 ```
 
 ---

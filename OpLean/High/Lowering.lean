@@ -223,6 +223,160 @@ def emitLdsScan (ctaThreads : Nat) (dst src : TileReg) (_kind : HScanKind)
     (flopsPerLane stages : Nat) : GStmt :=
   emitButterflyReduce ctaThreads dst src .sum flopsPerLane stages
 
+/-- Zeroes `n` consecutive VGPRs starting at `base` with `flopsPerLane = 0`. -/
+def emitZeroVgprSpan (base : Nat) : Nat → GStmt
+  | 0 => .skip
+  | 1 => .valuOp (GRegSpan.v base 1) .mov [.imm 0] 0
+  | n + 1 => .seq (.valuOp (GRegSpan.v base 1) .mov [.imm 0] 0) (emitZeroVgprSpan (base + 1) n)
+
+/-- Emits `s[dst] := if s[sA] < s[sB] then 1#32 else 0#32` using existing scalar instructions and a
+1-trip `.forRange` (`sA`, `sB`, `dst`, `sIter`, `sTmp` must be pairwise distinct and `≤ 101`). -/
+def emitScalarLt (tag : String) (dst sA sB sIter sTmp : Nat) : GStmt :=
+  .seq (.letScalar dst (.movk 0) 0 0)
+  (.seq (.letScalar sIter .mov sA 0)
+        (.forRange tag sIter sB (.const 1)
+          (.seq (.letScalar dst (.movk 1) 0 0)
+          (.seq (.letScalar sTmp (.movk 1) 0 0)
+                (.letScalar sIter .sub sB sTmp)))))
+
+/-- Emits sequential 8 × `.globalStore .b32` with dynamic stride step `sStride` in `v[4]`. -/
+def emitStoreMatrixElemsAux (accBase sAddr sStride elems tx : Nat) : Nat → Nat → GStmt
+  | _, 0 => .skip
+  | i, 1 => .globalStore (GRegSpan.v (accBase + i) 1) 4 sAddr 0 .b32 tx elems
+  | i, n + 1 =>
+      .seq (.globalStore (GRegSpan.v (accBase + i) 1) 4 sAddr 0 .b32 tx elems)
+           (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s sStride 1), .reg (GRegSpan.v 4 1)] 0)
+                 (emitStoreMatrixElemsAux accBase sAddr sStride elems tx (i + 1) n))
+
+/-- Emits the scalar + vector byte-address setup in `v[4]` for a 16×16 BF16 row-major tile. -/
+def emitMatrixTileAddr (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) : GStmt :=
+  let wgSgpr := if isRowByWgY then 3 else 2
+  let ldSgpr := 20 + ldParamId % 16
+  let sRow := .seq (.letScalar 36 (.shl 4) wgSgpr 0) (.letScalar 36 .mul 36 ldSgpr)
+  let sKCol :=
+    if iterScale == 0 then
+      .letScalar 37 (.movk ((iterBias * 16) % 65536)) 0 0
+    else
+      .seq (emitScalarMulConst 37 (physLoopIterSgpr iterId) iterScale)
+      (.seq (.letScalar 38 (.movk (iterBias % 65536)) 0 0)
+      (.seq (.letScalar 37 .add 37 38)
+            (.letScalar 37 (.shl 4) 37 0)))
+  let sByte := .seq (.letScalar 36 .add 36 37) (.letScalar 36 (.shl 1) 36 0)
+  let vByte :=
+    .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 1, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 1, .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 1] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))
+  .seq sRow (.seq sKCol (.seq sByte vByte))
+
+/-- Emits XOR-swizzled 16×16 BF16 LDS write offset into `v[4]`:
+`(l/2) * 32 + ((l%2) ^^^ ((l/2)%2)) * 16`. -/
+def emitMatrixSmemWriteAddr : GStmt :=
+  .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 1, .reg (GRegSpan.v 0 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 1] 0)
+  (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 6 1) .mov [.imm 1] 0)
+  (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 6 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 5, .reg (GRegSpan.v 4 1)] 0)
+        (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+
+/-- Emits XOR-swizzled 16×16 BF16 fragment read offset into `v[4]`:
+`r * 32 + (halfBit ^^^ (r % 2)) * 16` where `r = l % 16`. -/
+def emitMatrixSmemFragAddr (halfBit : Nat) : GStmt :=
+  .seq (.valuOp (GRegSpan.v 4 1) .mov [.imm 15] 0)
+  (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 4 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 1] 0)
+  (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+  (.seq (if halfBit == 0 then .skip
+         else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm 1] 0)
+                   (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
+  (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+  (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 5, .reg (GRegSpan.v 4 1)] 0)
+        (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)))))))
+
+/-- Emits `padVal` into single-VGPR `dst` cleanly respecting `isValidValuSrcBool (.imm k)` (`k ≤ 64`). -/
+def emitLoadImm (dstV : Nat) (val sTmp : Nat) : GStmt :=
+  if val ≤ 64 then
+    .valuOp (GRegSpan.v dstV 1) .mov [.imm val] 0
+  else
+    .seq (.letScalar sTmp (.movk (val % 65536)) 0 0)
+         (.valuOp (GRegSpan.v dstV 1) .mov [.reg (GRegSpan.s sTmp 1)] 0)
+
+def lowerTileTailLoad (arch : String) (ctaThreads : Nat) (tensors : List TensorLayout)
+    (loopIters : List (Nat × Nat)) (dst : TileReg) (tid lenParamId blockSize padVal : Nat) : GStmt :=
+  let sLen := 20 + lenParamId % 16
+  let dstReg := physTileReg arch dst
+  let sBase := emitScalarMulConst 80 2 blockSize
+  let sHasTail := emitScalarLt "tail_has" 83 80 sLen 81 82
+  let fastPath := .seq (emitGlobalTileAddr tensors ctaThreads tid .b32 loopIters)
+    (.globalLoad dstReg 2 (physPtrSaddr tid) 0 .b32 1 blockSize)
+  let initLdsPad :=
+    .seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (emitLoadImm 5 padVal 82)
+    (.seq (.ldsWrite 4 (GRegSpan.v 5 1) 0 .b32 (.linear ctaThreads) 0)
+          .barrier))
+  let tailBody :=
+    .seq (.letScalar 36 .add 80 81)
+    (.seq (.valuOp (GRegSpan.v 4 1) .mov [.reg (GRegSpan.s 36 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.globalLoad (GRegSpan.v 5 1) 4 (physPtrSaddr tid) 0 .b32 1 1)
+    (.seq (.valuOp (GRegSpan.v 4 1) .mov [.reg (GRegSpan.s 81 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+          (.ldsWrite 4 (GRegSpan.v 5 1) 0 .b32 (.linear ctaThreads) 0))))))
+  let partialPath :=
+    .seq initLdsPad
+    (.seq (.letScalar 82 .sub sLen 80)
+    (.seq (.letScalar 81 (.movk 0) 0 0)
+    (.seq (.forRange "tail_load_loop" 81 82 (.const blockSize) tailBody)
+    (.seq .barrier
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 0 1)] 0)
+          (.ldsRead dstReg 4 0 .b32 (.linear ctaThreads) 0))))))
+  let nonEmptyPath :=
+    .seq (.letScalar 82 .sub sLen 80)
+    (.seq (.letScalar 81 (.movk (blockSize % 65536)) 0 0)
+    (.seq (emitScalarLt "tail_is_partial" 83 82 81 36 37)
+          (.predSplit "tail_load_split" 83 partialPath fastPath)))
+  let emptyPath := emitLoadImm dstReg.base padVal 82
+  .seq sBase (.seq sHasTail (.predSplit "tail_load_nonempty" 83 nonEmptyPath emptyPath))
+
+def lowerTileTailStore (arch : String) (ctaThreads : Nat) (tensors : List TensorLayout)
+    (loopIters : List (Nat × Nat)) (src : TileReg) (tid lenParamId blockSize : Nat) : GStmt :=
+  let sLen := 20 + lenParamId % 16
+  let srcReg := physTileReg arch src
+  let sBase := emitScalarMulConst 80 2 blockSize
+  let sHasTail := emitScalarLt "tail_store_has" 83 80 sLen 81 82
+  let fastPath := .seq (emitGlobalTileAddr tensors ctaThreads tid .b32 loopIters)
+    (.globalStore srcReg 2 (physPtrSaddr tid) 0 .b32 1 blockSize)
+  let stageLds :=
+    .seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.ldsWrite 4 srcReg 0 .b32 (.linear ctaThreads) 0)
+          .barrier)
+  let tailBody :=
+    .seq (.valuOp (GRegSpan.v 4 1) .mov [.reg (GRegSpan.s 81 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.ldsRead (GRegSpan.v 5 1) 4 0 .b32 (.linear ctaThreads) 0)
+    (.seq (.letScalar 36 .add 80 81)
+    (.seq (.valuOp (GRegSpan.v 4 1) .mov [.reg (GRegSpan.s 36 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+          (.globalStore (GRegSpan.v 5 1) 4 (physPtrSaddr tid) 0 .b32 1 1))))))
+  let partialPath :=
+    .seq stageLds
+    (.seq (.letScalar 82 .sub sLen 80)
+    (.seq (.letScalar 81 (.movk 0) 0 0)
+          (.forRange "tail_store_loop" 81 82 (.const blockSize) tailBody)))
+  let nonEmptyPath :=
+    .seq (.letScalar 82 .sub sLen 80)
+    (.seq (.letScalar 81 (.movk (blockSize % 65536)) 0 0)
+    (.seq (emitScalarLt "tail_store_is_partial" 83 82 81 36 37)
+          (.predSplit "tail_store_split" 83 partialPath fastPath)))
+  .seq sBase (.seq sHasTail (.predSplit "tail_store_nonempty" 83 nonEmptyPath .skip))
+
 -- ===========================================================================
 -- 3. Structural High -> Low Lowering + ABI Prologue
 -- ===========================================================================
@@ -266,14 +420,56 @@ def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLa
       let srcReg := { physTileReg arch src with count := width.dwords }
       let addrCalc := emitGlobalTileAddr tensors ctaThreads tid width loopIters
       .seq addrCalc (.globalStore srcReg 2 (physPtrSaddr tid) 0 width tx elems)
+  | .loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width =>
+      let dstReg := { physTileReg arch dst with count := width.dwords }
+      let addrCalc := emitMatrixTileAddr ldParamId iterId iterScale iterBias isRowByWgY
+      .seq addrCalc (.globalLoad dstReg 4 (physPtrSaddr tid) 0 width tx elems)
+  | .storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx _ =>
+      let accReg := physTileReg arch srcAcc
+      let ldSgpr := 20 + ldParamId % 16
+      let sBase :=
+        .seq (.letScalar 36 (.shl 4) 3 0)
+        (.seq (.letScalar 36 .mul 36 ldSgpr)
+        (.seq (.letScalar 37 (.shl 4) 2 0)
+        (.seq (.letScalar 36 .add 36 37)
+              (.letScalar 36 (.shl 2) 36 0))))
+      let vInit :=
+        .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 4, .reg (GRegSpan.v 0 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 15] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0))))))
+      let sStep := .letScalar 37 (.shl 3) ldSgpr 0
+      .seq sBase (.seq vInit (.seq sStep
+        (emitStoreMatrixElemsAux accReg.base (physPtrSaddr tid) 37 perStoreElems perStoreTx 0 8)))
+  | .loadTileTail dst tid lenParamId blockSize padVal =>
+      lowerTileTailLoad arch ctaThreads tensors loopIters dst tid lenParamId blockSize padVal
+  | .storeTileTail src tid lenParamId blockSize =>
+      lowerTileTailStore arch ctaThreads tensors loopIters src tid lenParamId blockSize
+  | .tileZero dst =>
+      emitZeroVgprSpan (physTileReg arch dst).base dst.dwords
   | .stageToSmem smemId src stageIdx width =>
       let spec := lookupSmemTile smems smemId
       let srcReg := { physTileReg arch src with count := width.dwords }
-      .ldsWrite 3 srcReg (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays
+      if width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 then
+        .seq emitMatrixSmemWriteAddr
+          (.ldsWrite 4 srcReg (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays)
+      else
+        .ldsWrite 3 srcReg (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays
   | .loadFromSmem dst smemId stageIdx width =>
       let spec := lookupSmemTile smems smemId
-      let dstReg := { physTileReg arch dst with count := width.dwords }
-      .ldsRead dstReg 3 (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays
+      let dstBase := (physTileReg arch dst).base
+      if width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 then
+        let off := spec.stageOffset stageIdx
+        .seq (.seq (emitMatrixSmemFragAddr 0)
+                   (.ldsRead (GRegSpan.v dstBase 4) 4 off .b128 spec.swizzle spec.bankReplays))
+             (.seq (emitMatrixSmemFragAddr 1)
+                   (.ldsRead (GRegSpan.v (dstBase + 4) 4) 4 off .b128 spec.swizzle spec.bankReplays))
+      else
+        let dstReg := { physTileReg arch dst with count := width.dwords }
+        .ldsRead dstReg 3 (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays
   | .tileMap dst op srcs flops =>
       let vSrcs := padMapSrcs op (srcs.map physVec1)
       .valu (physVec1 dst) (lowerMapOp op) vSrcs flops
@@ -297,6 +493,20 @@ def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLa
 def lowerHStmtRaw (arch : String) (smems : List SmemTileSpec) (s : HStmt) : GStmt :=
   lowerHStmtRawAux arch 64 [] [] smems [] s
 
+def seqSkip (a b : GStmt) : GStmt :=
+  match a, b with
+  | .skip, x => x
+  | x, .skip => x
+  | x, y => .seq x y
+
+def collectPipelinedLoopInit (u32Params : List String) : HStmt → GStmt
+  | .pipelinedLoop _ iterId halfTrips _ _ _ _ =>
+      emitLoopInit (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) halfTrips u32Params
+  | .parGrid _ _ _ body | .forLoop _ _ _ body => collectPipelinedLoopInit u32Params body
+  | .seq a b | .condBranch _ _ a b =>
+      seqSkip (collectPipelinedLoopInit u32Params a) (collectPipelinedLoopInit u32Params b)
+  | _ => .skip
+
 def emitAbiLoadPrologue (hk : HKernel) : GStmt :=
   let ptrLoads : List GStmt := hk.tensors.zipIdx.map fun x =>
     .sLoad (physPtrSaddr x.2) 2 0 (8 * x.2)
@@ -307,13 +517,7 @@ def emitAbiLoadPrologue (hk : HKernel) : GStmt :=
   let ldsTileInit : GStmt :=
     if hk.smemTiles.isEmpty then .skip
     else .valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0
-  let ppInit : GStmt :=
-    match hk.body with
-    | .parGrid _ _ _ (.pipelinedLoop _ iterId _ _ _ _ _)
-    | .pipelinedLoop _ iterId _ _ _ _ _ =>
-        .seq (.letScalar (physLoopIterSgpr iterId) (.movk 0) 0 0)
-             (.letScalar (physLoopLimSgpr iterId) (.movk 1) 0 0)
-    | _ => .skip
+  let ppInit : GStmt := collectPipelinedLoopInit hk.u32Params hk.body
   .seq loads (.seq ldsTileInit ppInit)
 
 /-- Computes conservative total LDS allocation across declared `SmemTileSpec`s and collectives. -/
@@ -462,6 +666,131 @@ private theorem emitButterflyReduce_cost_eq (env : String → Nat)
     simp [hds, hfl, IoFlopsBarrierEq, stmtCost, GDimExpr.eval, HardwareCost.seq,
           HardwareCost.repeatN, HardwareCost.zero]
 
+private theorem seqSkip_zero_io_flops (env : String → Nat) {a b : GStmt}
+    (ha : IoFlopsBarrierEq (stmtCost env a) HardwareCost.zero)
+    (hb : IoFlopsBarrierEq (stmtCost env b) HardwareCost.zero) :
+    IoFlopsBarrierEq (stmtCost env (seqSkip a b)) HardwareCost.zero := by
+  unfold seqSkip
+  split
+  · exact hb
+  · exact ha
+  · rcases io_zero_unpack ha with ⟨a1, a2, a3, a4, a5, a6⟩
+    rcases io_zero_unpack hb with ⟨b1, b2, b3, b4, b5, b6⟩
+    simp [stmtCost, IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero,
+      a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
+
+private theorem collectPipelinedLoopInit_zero_io_flops (env : String → Nat)
+    (u32Params : List String) (s : HStmt) :
+    IoFlopsBarrierEq (stmtCost env (collectPipelinedLoopInit u32Params s)) HardwareCost.zero := by
+  induction s with
+  | pipelinedLoop _ iterId halfTrips _ _ _ _ =>
+      exact emitLoopInit_zero_io_flops env (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) halfTrips u32Params
+  | parGrid _ _ _ _ ih | forLoop _ _ _ _ ih => exact ih
+  | seq _ _ ih1 ih2 | condBranch _ _ _ _ ih1 ih2 => exact seqSkip_zero_io_flops env ih1 ih2
+  | _ => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem emitZeroVgprSpan_zero_io_flops (env : String → Nat) (base n : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitZeroVgprSpan base n)) HardwareCost.zero := by
+  induction n generalizing base with
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | succ k ih =>
+      cases k with
+      | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+      | succ k' =>
+          rcases io_zero_unpack (ih (base + 1)) with ⟨b1, b2, b3, b4, b5, b6⟩
+          simp [emitZeroVgprSpan, stmtCost, IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero,
+            b1, b2, b3, b4, b5, b6]
+
+private theorem emitScalarLt_zero_io_flops (env : String → Nat) (tag : String)
+    (dst sA sB sIter sTmp : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitScalarLt tag dst sA sB sIter sTmp)) HardwareCost.zero := by
+  simp [emitScalarLt, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.repeatN,
+    GDimExpr.eval, HardwareCost.zero]
+
+private theorem emitMatrixTileAddr_zero_io_flops (env : String → Nat)
+    (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) :
+    IoFlopsBarrierEq (stmtCost env (emitMatrixTileAddr ldParamId iterId iterScale iterBias isRowByWgY))
+      HardwareCost.zero := by
+  unfold emitMatrixTileAddr
+  rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 37 (physLoopIterSgpr iterId) iterScale)
+    with ⟨a1, a2, a3, a4, a5, a6⟩
+  by_cases hsc : (iterScale == 0) = true <;>
+    simp [hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+
+private theorem emitMatrixSmemWriteAddr_zero_io_flops (env : String → Nat) :
+    IoFlopsBarrierEq (stmtCost env emitMatrixSmemWriteAddr) HardwareCost.zero := by
+  simp [emitMatrixSmemWriteAddr, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private theorem emitMatrixSmemFragAddr_zero_io_flops (env : String → Nat) (hb : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitMatrixSmemFragAddr hb)) HardwareCost.zero := by
+  by_cases h0 : (hb == 0) = true <;>
+    simp [emitMatrixSmemFragAddr, h0, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private theorem emitLoadImm_zero_io_flops (env : String → Nat) (dstV val sTmp : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitLoadImm dstV val sTmp)) HardwareCost.zero := by
+  by_cases hle : val ≤ 64 <;>
+    simp [emitLoadImm, hle, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private theorem emitStoreMatrixElemsAux_cost_eq (env : String → Nat)
+    (accBase sAddr sStride elems tx i n : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitStoreMatrixElemsAux accBase sAddr sStride elems tx i n))
+      (HardwareCost.repeatN n
+        { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := tx, span := 1 }) := by
+  induction n generalizing i with
+  | zero =>
+      simp [emitStoreMatrixElemsAux, stmtCost, IoFlopsBarrierEq, HardwareCost.repeatN, HardwareCost.zero]
+  | succ k ih =>
+      cases k with
+      | zero =>
+          simp [emitStoreMatrixElemsAux, stmtCost, IoFlopsBarrierEq, HardwareCost.repeatN,
+            HardwareCost.zero]
+      | succ k' =>
+          rcases ih (i + 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+          simp only [emitStoreMatrixElemsAux, stmtCost, IoFlopsBarrierEq, HardwareCost.seq,
+            HardwareCost.repeatN, HardwareCost.zero] at b1 b2 b3 b4 b5 b6 ⊢
+          refine ⟨by omega, ?_, ?_, by omega, by omega, by omega⟩
+          · rw [b2]; simp [Nat.add_mul, Nat.add_comm]
+          · rw [b3]; simp [Nat.add_mul, Nat.add_comm]
+
+private theorem lowerTileTailLoad_cost_eq (arch : String) (ctaThreads : Nat) (env : String → Nat)
+    (tensors : List TensorLayout) (loopIters : List (Nat × Nat))
+    (dst : TileReg) (tid lenParamId blockSize padVal : Nat) :
+    IoFlopsBarrierEq
+      (stmtCost env (lowerTileTailLoad arch ctaThreads tensors loopIters dst tid lenParamId blockSize padVal))
+      (hStmtCost env [] (.loadTileTail dst tid lenParamId blockSize padVal)) := by
+  unfold lowerTileTailLoad hStmtCost
+  rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 80 2 blockSize) with ⟨m1, m2, m3, m4, m5, m6⟩
+  rcases io_zero_unpack (emitScalarLt_zero_io_flops env "tail_has" 83 80 (20 + lenParamId % 16) 81 82)
+    with ⟨t1, t2, t3, t4, t5, t6⟩
+  rcases io_zero_unpack (emitScalarLt_zero_io_flops env "tail_is_partial" 83 82 81 36 37)
+    with ⟨p1, p2, p3, p4, p5, p6⟩
+  rcases io_zero_unpack (emitLoadImm_zero_io_flops env 5 padVal 82) with ⟨l1, l2, l3, l4, l5, l6⟩
+  rcases io_zero_unpack (emitLoadImm_zero_io_flops env (physTileReg arch dst).base padVal 82)
+    with ⟨e1, e2, e3, e4, e5, e6⟩
+  rcases io_zero_unpack (emitGlobalTileAddr_zero_io_flops env tensors ctaThreads tid .b32 loopIters)
+    with ⟨g1, g2, g3, g4, g5, g6⟩
+  simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.maxCost, HardwareCost.repeatN,
+    GDimExpr.eval, HardwareCost.zero, m1, m2, m3, m4, m5, m6, t1, t2, t3, t4, t5, t6,
+    p1, p2, p3, p4, p5, p6, l1, l2, l3, l4, l5, l6, e1, e2, e3, e4, e5, e6, g1, g2, g3, g4, g5, g6]
+
+private theorem lowerTileTailStore_cost_eq (arch : String) (ctaThreads : Nat) (env : String → Nat)
+    (tensors : List TensorLayout) (loopIters : List (Nat × Nat))
+    (src : TileReg) (tid lenParamId blockSize : Nat) :
+    IoFlopsBarrierEq
+      (stmtCost env (lowerTileTailStore arch ctaThreads tensors loopIters src tid lenParamId blockSize))
+      (hStmtCost env [] (.storeTileTail src tid lenParamId blockSize)) := by
+  unfold lowerTileTailStore hStmtCost
+  rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 80 2 blockSize) with ⟨m1, m2, m3, m4, m5, m6⟩
+  rcases io_zero_unpack (emitScalarLt_zero_io_flops env "tail_store_has" 83 80 (20 + lenParamId % 16) 81 82)
+    with ⟨t1, t2, t3, t4, t5, t6⟩
+  rcases io_zero_unpack (emitScalarLt_zero_io_flops env "tail_store_is_partial" 83 82 81 36 37)
+    with ⟨p1, p2, p3, p4, p5, p6⟩
+  rcases io_zero_unpack (emitGlobalTileAddr_zero_io_flops env tensors ctaThreads tid .b32 loopIters)
+    with ⟨g1, g2, g3, g4, g5, g6⟩
+  simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.maxCost, HardwareCost.repeatN,
+    GDimExpr.eval, HardwareCost.zero, m1, m2, m3, m4, m5, m6, t1, t2, t3, t4, t5, t6,
+    p1, p2, p3, p4, p5, p6, g1, g2, g3, g4, g5, g6]
+
 private theorem emitAbiLoadPrologue_zero_io_flops (hk : HKernel) (env : String → Nat) :
     IoFlopsBarrierEq (stmtCost env (emitAbiLoadPrologue hk)) HardwareCost.zero := by
   unfold emitAbiLoadPrologue
@@ -478,9 +807,11 @@ private theorem emitAbiLoadPrologue_zero_io_flops (hk : HKernel) (env : String �
     · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   rw [List.foldl_append] at hL
   rcases io_zero_unpack hL with ⟨a1, a2, a3, a4, a5, a6⟩
-  split <;> split <;>
+  rcases io_zero_unpack (collectPipelinedLoopInit_zero_io_flops env hk.u32Params hk.body)
+    with ⟨p1, p2, p3, p4, p5, p6⟩
+  split <;>
     simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero,
-          a1, a2, a3, a4, a5, a6]
+          a1, a2, a3, a4, a5, a6, p1, p2, p3, p4, p5, p6]
 
 /-- Exact structural I/O, LDS replay, barrier, and FLOP preservation between `HStmt` and lowered `GStmt`. -/
 theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : String → Nat)
@@ -532,7 +863,41 @@ theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : S
         with ⟨a1, a2, a3, a4, a5, a6⟩
       simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
             a1, a2, a3, a4, a5, a6]
-  | stageToSmem _ _ _ _ | loadFromSmem _ _ _ _ | tileMap _ _ _ _ | syncThreads =>
+  | loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width =>
+      rcases io_zero_unpack (emitMatrixTileAddr_zero_io_flops env ldParamId iterId iterScale iterBias isRowByWgY)
+        with ⟨a1, a2, a3, a4, a5, a6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
+            a1, a2, a3, a4, a5, a6]
+  | storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width =>
+      rcases emitStoreMatrixElemsAux_cost_eq env (physTileReg arch srcAcc).base (physPtrSaddr tid) 37
+        perStoreElems perStoreTx 0 8 with ⟨c1, c2, c3, c4, c5, c6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
+            HardwareCost.zero, c1, c2, c3, c4, c5, c6]
+  | loadTileTail dst tid lenParamId blockSize padVal =>
+      simpa [lowerHStmtRawAux, hStmtCost] using
+        lowerTileTailLoad_cost_eq arch ctaThreads env tensors loopIters dst tid lenParamId blockSize padVal
+  | storeTileTail src tid lenParamId blockSize =>
+      simpa [lowerHStmtRawAux, hStmtCost] using
+        lowerTileTailStore_cost_eq arch ctaThreads env tensors loopIters src tid lenParamId blockSize
+  | tileZero dst =>
+      exact emitZeroVgprSpan_zero_io_flops env (physTileReg arch dst).base dst.dwords
+  | stageToSmem smemId src stageIdx width =>
+      dsimp only [lowerHStmtRawAux, hStmtCost]
+      by_cases h16 : (width == .b128 && (lookupSmemTile smems smemId).rows == 16 &&
+          (lookupSmemTile smems smemId).cols == 16 && (lookupSmemTile smems smemId).elemBytes == 2) = true
+      · rcases io_zero_unpack (emitMatrixSmemWriteAddr_zero_io_flops env) with ⟨a1, a2, a3, a4, a5, a6⟩
+        simp [h16, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, a1, a2, a3, a4, a5, a6]
+      · simp [h16, IoFlopsBarrierEq, stmtCost]
+  | loadFromSmem dst smemId stageIdx width =>
+      dsimp only [lowerHStmtRawAux, hStmtCost]
+      by_cases h16 : (width == .b128 && (lookupSmemTile smems smemId).rows == 16 &&
+          (lookupSmemTile smems smemId).cols == 16 && (lookupSmemTile smems smemId).elemBytes == 2) = true
+      · rcases io_zero_unpack (emitMatrixSmemFragAddr_zero_io_flops env 0) with ⟨a1, a2, a3, a4, a5, a6⟩
+        rcases io_zero_unpack (emitMatrixSmemFragAddr_zero_io_flops env 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+        simp [h16, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero,
+              a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
+      · simp [h16, IoFlopsBarrierEq, stmtCost]
+  | tileMap _ _ _ _ | syncThreads =>
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   | tileContract _ _ _ _ kind =>
       cases kind <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩

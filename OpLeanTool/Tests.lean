@@ -34,6 +34,7 @@ import OpLean.Lang.AutoVerify
 import OpLean.High.StrongIR
 import OpLean.High.Lowering
 import OpLean.High.Examples
+import OpLean.High.LowerToHopper
 import OpLeanTool.AmdgpuCoEmitter
 import OpLeanTool
 
@@ -1800,7 +1801,9 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       ("fused_residual_rmsnorm", fusedResidualRmsNormVerified, cdna3IsaPath, dec),
       ("double_buf_swizzled_gemm", doubleBufSwizzledGemmVerified, cdna3IsaPath, dec),
       ("dual_path_reduce_rdna3", dualPathReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
-      ("multiwave_fma_reduce_rdna3", multiWaveFmaReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
+      ("multiwave_fma_reduce_rdna3", multiWaveFmaReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
     ]
     for (slug, vk, isaPath, isaDec) in specs do
       let _hSafe := vk.compiledOptimized_cfgSafe
@@ -1822,6 +1825,52 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       assertEq res.verdict "PROVED" s!"{slug} live binary audit verdict=PROVED: {res.leanOutput}"
       assertTrue res.leanChecked s!"{slug} live binary audit leanChecked=true"
 
+private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath) : IO Unit := do
+  let sm90Path := repoRoot / "specs" / "hardware" / "nvidia_sm90a.json"
+  IO.FS.withTempDir fun tmpDir => do
+    let highTargets : List (String × HKernel) := [
+      ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3HK),
+      ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3HK)
+    ]
+    for (slug, hk) in highTargets do
+      let ptxPath := tmpDir / s!"{slug}_hopper.ptx"
+      let ptxSrc := OpLean.High.lowerHKernelToHopperPtx hk
+      assertTrue (ptxSrc.contains ".entry") s!"{slug} emitted Hopper PTX contains .entry"
+      IO.FS.writeFile ptxPath ptxSrc
+      let resHop ← auditHopper ptxPath (tmpDir / s!"{slug}_hop") true repoRoot
+      assertEq resHop.verdict "PROVED" s!"{slug} auditHopper PROVED: {resHop.leanOutput}"
+      assertTrue resHop.leanChecked s!"{slug} auditHopper leanChecked=true"
+      assertTrue resHop.cfgSafe s!"{slug} auditHopper cfgSafe=true"
+      let resUniv ← auditUniversalFile ptxPath sm90Path (tmpDir / s!"{slug}_univ") true repoRoot
+      assertEq resUniv.verdict "PROVED" s!"{slug} auditUniversalFile sm_90a PROVED: {resUniv.leanOutput}"
+      assertTrue resUniv.leanChecked s!"{slug} auditUniversalFile sm_90a leanChecked=true"
+
+    -- CLI smoke checks: emit-high-co, emit-high-ptx, diagnose-high (--json)
+    let cliCo1 := tmpDir / "cli_wmma.co"
+    let rcCo1 ← OpLeanTool.cliMain ["emit-high-co", "double_buf_wmma_gemm_rdna3", "--out", cliCo1.toString] (some repoRoot)
+    assertEq rcCo1 0 "CLI emit-high-co double_buf_wmma_gemm_rdna3"
+    assertTrue (← cliCo1.pathExists) "CLI emit-high-co wrote .co"
+
+    let cliCo2 := tmpDir / "cli_tail.co"
+    let rcCo2 ← OpLeanTool.cliMain ["emit-high-co", "predicated_tail_reduce_rdna3", "--out", cliCo2.toString] (some repoRoot)
+    assertEq rcCo2 0 "CLI emit-high-co predicated_tail_reduce_rdna3"
+    assertTrue (← cliCo2.pathExists) "CLI emit-high-co wrote tail .co"
+
+    let cliPtx1 := tmpDir / "cli_wmma.ptx"
+    let rcPtx1 ← OpLeanTool.cliMain ["emit-high-ptx", "double_buf_wmma_gemm_rdna3", "--out", cliPtx1.toString] (some repoRoot)
+    assertEq rcPtx1 0 "CLI emit-high-ptx double_buf_wmma_gemm_rdna3"
+    let cliPtx1Body ← IO.FS.readFile cliPtx1
+    assertTrue (cliPtx1Body.contains ".target sm_90a") "CLI emit-high-ptx sm_90a target"
+
+    let cliPtx2 := tmpDir / "cli_tail.ptx"
+    let rcPtx2 ← OpLeanTool.cliMain ["emit-high-ptx", "predicated_tail_reduce_rdna3", "--out", cliPtx2.toString] (some repoRoot)
+    assertEq rcPtx2 0 "CLI emit-high-ptx predicated_tail_reduce_rdna3"
+    assertTrue (← cliPtx2.pathExists) "CLI emit-high-ptx wrote tail .ptx"
+
+    let rcDiagOk ← OpLeanTool.cliMain ["diagnose-high", "double_buf_wmma_gemm_rdna3", "--json"] (some repoRoot)
+    assertEq rcDiagOk 0 "CLI diagnose-high double_buf_wmma_gemm_rdna3 clean"
+    let rcDiagBad ← OpLeanTool.cliMain ["diagnose-high", "oversized_lds_gemm", "--json"] (some repoRoot)
+    assertEq rcDiagBad 1 "CLI diagnose-high oversized_lds_gemm detects error"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
@@ -1860,7 +1909,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_universal_async_hw_spec_and_audit_live_lean", testUniversalAsyncHwSpecAndAuditLiveLean),
   ("test_high_level_sem_and_audit_dsl_hl_live_lean", testHighLevelSemAndAuditDslHlLiveLean),
   ("test_autoverify_soundness_and_diagnostics", testAutoverifySoundnessAndDiagnostics),
-  ("test_strong_ir_complexity_and_zero_touch_co_live_lean", testStrongIrComplexityAndZeroTouchCoLiveLean)
+  ("test_strong_ir_complexity_and_zero_touch_co_live_lean", testStrongIrComplexityAndZeroTouchCoLiveLean),
+  ("test_high_flagship_hopper_ptx_and_cli_live_lean", testHighFlagshipHopperPtxAndCliLiveLean)
 ]
 
 end OpLeanTool.Tests
