@@ -82,3 +82,7 @@ public import OpLean.High.Tactic
 public import OpLean.High.LowerToHopper
 public import OpLean.High.Examples
 public import OpLean.High.VerticalSoundness
+public import OpLean.High.MultiWaveMatrixRefinement
+public import OpLean.High.MultiWaveGemmDefs
+public import OpLean.High.MultiWaveGemm
+public import OpLean.High.MultiWaveGemmCert

@@ -19,6 +19,7 @@ import OpLeanTool.HighLevelAudit
 import OpLeanTool.AmdgpuCoEmitter
 import OpLean.High.Examples
 import OpLean.High.LowerToHopper
+import OpLean.High.MultiWaveGemmDefs
 
 namespace OpLeanTool
 
@@ -37,7 +38,11 @@ private def highKernelCatalog :
   , ("multiwave_fma_reduce_rdna3", OpLean.High.Examples.multiWaveFmaReduceRdna3HK,
       some OpLean.High.Examples.multiWaveFmaReduceRdna3Verified)
   , ("oversized_lds_gemm", OpLean.High.Examples.oversizedLdsGemmHK, none)
-  , ("linear_conflict_gemm", OpLean.High.Examples.linearConflictGemmHK, none) ]
+  , ("linear_conflict_gemm", OpLean.High.Examples.linearConflictGemmHK, none)
+  , ("multi_wave_wmma_gemm64_rdna3", OpLean.High.multiWaveWmmaGemm64Rdna3HK,
+      some OpLean.High.multiWaveWmmaGemm64Rdna3Verified)
+  , ("multi_wave_wmma_gemm128_rdna3", OpLean.High.multiWaveWmmaGemm128Rdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128Rdna3Verified) ]
 
 private def findHighKernel? (name : String) :
     Option (String × OpLean.High.HKernel × Option OpLean.Lang.VerifiedKernel) :=

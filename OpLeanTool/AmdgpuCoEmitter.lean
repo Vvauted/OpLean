@@ -453,7 +453,6 @@ private def encodeKernArgMeta (arg : GKernArg) : MsgPackVal :=
 def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     Except String (ByteArray × EncodedProgramBytes) := do
   let encProg ← encodeProgramWithVerifiedEncoder prog
-  let textBytes := encProg.textBytes
 
   let abi := prog.abi
   let isGfx1100 := prog.arch == "gfx1100"
@@ -468,7 +467,6 @@ def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     if isGfx1100 then prog.vgprCount
     else if prog.agprCount > 0 then totalVecAligned - prog.agprCount
     else prog.vgprCount
-  let eFlagsVal : Nat := if isGfx1100 then rdna3MachGfx1100 else 0x54c
   let _ := (packRsrc3For prog, packRsrc1For prog, packRsrc2 abi, packKernelPropsFor prog)
 
   -- Note MsgPack AMDHSA metadata (emit first so we know exact .note / .dynsym / .rodata / .text addrs)

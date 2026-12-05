@@ -866,6 +866,202 @@ bool verifyIndustrialWmmaGemmRdna3(const std::string& coPath) {
   return ok;
 }
 
+struct alignas(8) StrongIrWmmaGemmRdna3Args {
+  void* a;
+  void* b;
+  void* c;
+  std::uint32_t k;
+  std::uint32_t n;
+  std::uint32_t kh;
+  std::uint32_t pad;
+};
+
+static_assert(sizeof(StrongIrWmmaGemmRdna3Args) == 40,
+              "StrongIR WMMA GEMM ABI must be 40 bytes");
+
+bool verifyStrongIrWmmaGemmRdna3Case(hipFunction_t fn,
+                                     const char* label,
+                                     std::uint32_t tile,
+                                     std::uint32_t threadsPerWg,
+                                     std::uint32_t m,
+                                     std::uint32_t n,
+                                     std::uint32_t k,
+                                     bool runBench) {
+  if (m == 0 || n == 0 || m % tile != 0 || n % tile != 0 ||
+      k < 16 || k % 16 != 0 || ((k / 16u) % 2u) != 1u) {
+    std::cerr << "[FAIL] " << label << " invalid dimensions M=" << m
+              << " N=" << n << " K=" << k << " tile=" << tile << "\n";
+    return false;
+  }
+  const std::uint32_t kh = (k / 16u - 1u) / 2u;
+  const std::size_t aElems = static_cast<std::size_t>(m) * k;
+  const std::size_t bElems = static_cast<std::size_t>(n) * k;
+  const std::size_t cElems = static_cast<std::size_t>(m) * n;
+  const std::size_t aBytes = aElems * sizeof(std::uint16_t);
+  const std::size_t bBytes = bElems * sizeof(std::uint16_t);
+  const std::size_t cBytes = cElems * sizeof(float);
+
+  std::vector<std::uint16_t> hA(aElems);
+  std::vector<std::uint16_t> hBColMajor(bElems);
+  std::vector<float> hC(cElems, 0.0f);
+
+  const std::uint32_t valMod = runBench ? 3u : 7u;
+  for (std::uint32_t r = 0; r < m; ++r) {
+    for (std::uint32_t kk = 0; kk < k; ++kk) {
+      float va = static_cast<float>(((r * 5u + kk * 3u) % valMod) + 1u);
+      hA[static_cast<std::size_t>(r) * k + kk] = floatToBf16Exact(va);
+    }
+  }
+  for (std::uint32_t c = 0; c < n; ++c) {
+    for (std::uint32_t kk = 0; kk < k; ++kk) {
+      float vb = static_cast<float>(((kk * 2u + c * 7u) % valMod) + 1u);
+      hBColMajor[static_cast<std::size_t>(c) * k + kk] = floatToBf16Exact(vb);
+    }
+  }
+
+  void* dA = nullptr;
+  void* dB = nullptr;
+  void* dC = nullptr;
+  HIP_CHECK(hipMalloc(&dA, aBytes));
+  HIP_CHECK(hipMalloc(&dB, bBytes));
+  HIP_CHECK(hipMalloc(&dC, cBytes));
+  HIP_CHECK(hipMemcpy(dA, hA.data(), aBytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(dB, hBColMajor.data(), bBytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(dC, 0, cBytes));
+
+  StrongIrWmmaGemmRdna3Args args{dA, dB, dC, k, n, kh, 0u};
+  std::size_t argSize = sizeof(args);
+  void* config[] = {
+      HIP_LAUNCH_PARAM_BUFFER_POINTER,
+      &args,
+      HIP_LAUNCH_PARAM_BUFFER_SIZE,
+      &argSize,
+      HIP_LAUNCH_PARAM_END,
+  };
+
+  hipEvent_t evStart = nullptr, evStop = nullptr;
+  HIP_CHECK(hipEventCreate(&evStart));
+  HIP_CHECK(hipEventCreate(&evStop));
+
+  const unsigned int gridX = n / tile;
+  const unsigned int gridY = m / tile;
+
+  float avgMs = 0.0f;
+  if (runBench) {
+    const int warmupIters = 3;
+    const int benchIters = 10;
+    for (int it = 0; it < warmupIters; ++it) {
+      HIP_CHECK(hipModuleLaunchKernel(fn, gridX, gridY, 1u, threadsPerWg, 1u, 1u,
+                                      0u, nullptr, nullptr, config));
+    }
+    HIP_CHECK(hipEventRecord(evStart, nullptr));
+    for (int it = 0; it < benchIters; ++it) {
+      HIP_CHECK(hipModuleLaunchKernel(fn, gridX, gridY, 1u, threadsPerWg, 1u, 1u,
+                                      0u, nullptr, nullptr, config));
+    }
+    HIP_CHECK(hipEventRecord(evStop, nullptr));
+    HIP_CHECK(hipEventSynchronize(evStop));
+    float totalMs = 0.0f;
+    HIP_CHECK(hipEventElapsedTime(&totalMs, evStart, evStop));
+    avgMs = totalMs / static_cast<float>(benchIters);
+  } else {
+    HIP_CHECK(hipEventRecord(evStart, nullptr));
+    HIP_CHECK(hipModuleLaunchKernel(fn, gridX, gridY, 1u, threadsPerWg, 1u, 1u,
+                                    0u, nullptr, nullptr, config));
+    HIP_CHECK(hipEventRecord(evStop, nullptr));
+    HIP_CHECK(hipEventSynchronize(evStop));
+    HIP_CHECK(hipEventElapsedTime(&avgMs, evStart, evStop));
+  }
+
+  HIP_CHECK(hipMemcpy(hC.data(), dC, cBytes, hipMemcpyDeviceToHost));
+
+  bool match = true;
+  if (runBench) {
+    for (std::uint32_t i = 0; i < 8u && match; ++i) {
+      for (std::uint32_t j = 0; j < 8u; ++j) {
+        const std::uint32_t r = (i * 257u + j * 13u) % m;
+        const std::uint32_t c = (j * 263u + i * 17u) % n;
+        float acc = 0.0f;
+        for (std::uint32_t kk = 0; kk < k; ++kk) {
+          acc += bf16ToFloat(hA[static_cast<std::size_t>(r) * k + kk]) *
+                 bf16ToFloat(hBColMajor[static_cast<std::size_t>(c) * k + kk]);
+        }
+        const std::uint32_t gotBits = floatToBits(hC[static_cast<std::size_t>(r) * n + c]);
+        const std::uint32_t expBits = floatToBits(acc);
+        if (gotBits != expBits) {
+          std::cerr << "[FAIL] " << label << " bench spot (" << r << "," << c
+                    << ") got=" << hC[static_cast<std::size_t>(r) * n + c]
+                    << " expected=" << acc << "\n";
+          match = false;
+          break;
+        }
+      }
+    }
+  } else {
+    for (std::uint32_t r = 0; r < m && match; ++r) {
+      for (std::uint32_t c = 0; c < n; ++c) {
+        float acc = 0.0f;
+        for (std::uint32_t kk = 0; kk < k; ++kk) {
+          acc += bf16ToFloat(hA[static_cast<std::size_t>(r) * k + kk]) *
+                 bf16ToFloat(hBColMajor[static_cast<std::size_t>(c) * k + kk]);
+        }
+        const std::uint32_t gotBits = floatToBits(hC[static_cast<std::size_t>(r) * n + c]);
+        const std::uint32_t expBits = floatToBits(acc);
+        if (gotBits != expBits) {
+          std::cerr << "[FAIL] " << label << " (" << r << "," << c
+                    << ") got=" << hC[static_cast<std::size_t>(r) * n + c]
+                    << " (0x" << std::hex << gotBits
+                    << ") expected=" << acc << " (0x" << expBits << ")" << std::dec << "\n";
+          match = false;
+          break;
+        }
+      }
+    }
+  }
+
+  HIP_CHECK(hipEventDestroy(evStart));
+  HIP_CHECK(hipEventDestroy(evStop));
+  HIP_CHECK(hipFree(dA));
+  HIP_CHECK(hipFree(dB));
+  HIP_CHECK(hipFree(dC));
+
+  if (!match) {
+    return false;
+  }
+
+  if (runBench) {
+    const double flops = 2.0 * static_cast<double>(m) * n * k;
+    const double tflops = flops / (static_cast<double>(avgMs) * 1e9);
+    const double bytesMoved = static_cast<double>(aBytes + bBytes + cBytes);
+    const double gbps = bytesMoved / (static_cast<double>(avgMs) * 1e6);
+    std::cout << "[BENCH] " << label << " (" << m << "x" << n << "x" << k
+              << ", kh=" << kh << ", grid=(" << gridX << "," << gridY
+              << ",1), block=(" << threadsPerWg << ",1,1), avg=" << avgMs << " ms, "
+              << tflops << " TFLOPS, " << gbps << " GB/s, 64-pt bit-exact check OK)\n";
+  } else {
+    std::cout << "[PASS] " << label << " (" << m << "x" << n << "x" << k
+              << ", kh=" << kh << ", grid=(" << gridX << "," << gridY
+              << ",1), block=(" << threadsPerWg << ",1,1), elapsed=" << avgMs
+              << " ms) bit-exact match (" << cElems << " elems)\n";
+  }
+  return true;
+}
+
+bool verifyStrongIrWmmaGemmRdna3(const std::string& coPath,
+                                 const char* symName,
+                                 std::uint32_t tile,
+                                 std::uint32_t threadsPerWg) {
+  hipModule_t mod = nullptr;
+  hipFunction_t fn = loadKernelFunction(coPath, symName, &mod);
+  bool ok = true;
+  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 128u, 128u, 48u, false);
+  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 256u, 256u, 80u, false);
+  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 2048u, 2048u, 1040u, true);
+  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 4096u, 4096u, 2064u, true);
+  HIP_CHECK(hipModuleUnload(mod));
+  return ok;
+}
+
 bool verifySwizzledTranspose64Rdna3(const std::string& coPath) {
   constexpr std::uint32_t M = 256u;
   constexpr std::uint32_t N = 256u;
@@ -1075,7 +1271,7 @@ void printUsage(const char* argv0) {
   std::cerr << "Usage:\n"
             << "  " << argv0 << " [--device <id>] --all-dir <dir>\n"
             << "  " << argv0
-            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3|tiled_wmma_gemm_rdna3|industrial_wmma_gemm_rdna3|swizzled_transpose_64_rdna3|fused_fma_reduce_rdna3> --co <path>\n";
+            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3|tiled_wmma_gemm_rdna3|industrial_wmma_gemm_rdna3|swizzled_transpose_64_rdna3|fused_fma_reduce_rdna3|double_buf_wmma_gemm_rdna3|multi_wave_wmma_gemm64_rdna3|multi_wave_wmma_gemm128_rdna3> --co <path>\n";
 }
 
 }  // namespace
@@ -1185,6 +1381,12 @@ int main(int argc, char** argv) {
     ok = verifySwizzledTranspose64Rdna3(coPath);
   } else if (kernelName == "fused_fma_reduce_rdna3") {
     ok = verifyFusedFmaReduceRdna3(coPath);
+  } else if (kernelName == "double_buf_wmma_gemm_rdna3") {
+    ok = verifyStrongIrWmmaGemmRdna3(coPath, "double_buf_wmma_gemm_rdna3", 16u, 32u);
+  } else if (kernelName == "multi_wave_wmma_gemm64_rdna3") {
+    ok = verifyStrongIrWmmaGemmRdna3(coPath, "multi_wave_wmma_gemm64_rdna3", 64u, 128u);
+  } else if (kernelName == "multi_wave_wmma_gemm128_rdna3") {
+    ok = verifyStrongIrWmmaGemmRdna3(coPath, "multi_wave_wmma_gemm128_rdna3", 128u, 256u);
   } else {
     std::cerr << "[run_verified_co] Unsupported kernel: " << kernelName << "\n";
     printUsage(argv[0]);

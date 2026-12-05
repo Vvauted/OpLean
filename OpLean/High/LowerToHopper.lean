@@ -55,7 +55,7 @@ def lowerHStmtToHopperOps : HStmt → List HopperInstr
   | .stageToSmem smemId _ stageIdx _ =>
       let stBit := 1 <<< ((smemId + stageIdx) % 4)
       [.tmaLoad stBit, .mbarrierWait stBit false]
-  | .loadFromSmem _ smemId stageIdx _ =>
+  | .loadFromSmem _ smemId stageIdx _ _ =>
       [.smemRead (1 <<< ((smemId + stageIdx) % 4))]
   | .tileContract accDst _ _ _ _ =>
       [.wgmmaFence, .wgmmaIssue (1 <<< (accDst.id % 4)) 1, .wgmmaCommit, .wgmmaWait 0]

@@ -450,12 +450,12 @@ def HStmt.wfMatRef (ptrLen u32Len : Nat) (smems : List SmemTileSpec)
       let spec := lookupSmemTile smems smemId
       !src.isAccum && src.id < 40 && src.dwords ≥ 4 &&
       width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
-      spec.usesMatrixFragLayout width
-  | .loadFromSmem dst smemId _ width =>
+      spec.waveSlices ≤ 1 && spec.usesMatrixFragLayout width
+  | .loadFromSmem dst smemId _ width waveSel =>
       let spec := lookupSmemTile smems smemId
       !dst.isAccum && dst.id < 40 && dst.dwords == 8 &&
       width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
-      spec.usesMatrixFragLayout width
+      spec.waveSlices ≤ 1 && waveSel == .single && spec.usesMatrixFragLayout width
   | .tileContract accDst srcA srcB accSrc kind =>
       match kind with
       | .wmmaBf16 16 16 16 _ =>
@@ -546,7 +546,7 @@ inductive HMatrixExecWP (hk : HKernel) : HStmt → HMatrixState → (HMatrixStat
        Q { st with
          lds := stageToSmemLds st.lds (spec.stageOffset stageIdx) (fun l d => st.readTile src l d) }) →
       HMatrixExecWP hk (.stageToSmem smemId src stageIdx width) st Q
-  | loadFromSmem (dst : TileReg) (smemId stageIdx : Nat) (width : GWidth)
+  | loadFromSmem (dst : TileReg) (smemId stageIdx : Nat) (width : GWidth) (waveSel : SmemWaveSel := .single)
       (st : HMatrixState) {Q} :
       (let spec := lookupSmemTile hk.smemTiles smemId
        let off := spec.stageOffset stageIdx
@@ -554,7 +554,7 @@ inductive HMatrixExecWP (hk : HKernel) : HStmt → HMatrixState → (HMatrixStat
          vregs := hWriteSpan st.vregs (tileRegBase dst) 8 (fun l d =>
            if d < 4 then st.lds (off + matSmemFragOff 0 l + 4 * d)
            else st.lds (off + matSmemFragOff 1 l + 4 * (d - 4))) }) →
-      HMatrixExecWP hk (.loadFromSmem dst smemId stageIdx width) st Q
+      HMatrixExecWP hk (.loadFromSmem dst smemId stageIdx width waveSel) st Q
   | tileContract (accDst srcA srcB accSrc : TileReg) (kind : HContractKind)
       (st : HMatrixState) {Q} :
       Q { st with
@@ -632,11 +632,11 @@ private lemma bv32_imm_shift (k : Nat) (hk : k < 32) :
     (BitVec.ofNat 32 k).toNat &&& 31 = k :=
   fin32_and_31 ⟨k, hk⟩
 
-private lemma bv32_ofNat_lt_eq (a b : Nat) (ha : a < 2 ^ 32) (hb : b < 2 ^ 32) :
+lemma bv32_ofNat_lt_eq (a b : Nat) (ha : a < 2 ^ 32) (hb : b < 2 ^ 32) :
     BitVec.ofNat 32 a < BitVec.ofNat 32 b ↔ a < b := by
   rw [BitVec.lt_def, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb]
 
-private lemma prologue_ptr_loop_preserves {W : Nat} (ptrs : Nat → BitVec 64)
+lemma prologue_ptr_loop_preserves {W : Nat} (ptrs : Nat → BitVec 64)
     (kernarg : Nat → BitVec 32) (M : Nat) (hPtr : M ≤ 8) (st₀ : BvWaveState W) :
     ∀ k ≤ M,
       let stmts := (List.range k).map (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
@@ -668,7 +668,7 @@ private lemma prologue_ptr_loop_preserves {W : Nat} (ptrs : Nat → BitVec 64)
             bvSetIdx_of_ne _ _ (by omega : s ≠ physPtrSaddr k)]
         exact hge s hs
 
-private lemma prologue_u32_loop_preserves_40 {W : Nat} (u32BaseOff : Nat)
+lemma prologue_u32_loop_preserves_40 {W : Nat} (u32BaseOff : Nat)
     (kernarg : Nat → BitVec 32) (M : Nat) (hU32 : M ≤ 16) (st₀ : BvWaveState W) :
     ∀ k ≤ M,
       let stmts := (List.range k).map (fun j => GStmt.sLoad (20 + j % 16) 1 0 (u32BaseOff + 4 * j))
@@ -1105,7 +1105,7 @@ private lemma emitScalarMulConst_bvWP (dst src imm : Nat) (st₀ : BvWaveState 3
       · intro s hs hs39
         rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]
 
-private lemma bv_shl_eq_mul_pow (x : BitVec 32) {k : Nat} (hk : k < 32) :
+lemma bv_shl_eq_mul_pow (x : BitVec 32) {k : Nat} (hk : k < 32) :
     x <<< k = x * BitVec.ofNat 32 (2 ^ k) := by
   apply BitVec.eq_of_toNat_eq
   have hp : 2 ^ k < 2 ^ 32 := Nat.pow_lt_pow_right (by decide) hk
@@ -1639,7 +1639,7 @@ private lemma emitMatrixSmemFragAddr_bvWP (hb : Nat) (hHb : hb = 0 ∨ hb = 1)
       rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (hMod32_1 l)]
       simp [matSmemFragOff]
 
-private lemma hWriteSpan_split4 (vregs : Fin 32 → Nat → BitVec 32) (base : Nat)
+lemma hWriteSpan_split4 (vregs : Fin 32 → Nat → BitVec 32) (base : Nat)
     (f0 f1 : Fin 32 → Nat → BitVec 32) :
     hWriteSpan (hWriteSpan vregs base 4 f0) (base + 4) 4 f1 =
       hWriteSpan vregs base 8 (fun l d => if d < 4 then f0 l d else f1 l (d - 4)) := by
@@ -1709,7 +1709,7 @@ private lemma emitZeroVgprSpan_bvWP : ∀ (n base : Nat) (bv₀ : BvWaveState 32
       rw [cv, cv0]
       simpa [bvEvalValuOp, bvEvalValuSrc] using hWriteSpan_cons_zero bv₀.vgprs base (n + 1)
 
-private lemma hWriteSpan_congr (vregs : Fin 32 → Nat → BitVec 32) (base count : Nat)
+lemma hWriteSpan_congr (vregs : Fin 32 → Nat → BitVec 32) (base count : Nat)
     (f₁ f₂ : Fin 32 → Nat → BitVec 32)
     (h : ∀ l : Fin 32, ∀ d < count, f₁ l d = f₂ l d) :
     hWriteSpan vregs base count f₁ = hWriteSpan vregs base count f₂ := by
@@ -2010,12 +2010,12 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
       intro _ bv₀ hMatch
       simp only [HStmt.wfMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
         decide_eq_true_eq] at hsWf
-      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨hSrcAcc, hSrc40⟩, hSrcDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, hMat⟩
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨hSrcAcc, hSrc40⟩, hSrcDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, hSlices⟩, hMat⟩
       subst hw128
       have hWriteEq : emitMatrixSmemWriteAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 =
           emitMatrixSmemWriteAddr := by
         simp [emitMatrixSmemWriteAddrSpec, emitMatrixSmemWriteAddr, SmemTileSpec.rowFragShift,
-          SmemTileSpec.rowFrags, SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hCols, hEb]
+          SmemTileSpec.rowFrags, SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hCols, hEb, hSlices]
       dsimp only [lowerHStmtRawAux]
       rw [if_pos hMat, hWriteEq]
       refine .seq _ _ (emitMatrixSmemWriteAddr_bvWP bv₀ hMatch.lane_eq) ?_
@@ -2057,20 +2057,20 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
           vregs_eq := fun l r hr => by rw [hv8_1 l r hr, hMatch.vregs_eq l r hr]
           ptrs_st := hMatch.ptrs_st
           u32s_st := hMatch.u32s_st }
-  | loadFromSmem dst smemId stageIdx width st hq =>
+  | loadFromSmem dst smemId stageIdx width waveSel st hq =>
       intro _ bv₀ hMatch
       simp only [HStmt.wfMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
         decide_eq_true_eq] at hsWf
-      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨hDstAcc, hDst40⟩, hDstDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, hMat⟩
-      subst hw128
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hDstAcc, hDst40⟩, hDstDw⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, _hSlices⟩, hSel⟩, hMat⟩
+      subst hw128 hSel
       have hFragCnt : (lookupSmemTile hk.smemTiles smemId).loadFragCount .b128 = 2 := by
         simp [SmemTileSpec.loadFragCount, hMat, SmemTileSpec.rowFrags,
           SmemTileSpec.rowBytes, hCols, hEb, GWidth.dwords]
-      have hF0 : emitMatrixSmemFragAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 0 =
+      have hF0 : emitMatrixSmemFragAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 0 .single =
           emitMatrixSmemFragAddr 0 := by
         simp [emitMatrixSmemFragAddrSpec, emitMatrixSmemFragAddr, SmemTileSpec.rowFrags,
           SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hRows, hCols, hEb, GWidth.dwords]
-      have hF1 : emitMatrixSmemFragAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 1 =
+      have hF1 : emitMatrixSmemFragAddrSpec (lookupSmemTile hk.smemTiles smemId) .b128 1 .single =
           emitMatrixSmemFragAddr 1 := by
         simp [emitMatrixSmemFragAddrSpec, emitMatrixSmemFragAddr, SmemTileSpec.rowFrags,
           SmemTileSpec.rowBytes, SmemTileSpec.rowByteShift, hRows, hCols, hEb, GWidth.dwords]
@@ -2265,196 +2265,223 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
       have hAccRegEq : (physTileReg hk.arch srcAcc).base = tileRegBase srcAcc := by
         rw [← tileRegBase_eq_phys, hArch]
       dsimp only [lowerHStmtRawAux]
-      rw [hAccRegEq]
-      -- 1. sBase -> s[36] = ofNat 32 (4 * (16 * wgY * ld + 16 * wgX))
-      have hSbase : BvGStmtWP
-          (.seq (.letScalar 36 (.shl 4) 3 0)
-          (.seq (.letScalar 36 .mul 36 ldSgpr)
-          (.seq (.letScalar 37 (.shl 4) 2 0)
-          (.seq (.letScalar 36 .add 36 37)
-                (.letScalar 36 (.shl 2) 36 0))))) bv₀
-          (fun bv1 =>
-            bv1.hbm = bv₀.hbm ∧ bv1.lds = bv₀.lds ∧ bv1.kernarg = bv₀.kernarg ∧ bv1.vgprs = bv₀.vgprs ∧
-            bv1.sgprs 36 = BitVec.ofNat 32 (4 * (16 * st.wgY * ld + 16 * st.wgX)) ∧
-            (∀ s, s ≤ 35 ∨ 40 ≤ s → bv1.sgprs s = bv₀.sgprs s)) := by
-        refine .seq (fun b => b = execBvInstr (.sLshlB32 36 3 4) bv₀) _ (.atomic bv₀ rfl rfl rfl) ?_
-        intro b h1; subst h1
-        refine .seq (fun b => b = execBvInstr (.sMulI32 36 36 ldSgpr) _) _ (.atomic _ rfl rfl rfl) ?_
-        intro b h2; subst h2
-        refine .seq (fun b => b = execBvInstr (.sLshlB32 37 2 4) _) _ (.atomic _ rfl rfl rfl) ?_
-        intro b h3; subst h3
-        refine .seq (fun b => b = execBvInstr (.sAddU32 36 36 37) _) _ (.atomic _ rfl rfl rfl) ?_
-        intro b h4; subst h4
-        refine .atomic _ rfl rfl ?_
-        dsimp only [execBvInstr]
-        have h4m : 4 &&& 31 = 4 := by decide
-        have h2m : 2 &&& 31 = 2 := by decide
-        refine ⟨rfl, rfl, rfl, rfl, ?_, fun s hs => by
-          rw [bvSetIdx_of_ne _ _ (by omega), bvSetIdx_of_ne _ _ (by omega),
-              bvSetIdx_of_ne _ _ (by omega), bvSetIdx_of_ne _ _ (by omega),
-              bvSetIdx_of_ne _ _ (by omega)]⟩
-        simp only [bvSetIdx_same,
-          bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37),
-          bvSetIdx_of_ne _ _ (by decide : (37 : Nat) ≠ 36),
-          bvSetIdx_of_ne _ _ (by decide : (2 : Nat) ≠ 36),
-          bvSetIdx_of_ne _ _ (by omega : ldSgpr ≠ 36),
-          hMatch.wgX_eq, hMatch.wgY_eq, hLdSgprEq, h4m, h2m,
-          bv_shl_eq_mul_pow _ (by decide : 4 < 32),
-          bv_shl_eq_mul_pow _ (by decide : 4 < 32),
-          bv_shl_eq_mul_pow _ (by decide : 2 < 32),
-          show (2 ^ 4 : Nat) = 16 by decide, show (2 ^ 2 : Nat) = 4 by decide,
-          ← BitVec.ofNat_mul, ← BitVec.ofNat_mul, ← BitVec.ofNat_add, ← BitVec.ofNat_mul]
-        congr 1; ring
-      refine .seq _ _ hSbase ?_
-      intro bv1 ⟨hb1, hl1, _, hv1, hs36_1, hPres1⟩
-      have hsLd1 : bv1.sgprs ldSgpr = BitVec.ofNat 32 ld := by
-        rw [hPres1 ldSgpr (Or.inl (by omega)), hLdSgprEq]
-      have hV0_1 : ∀ l : Fin 32, bv1.vgprs l 0 = BitVec.ofNat 32 l.val := fun l => by
-        rw [hv1, hMatch.lane_eq l]
-      -- 2. vInit -> v[4] = ofNat 32 (4 * ((16*wgY + wmmaRowOf l 0)*ld + (16*wgX + wmmaColOf l)))
-      have hVinitA : ∀ {rest : GStmt} {Q : BvWaveState 32 → Prop},
-          (∀ bv1a,
-            (bv1a.hbm = bv₀.hbm ∧ bv1a.lds = bv₀.lds ∧
-            (∀ s, s ≤ 35 ∨ 40 ≤ s → bv1a.sgprs s = bv₀.sgprs s) ∧
-            bv1a.sgprs 36 = BitVec.ofNat 32 (4 * (16 * st.wgY * ld + 16 * st.wgX)) ∧
-            (∀ l : Fin 32, bv1a.vgprs l 0 = BitVec.ofNat 32 l.val) ∧
-            (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv1a.vgprs l r = st.vregs l r) ∧
-            (∀ l : Fin 32, bv1a.vgprs l 4 = BitVec.ofNat 32 (ld * (l.val / 16))) ∧
-            (∀ l : Fin 32, bv1a.vgprs l 5 = BitVec.ofNat 32 (l.val % 16))) →
-            BvGStmtWP rest bv1a Q) →
-          BvGStmtWP
+      have hLayCta : ({ elemBytes := 4 } : MatrixTileSpec).ctaTileWaves ≤ 1 := by decide
+      have hLayRowSh : ({ elemBytes := 4 } : MatrixTileSpec).rowShift = 4 := by decide
+      have hLayColSh : ({ elemBytes := 4 } : MatrixTileSpec).colShift = 4 := by decide
+      have hLayEbSh : ({ elemBytes := 4 } : MatrixTileSpec).elemByteShift = 2 := by decide
+      have hLayCols : ({ elemBytes := 4 } : MatrixTileSpec).cols = 16 := by decide
+      have hLayFsSh : ({ elemBytes := 4 } : MatrixTileSpec).fragStrideShift = 3 := by decide
+      have hAddrSpecEq :
+          emitMatrixStoreAddrSpec { elemBytes := 4 } ldParamId =
+            .seq (.seq (.letScalar 36 (.shl 4) 3 0)
+                  (.seq (.letScalar 36 .mul 36 ldSgpr)
+                  (.seq (.letScalar 37 (.shl 4) 2 0)
+                  (.seq (.letScalar 36 .add 36 37)
+                        (.letScalar 36 (.shl 2) 36 0)))))
+                 (.seq (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 4, .reg (GRegSpan.v 0 1)] 0)
+                        (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+                        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 15] 0)
+                        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
+                        (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+                        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+                              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))
+                       (.letScalar 37 (.shl 3) ldSgpr 0)) := by
+        simp only [emitMatrixStoreAddrSpec, hLayCta, ↓reduceIte,
+          hLayRowSh, hLayColSh, hLayEbSh, hLayCols, hLayFsSh]
+        rfl
+      rw [hAccRegEq, hAddrSpecEq]
+      refine .seq (fun bv3 => HMatrixMatchesBv hk ptrs u32s st bv3 ∧
+        bv3.sgprs 37 = BitVec.ofNat 32 (8 * ld) ∧
+        (∀ l : Fin 32, bv3.vgprs l 4 =
+          BitVec.ofNat 32 (4 * ((16 * st.wgY + wmmaRowOf l 0) * ld + (16 * st.wgX + wmmaColOf l)))) ∧
+        (∀ l : Fin 32, ∀ e : Nat, 0 ≤ e → e < 8 →
+          bv3.vgprs l (tileRegBase srcAcc + e) = st.readTile srcAcc l e)) _ ?_ ?_
+      · -- 1. sBase -> s[36] = ofNat 32 (4 * (16 * wgY * ld + 16 * wgX))
+        have hSbase : BvGStmtWP
+            (.seq (.letScalar 36 (.shl 4) 3 0)
+            (.seq (.letScalar 36 .mul 36 ldSgpr)
+            (.seq (.letScalar 37 (.shl 4) 2 0)
+            (.seq (.letScalar 36 .add 36 37)
+                  (.letScalar 36 (.shl 2) 36 0))))) bv₀
+            (fun bv1 =>
+              bv1.hbm = bv₀.hbm ∧ bv1.lds = bv₀.lds ∧ bv1.kernarg = bv₀.kernarg ∧ bv1.vgprs = bv₀.vgprs ∧
+              bv1.sgprs 36 = BitVec.ofNat 32 (4 * (16 * st.wgY * ld + 16 * st.wgX)) ∧
+              (∀ s, s ≤ 35 ∨ 40 ≤ s → bv1.sgprs s = bv₀.sgprs s)) := by
+          refine .seq (fun b => b = execBvInstr (.sLshlB32 36 3 4) bv₀) _ (.atomic bv₀ rfl rfl rfl) ?_
+          intro b h1; subst h1
+          refine .seq (fun b => b = execBvInstr (.sMulI32 36 36 ldSgpr) _) _ (.atomic _ rfl rfl rfl) ?_
+          intro b h2; subst h2
+          refine .seq (fun b => b = execBvInstr (.sLshlB32 37 2 4) _) _ (.atomic _ rfl rfl rfl) ?_
+          intro b h3; subst h3
+          refine .seq (fun b => b = execBvInstr (.sAddU32 36 36 37) _) _ (.atomic _ rfl rfl rfl) ?_
+          intro b h4; subst h4
+          refine .atomic _ rfl rfl ?_
+          dsimp only [execBvInstr]
+          have h4m : 4 &&& 31 = 4 := by decide
+          have h2m : 2 &&& 31 = 2 := by decide
+          refine ⟨rfl, rfl, rfl, rfl, ?_, fun s hs => by
+            rw [bvSetIdx_of_ne _ _ (by omega), bvSetIdx_of_ne _ _ (by omega),
+                bvSetIdx_of_ne _ _ (by omega), bvSetIdx_of_ne _ _ (by omega),
+                bvSetIdx_of_ne _ _ (by omega)]⟩
+          simp only [bvSetIdx_same,
+            bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37),
+            bvSetIdx_of_ne _ _ (by decide : (2 : Nat) ≠ 36),
+            bvSetIdx_of_ne _ _ (by omega : ldSgpr ≠ 36),
+            hMatch.wgX_eq, hMatch.wgY_eq, hLdSgprEq, h4m, h2m,
+            bv_shl_eq_mul_pow _ (by decide : 4 < 32),
+            bv_shl_eq_mul_pow _ (by decide : 2 < 32),
+            show (2 ^ 4 : Nat) = 16 by decide, show (2 ^ 2 : Nat) = 4 by decide,
+            ← BitVec.ofNat_mul, ← BitVec.ofNat_mul, ← BitVec.ofNat_add, ← BitVec.ofNat_mul]
+          congr 1; ring
+        refine .seq _ _ hSbase ?_
+        intro bv1 ⟨hb1, hl1, _, hv1, hs36_1, hPres1⟩
+        have hsLd1 : bv1.sgprs ldSgpr = BitVec.ofNat 32 ld := by
+          rw [hPres1 ldSgpr (Or.inl (by omega)), hLdSgprEq]
+        have hV0_1 : ∀ l : Fin 32, bv1.vgprs l 0 = BitVec.ofNat 32 l.val := fun l => by
+          rw [hv1, hMatch.lane_eq l]
+        -- 2. vInit -> v[4] = ofNat 32 (4 * ((16*wgY + wmmaRowOf l 0)*ld + (16*wgX + wmmaColOf l)))
+        have hVinitA : ∀ {rest : GStmt} {Q : BvWaveState 32 → Prop},
+            (∀ bv1a,
+              (bv1a.hbm = bv₀.hbm ∧ bv1a.lds = bv₀.lds ∧
+              (∀ s, s ≤ 35 ∨ 40 ≤ s → bv1a.sgprs s = bv₀.sgprs s) ∧
+              bv1a.sgprs 36 = BitVec.ofNat 32 (4 * (16 * st.wgY * ld + 16 * st.wgX)) ∧
+              (∀ l : Fin 32, bv1a.vgprs l 0 = BitVec.ofNat 32 l.val) ∧
+              (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv1a.vgprs l r = st.vregs l r) ∧
+              (∀ l : Fin 32, bv1a.vgprs l 4 = BitVec.ofNat 32 (ld * (l.val / 16))) ∧
+              (∀ l : Fin 32, bv1a.vgprs l 5 = BitVec.ofNat 32 (l.val % 16))) →
+              BvGStmtWP rest bv1a Q) →
+            BvGStmtWP
+              (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 4, .reg (GRegSpan.v 0 1)] 0)
+              (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+              (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 15] 0)
+              (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0) rest)))) bv1 Q := by
+          intro rest Q k
+          have hDec16 : ∀ l : Fin 32,
+              ((BitVec.ofNat 32 l.val >>> ((4#32).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 16)) ∧
+              ((BitVec.ofNat 32 l.val &&& 15#32) = BitVec.ofNat 32 (l.val % 16)) := by decide
+          refine .seq (fun b => b = execBvInstr (.vAluOp .shr (GRegSpan.v 4 1) [.imm 4, .reg (GRegSpan.v 0 1)]) bv1)
+            _ (.atomic bv1 rfl rfl rfl) ?_
+          intro b h1; subst h1
+          refine .seq (fun b => b = execBvInstr (.vAluOp .mulLo (GRegSpan.v 4 1) [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)]) _)
+            _ (.atomic _ rfl rfl rfl) ?_
+          intro b h2; subst h2
+          refine .seq (fun b => b = execBvInstr (.vAluOp .mov (GRegSpan.v 5 1) [.imm 15]) _)
+            _ (.atomic _ rfl rfl rfl) ?_
+          intro b h3; subst h3
+          refine .seq (fun b => b = execBvInstr (.vAluOp .and_ (GRegSpan.v 5 1) [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)]) _)
+            _ (.atomic _ rfl rfl rfl) ?_
+          intro b h4; subst h4
+          refine k _ ⟨hb1, hl1, hPres1, hs36_1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+          · simp only [execBvInstr, bvWriteSpanDwords_vgpr1,
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5), hV0_1 l]
+          · simp only [execBvInstr, bvWriteSpanDwords_vgpr1,
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5), hv1, hMatch.vregs_eq l r hr]
+          · simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              GRegSpan.v, GRegSpan.s, GRegSpan.base, GRegSpan.kind, Nat.add_zero,
+              bvSetLaneReg_same, bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+              hsLd1, hV0_1 l, (hDec16 l).1, ← BitVec.ofNat_mul]
+          · simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              GRegSpan.v, GRegSpan.base, GRegSpan.kind, Nat.add_zero, bvSetLaneReg_same,
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5), hV0_1 l, (hDec16 l).2]
+        have hVinit : BvGStmtWP
             (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 4, .reg (GRegSpan.v 0 1)] 0)
             (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
             (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 15] 0)
-            (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0) rest)))) bv1 Q := by
-        intro rest Q k
-        have hDec16 : ∀ l : Fin 32,
-            ((BitVec.ofNat 32 l.val >>> ((4#32).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 16)) ∧
-            ((BitVec.ofNat 32 l.val &&& 15#32) = BitVec.ofNat 32 (l.val % 16)) := by decide
-        refine .seq (fun b => b = execBvInstr (.vAluOp .shr (GRegSpan.v 4 1) [.imm 4, .reg (GRegSpan.v 0 1)]) bv1)
-          _ (.atomic bv1 rfl rfl rfl) ?_
-        intro b h1; subst h1
-        refine .seq (fun b => b = execBvInstr (.vAluOp .mulLo (GRegSpan.v 4 1) [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)]) _)
-          _ (.atomic _ rfl rfl rfl) ?_
-        intro b h2; subst h2
-        refine .seq (fun b => b = execBvInstr (.vAluOp .mov (GRegSpan.v 5 1) [.imm 15]) _)
-          _ (.atomic _ rfl rfl rfl) ?_
-        intro b h3; subst h3
-        refine .seq (fun b => b = execBvInstr (.vAluOp .and_ (GRegSpan.v 5 1) [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)]) _)
-          _ (.atomic _ rfl rfl rfl) ?_
-        intro b h4; subst h4
-        refine k _ ⟨hb1, hl1, hPres1, hs36_1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
-        · simp only [execBvInstr, bvWriteSpanDwords_vgpr1,
-            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
-            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5), hV0_1 l]
-        · simp only [execBvInstr, bvWriteSpanDwords_vgpr1,
-            bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
-            bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5), hv1, hMatch.vregs_eq l r hr]
-        · simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
-          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
-            List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-            GRegSpan.v, GRegSpan.s, GRegSpan.base, GRegSpan.kind, Nat.add_zero,
-            bvSetLaneReg_same, bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
-            hsLd1, hV0_1 l, (hDec16 l).1, ← BitVec.ofNat_mul]
-        · simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
-          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
-            List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-            GRegSpan.v, GRegSpan.base, GRegSpan.kind, Nat.add_zero, bvSetLaneReg_same,
-            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
-            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5), hV0_1 l, (hDec16 l).2]
-      have hVinit : BvGStmtWP
-          (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 4, .reg (GRegSpan.v 0 1)] 0)
-          (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
-          (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 15] 0)
-          (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
-          (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
-          (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
-                (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0))))))) bv1
-          (fun bv2 =>
-            bv2.hbm = bv₀.hbm ∧ bv2.lds = bv₀.lds ∧
-            (∀ s, s ≤ 35 ∨ 40 ≤ s → bv2.sgprs s = bv₀.sgprs s) ∧
-            (∀ l : Fin 32, bv2.vgprs l 0 = BitVec.ofNat 32 l.val) ∧
-            (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv2.vgprs l r = st.vregs l r) ∧
-            (∀ l : Fin 32, bv2.vgprs l 4 =
-              BitVec.ofNat 32 (4 * ((16 * st.wgY + wmmaRowOf l 0) * ld + (16 * st.wgX + wmmaColOf l))))) := by
-        refine hVinitA ?_
-        intro bv1a ⟨hb1a, hl1a, hPres1a, hs36_1a, hV0_1a, hv8_1a, hv4_1a, hv5_1a⟩
-        refine .seq (fun b => b = execBvInstr (.vAluOp .add (GRegSpan.v 4 1) [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)]) bv1a)
-          _ (.atomic bv1a rfl rfl rfl) ?_
-        intro b h5; subst h5
-        refine .seq (fun b => b = execBvInstr (.vAluOp .shl (GRegSpan.v 4 1) [.imm 2, .reg (GRegSpan.v 4 1)]) _)
-          _ (.atomic _ rfl rfl rfl) ?_
-        intro b h6; subst h6
-        refine .atomic _ rfl rfl ?_
+            (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
+            (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+            (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+                  (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0))))))) bv1
+            (fun bv2 =>
+              bv2.hbm = bv₀.hbm ∧ bv2.lds = bv₀.lds ∧
+              (∀ s, s ≤ 35 ∨ 40 ≤ s → bv2.sgprs s = bv₀.sgprs s) ∧
+              (∀ l : Fin 32, bv2.vgprs l 0 = BitVec.ofNat 32 l.val) ∧
+              (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv2.vgprs l r = st.vregs l r) ∧
+              (∀ l : Fin 32, bv2.vgprs l 4 =
+                BitVec.ofNat 32 (4 * ((16 * st.wgY + wmmaRowOf l 0) * ld + (16 * st.wgX + wmmaColOf l))))) := by
+          refine hVinitA ?_
+          intro bv1a ⟨hb1a, hl1a, hPres1a, hs36_1a, hV0_1a, hv8_1a, hv4_1a, hv5_1a⟩
+          refine .seq (fun b => b = execBvInstr (.vAluOp .add (GRegSpan.v 4 1) [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)]) bv1a)
+            _ (.atomic bv1a rfl rfl rfl) ?_
+          intro b h5; subst h5
+          refine .seq (fun b => b = execBvInstr (.vAluOp .shl (GRegSpan.v 4 1) [.imm 2, .reg (GRegSpan.v 4 1)]) _)
+            _ (.atomic _ rfl rfl rfl) ?_
+          intro b h6; subst h6
+          refine .atomic _ rfl rfl ?_
+          dsimp only [execBvInstr]
+          have h2m : (2#32).toNat &&& 31 = 2 := by decide
+          refine ⟨hb1a, hl1a, hPres1a, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+          · simp only [bvWriteSpanDwords_vgpr1,
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4), hV0_1a l]
+          · simp only [bvWriteSpanDwords_vgpr1,
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4), hv8_1a l r hr]
+          · simp only [bvWriteSpanDwords_vgpr1]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              GRegSpan.v, GRegSpan.s, GRegSpan.base, GRegSpan.kind, Nat.add_zero,
+              bvSetLaneReg_same, hs36_1a, hv4_1a l, hv5_1a l, h2m,
+              ← BitVec.ofNat_add, bv_shl_eq_mul_pow _ (by decide : 2 < 32),
+              show (2 ^ 2 : Nat) = 4 by decide, ← BitVec.ofNat_mul]
+            congr 1; simp only [wmmaRowOf, wmmaColOf]; ring
+        refine .seq _ _ hVinit ?_
+        intro bv2 ⟨hb2, hl2, hPres2, hV0_2, hv8_2, hv4_2⟩
+        -- 3. sStep -> s[37] = ofNat 32 (8 * ld)
+        refine .atomic bv2 rfl rfl ?_
         dsimp only [execBvInstr]
-        have h2m : (2#32).toNat &&& 31 = 2 := by decide
-        refine ⟨hb1a, hl1a, hPres1a, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
-        · simp only [bvWriteSpanDwords_vgpr1,
-            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4), hV0_1a l]
-        · simp only [bvWriteSpanDwords_vgpr1,
-            bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4), hv8_1a l r hr]
-        · simp only [bvWriteSpanDwords_vgpr1]
-          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
-            List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-            GRegSpan.v, GRegSpan.s, GRegSpan.base, GRegSpan.kind, Nat.add_zero,
-            bvSetLaneReg_same, hs36_1a, hv4_1a l, hv5_1a l, h2m,
-            ← BitVec.ofNat_add, bv_shl_eq_mul_pow _ (by decide : 2 < 32),
-            show (2 ^ 2 : Nat) = 4 by decide, ← BitVec.ofNat_mul]
-          congr 1; simp only [wmmaRowOf, wmmaColOf]; ring
-      refine .seq _ _ hVinit ?_
-      intro bv2 ⟨hb2, hl2, hPres2, hV0_2, hv8_2, hv4_2⟩
-      -- 3. sStep -> s[37] = ofNat 32 (8 * ld)
-      refine .seq (fun b => b = execBvInstr (.sLshlB32 37 ldSgpr 3) bv2) _ (.atomic bv2 rfl rfl rfl) ?_
-      intro bv3 hb3; subst hb3
-      dsimp only [execBvInstr]
-      have h3m : 3 &&& 31 = 3 := by decide
-      have hs37_3 : bvSetIdx bv2.sgprs 37 (bv2.sgprs ldSgpr <<< (3 &&& 31)) 37 =
-          BitVec.ofNat 32 (8 * ld) := by
-        simp only [bvSetIdx_same, hPres2 ldSgpr (Or.inl (by omega)), hLdSgprEq, h3m,
-          bv_shl_eq_mul_pow _ (by decide : 3 < 32), show (2 ^ 3 : Nat) = 8 by decide, ← BitVec.ofNat_mul]
-        congr 1; ring
-      have hMatch3 : HMatrixMatchesBv hk ptrs u32s st
-          { bv2 with sgprs := bvSetIdx bv2.sgprs 37 (bv2.sgprs ldSgpr <<< (3 &&& 31)) } :=
-        { hbm_eq := hb2.trans hMatch.hbm_eq
-          lds_eq := hl2.trans hMatch.lds_eq
-          wgX_eq := by simp only [bvSetIdx_of_ne _ _ (by decide : 2 ≠ 37), hPres2 2 (by omega), hMatch.wgX_eq]
-          wgY_eq := by simp only [bvSetIdx_of_ne _ _ (by decide : 3 ≠ 37), hPres2 3 (by omega), hMatch.wgY_eq]
-          ptrs_eq := fun idx hidx => by
-            have hi8 : idx < 8 := Nat.lt_of_lt_of_le hidx hPtrLen
-            obtain ⟨hlo, hhi⟩ := physPtrSaddr_lt20 hi8
-            have hp1 : physPtrSaddr idx ≤ 35 := by omega
-            have hp2 : physPtrSaddr idx + 1 ≤ 35 := by omega
-            have hne1 : physPtrSaddr idx ≠ 37 := by omega
-            have hne2 : physPtrSaddr idx + 1 ≠ 37 := by omega
-            simp only [bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2,
-              hPres2 _ (Or.inl hp1), hPres2 _ (Or.inl hp2), hMatch.ptrs_eq idx hidx]
-          u32s_eq := fun j hj => by
-            have hj35 : 20 + j ≤ 35 := by omega
-            have hne : 20 + j ≠ 37 := by omega
-            simp only [bvSetIdx_of_ne _ _ hne, hPres2 _ (Or.inl hj35), hMatch.u32s_eq j hj]
-          loopIters_eq := fun id hid => by
-            have hid40 : 40 ≤ physLoopIterSgpr id := by simp [physLoopIterSgpr]
-            have hne : physLoopIterSgpr id ≠ 37 := by omega
-            simp only [bvSetIdx_of_ne _ _ hne, hPres2 _ (Or.inr hid40), hMatch.loopIters_eq id hid]
-          loopLims_eq := fun id hid => by
-            have hid40 : 40 ≤ physLoopLimSgpr id := by simp [physLoopLimSgpr]; omega
-            have hne : physLoopLimSgpr id ≠ 37 := by omega
-            simp only [bvSetIdx_of_ne _ _ hne, hPres2 _ (Or.inr hid40), hMatch.loopLims_eq id hid]
-          lane_eq := hV0_2
-          vregs_eq := hv8_2
-          ptrs_st := hMatch.ptrs_st
-          u32s_st := hMatch.u32s_st }
-      have hBase8 := tileRegBase_ge8 srcAcc
-      have hAcc3 : ∀ l : Fin 32, ∀ e : Nat, 0 ≤ e → e < 8 →
-          bv2.vgprs l (tileRegBase srcAcc + e) = st.readTile srcAcc l e := fun l e _ _ =>
-        hv8_2 l _ (by omega)
-      refine .mono
-        (emitStoreMatrixElemsAux_loop_bvWP hk ptrs u32s hPtrLen (tileRegBase srcAcc) tid ld
-          perStoreElems perStoreTx hTid hBase8 8 0 (le_refl _) st _
-          (fun l ele => st.readTile srcAcc l ele) hMatch3 hAcc3 hs37_3 hv4_2 hBound) ?_
-      intro bvF hMF
-      refine ⟨_, hMF, rfl, ?_⟩
-      simpa [matStoreHbm] using hq
+        have h3m : 3 &&& 31 = 3 := by decide
+        have hs37_3 : bvSetIdx bv2.sgprs 37 (bv2.sgprs ldSgpr <<< (3 &&& 31)) 37 =
+            BitVec.ofNat 32 (8 * ld) := by
+          simp only [bvSetIdx_same, hPres2 ldSgpr (Or.inl (by omega)), hLdSgprEq, h3m,
+            bv_shl_eq_mul_pow _ (by decide : 3 < 32), show (2 ^ 3 : Nat) = 8 by decide, ← BitVec.ofNat_mul]
+          congr 1; ring
+        have hMatch3 : HMatrixMatchesBv hk ptrs u32s st
+            { bv2 with sgprs := bvSetIdx bv2.sgprs 37 (bv2.sgprs ldSgpr <<< (3 &&& 31)) } :=
+          { hbm_eq := hb2.trans hMatch.hbm_eq
+            lds_eq := hl2.trans hMatch.lds_eq
+            wgX_eq := by simp only [bvSetIdx_of_ne _ _ (by decide : 2 ≠ 37), hPres2 2 (by omega), hMatch.wgX_eq]
+            wgY_eq := by simp only [bvSetIdx_of_ne _ _ (by decide : 3 ≠ 37), hPres2 3 (by omega), hMatch.wgY_eq]
+            ptrs_eq := fun idx hidx => by
+              have hi8 : idx < 8 := Nat.lt_of_lt_of_le hidx hPtrLen
+              obtain ⟨hlo, hhi⟩ := physPtrSaddr_lt20 hi8
+              have hp1 : physPtrSaddr idx ≤ 35 := by omega
+              have hp2 : physPtrSaddr idx + 1 ≤ 35 := by omega
+              have hne1 : physPtrSaddr idx ≠ 37 := by omega
+              have hne2 : physPtrSaddr idx + 1 ≠ 37 := by omega
+              simp only [bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2,
+                hPres2 _ (Or.inl hp1), hPres2 _ (Or.inl hp2), hMatch.ptrs_eq idx hidx]
+            u32s_eq := fun j hj => by
+              have hj35 : 20 + j ≤ 35 := by omega
+              have hne : 20 + j ≠ 37 := by omega
+              simp only [bvSetIdx_of_ne _ _ hne, hPres2 _ (Or.inl hj35), hMatch.u32s_eq j hj]
+            loopIters_eq := fun id hid => by
+              have hid40 : 40 ≤ physLoopIterSgpr id := by simp [physLoopIterSgpr]
+              have hne : physLoopIterSgpr id ≠ 37 := by omega
+              simp only [bvSetIdx_of_ne _ _ hne, hPres2 _ (Or.inr hid40), hMatch.loopIters_eq id hid]
+            loopLims_eq := fun id hid => by
+              have hid40 : 40 ≤ physLoopLimSgpr id := by simp [physLoopLimSgpr]; omega
+              have hne : physLoopLimSgpr id ≠ 37 := by omega
+              simp only [bvSetIdx_of_ne _ _ hne, hPres2 _ (Or.inr hid40), hMatch.loopLims_eq id hid]
+            lane_eq := hV0_2
+            vregs_eq := hv8_2
+            ptrs_st := hMatch.ptrs_st
+            u32s_st := hMatch.u32s_st }
+        have hBase8 := tileRegBase_ge8 srcAcc
+        exact ⟨hMatch3, hs37_3, hv4_2, fun l e _ _ => hv8_2 l _ (by omega)⟩
+      · intro bv3 ⟨hMatch3, hs37_3, hv4_2, hAcc3⟩
+        have hBase8 := tileRegBase_ge8 srcAcc
+        refine .mono
+          (emitStoreMatrixElemsAux_loop_bvWP hk ptrs u32s hPtrLen (tileRegBase srcAcc) tid ld
+            perStoreElems perStoreTx hTid hBase8 8 0 (le_refl _) st bv3
+            (fun l ele => st.readTile srcAcc l ele) hMatch3 hAcc3 hs37_3 hv4_2 hBound) ?_
+        intro bvF hMF
+        refine ⟨_, hMF, rfl, ?_⟩
+        simpa [matStoreHbm] using hq
   | @pipelinedLoop Inv Mid n tag iterId halfTrips prolog s0 s1 epilog st₀ Q
       hIter0 hLimN hNlt hPr hInvIter hS0 hS1 hInvEnd hEp ihPr ih0 ih1 ihEp =>
       intro loopIters bv₀ hMatch

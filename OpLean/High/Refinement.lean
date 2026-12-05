@@ -512,6 +512,18 @@ inductive BvWgGStmtWP {NW W : Nat} :
         (∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim) ∧
         Q (setAllWavesScc st false)) →
       BvWgGStmtWP (.forRange tag iter lim trips body) st₀ Q
+  | pingPong {tag : String} {iter lim : Nat} {halfTrips : GDimExpr}
+      {prolog p0 p1 epilog : GStmt}
+      (Inv : Nat → BvWorkgroupState NW W → Prop) (Mid : Nat → BvWorkgroupState NW W → Prop) (n : Nat)
+      {st₀ : BvWorkgroupState NW W} {Q : BvWorkgroupState NW W → Prop} :
+      BvWgGStmtWP prolog st₀ (Inv 0) →
+      (∀ i < n, ∀ st, Inv i st → ∀ w : Fin NW, (st.waves w).sgprs iter < (st.waves w).sgprs lim) →
+      (∀ i < n, ∀ st, Inv i st → BvWgGStmtWP p0 (setAllWavesScc st true) (Mid i)) →
+      (∀ i < n, ∀ st stM, Inv i st → Mid i stM →
+        BvWgGStmtWP p1 stM (fun stN => Inv (i + 1) (bumpAllWavesIter stN iter))) →
+      (∀ st, Inv n st → ∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim) →
+      (∀ stN, Inv n stN → BvWgGStmtWP epilog (setAllWavesScc stN false) Q) →
+      BvWgGStmtWP (.pingPong tag iter lim halfTrips prolog p0 p1 epilog) st₀ Q
 
 theorem bvWgGStmtWP_waitOnly {NW W : Nat} {w : GStmt} (hw : isWaitOnlyStmt w = true)
     (st : BvWorkgroupState NW W) {Q : BvWorkgroupState NW W → Prop} (hq : Q st) :
@@ -604,6 +616,22 @@ theorem bvWgGStmtWP_implies_roofWgWP {NW W : Nat} (prog : Cdna3Program) (base ex
         (fun i hi st hInv => ⟨hCond i hi st hInv, ih i hi st hInv (base + 1) (base + 1 + compileStmtLen _)⟩)
         (fun st hInv => (hDone st hInv).1)
         (fun stN hInv => (hDone stN hInv).2)
+  | pingPong Inv Mid n _ hCond _ _ hDone _ ihPr ih0 ih1 ihEp =>
+      exact roofWgWP_pingPong Inv n _
+        (ihPr base (base + compileStmtLen _))
+        (fun i hi st hInv =>
+          ⟨hCond i hi st hInv,
+           roofWgWP_mono
+             (ih0 i hi st hInv (base + compileStmtLen _ + 1)
+               (base + compileStmtLen _ + 1 + compileStmtLen _))
+             (fun stM hMid =>
+               ih1 i hi st stM hInv hMid
+                 (base + compileStmtLen _ + 1 + compileStmtLen _)
+                 (base + compileStmtLen _ + 1 + compileStmtLen _ + compileStmtLen _))⟩)
+        hDone
+        (fun stN hInvN =>
+          ihEp stN hInvN
+            (base + compileStmtLen _ + 1 + compileStmtLen _ + compileStmtLen _ + 1) exitId)
 
 theorem bvWgGStmtWP_implies_bvWgExec {NW W : Nat} (k : GKernel) (st₀ : BvWorkgroupState NW W)
     {Q : BvWorkgroupState NW W → Prop} (h : BvWgGStmtWP k.body st₀ Q) :
@@ -685,6 +713,22 @@ theorem insertAutoSyncAux_preserves_bvWgGStmtWP {NW W : Nat} (arch : String)
         (fun i hi st hInv =>
           bvWgGStmtWP_wrapSeq_wait_right (drainAllWait_isWait _) (ih i hi st hInv sbEntry))
         hDone
+  | @pingPong _ iter lim _ prolog p0 p1 _ Inv Mid n _ _ _ hCond _ _ hDone _ ihPr ih0 ih1 ihEp =>
+      intro sb
+      dsimp only [insertAutoSyncAux]
+      let inv0 := (insertAutoSyncAux arch sb prolog).2
+      let inv0' := (drainIfPending [2000 + iter, 2000 + lim] inv0).2
+      let inv1 := (insertAutoSyncAux arch inv0' p0).2
+      let inv1' := (drainIfPending [2000 + iter] inv1).2
+      exact .pingPong Inv Mid n
+        (bvWgGStmtWP_wrapSeq_wait_right (drainIfPending_isWait _ _) (ihPr sb))
+        hCond
+        (fun i hi st hInv =>
+          bvWgGStmtWP_wrapSeq_wait_right (drainIfPending_isWait _ _) (ih0 i hi st hInv inv0'))
+        (fun i hi st stM hInv hMid =>
+          bvWgGStmtWP_wrapSeq_wait_right (pingPongBackEdgeWait_isWait _ _) (ih1 i hi st stM hInv hMid inv1'))
+        hDone
+        (fun stN hInvN => ihEp stN hInvN inv0')
 
 /-- **Schedule-Universal Multi-Wave Sync Wait-Elision (`insertAutoSync_preserves_bvWgExec`)**:
 Wait insertion preserves exact workgroup HBM/LDS behavior across all `NW!` wave schedules! -/

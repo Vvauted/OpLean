@@ -8,6 +8,7 @@ module
 public import OpLean.AMDGPU.ElfCoSound
 public import OpLean.High.Refinement
 public import OpLean.High.MatrixRefinement
+public import OpLean.High.MultiWaveMatrixRefinement
 public import OpLean.High.Examples
 
 /-!
@@ -965,6 +966,49 @@ theorem strongIR_matrix_to_elfCo_sound (hk : HKernel) (vk : VerifiedKernel) (not
   obtain ⟨stF, hCfg, hMatchQ⟩ :=
     lowerHKernel_matrix_refines_bvCfgExec_wp hk vk hVk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
   exact ⟨cert, stF, hCfg, hMatchQ, cert.abiAligned.2.2.2.2.2.2.1, cert.abiAligned.2.2.2.2.2.2.2.2.1⟩
+
+/-- **Unified End-to-End Multi-Wave Matrix/WMMA Double-Buffered Vertical Soundness
+(`strongIR_wgMatrix_to_elfCo_sound`)**: Connects schedule-universal multi-wave `HWgMatrixExecWP`
+(`NW` waves × 32 lanes, cooperative SMEM staging, multi-wave `SmemWaveSel` reads, multi-wave
+`storeMatrixTile`, and `pipelinedLoop`) through `BvWgExec` all the way to verified ELF64 `.co`
+`.text` decoding, `.rodata` `.kd` descriptor recovery, and `abiInitBvWorkgroupState` alignment. -/
+theorem strongIR_wgMatrix_to_elfCo_sound {NW : Nat} (hk : HKernel) (vk : VerifiedKernel)
+    (noteBytes : ByteArray)
+    (hVk : vk.kernel = lowerHKernel hk)
+    (hwf : hk.wfForWgMatrixRefinement NW = true)
+    (hEnc : checkProgramEncodeBool vk.compiled = true)
+    (hKa32 : vk.compiled.abi.kernargBytes < 2 ^ 32)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches hk ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    {Q : HWgMatrixState NW → Prop}
+    (hExecWP : HWgMatrixExecWP hk NW hk.body
+      { hbm := hbmInit
+        lds := fun _ => 0#32
+        wgX := wgX
+        wgY := wgY
+        ptrs := ptrs
+        u32s := u32s
+        loopIters := fun _ => 0#32
+        loopLims := collectPipelinedLoopLims hk.u32Params u32s hk.body (fun _ => 0#32)
+        vregs := fun _ _ _ => 0#32 } Q) :
+    ∃ (cert : VerticalElfCoCert vk noteBytes) (stF : BvWorkgroupState NW 32),
+      BvWgExec vk.compiled
+        (abiInitBvWorkgroupState NW 32 vk.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      (∃ hstF : HWgMatrixState NW,
+        stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧
+        (∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (stF.waves w).vgprs l r = hstF.vregs w l r) ∧
+        Q hstF) ∧
+      decodeKernelPropsKernarg cert.desc.kernelProps = true ∧
+      decodeRsrc2UserSgprs cert.desc.rsrc2 = 2 := by
+  have hWfSz : vk.compiled.wavefrontSize = 32 ∨ vk.compiled.wavefrontSize = 64 := by
+    rw [VerifiedKernel.compiled, hVk]
+    exact lowerHKernel_wavefrontSize_ok hk
+  obtain ⟨cert⟩ := verifiedKernel_elfCo_sound vk noteBytes hEnc hKa32 hWfSz
+  obtain ⟨stF, hWg, hMatchQ⟩ :=
+    lowerHKernel_wgMatrix_refines_bvWgExec_wp hk vk hVk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
+  exact ⟨cert, stF, hWg, hMatchQ, cert.abiAligned.2.2.2.2.2.2.1, cert.abiAligned.2.2.2.2.2.2.2.2.1⟩
 
 -- ===========================================================================
 -- 5. Zero-Sorry Concrete Flagship ELF64 `.co` Certificates (RDNA3 & CDNA3)

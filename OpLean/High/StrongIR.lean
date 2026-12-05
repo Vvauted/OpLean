@@ -57,6 +57,13 @@ def GWidth.byteShift : GWidth → Nat
   | .b64 => 3
   | .b128 => 4
 
+/-- Selects which wave's 512B slice of a cooperative `SmemTileSpec` is read by `loadFromSmem`. -/
+inductive SmemWaveSel where
+  | single
+  | waveRow (waveColShift stride bias : Nat)
+  | waveCol (waveColMask stride bias : Nat)
+  deriving Repr, DecidableEq, Inhabited
+
 /-- On-chip shared-memory (LDS/SMEM) staged tile descriptor with explicit swizzle discipline. -/
 structure SmemTileSpec where
   id : Nat
@@ -67,12 +74,14 @@ structure SmemTileSpec where
   stages : Nat := 1
   swizzle : GSwizzle := .xorSwizzle 3 3
   offsetBytes : Nat := 0
+  waveSlices : Nat := 1
   deriving Repr, DecidableEq, Inhabited
 
 namespace SmemTileSpec
 
 def singleStageBytes (s : SmemTileSpec) : Nat :=
-  s.rows * s.cols * s.elemBytes
+  if s.waveSlices ≤ 1 then s.rows * s.cols * s.elemBytes
+  else s.rows * s.cols * s.elemBytes * s.waveSlices
 
 def byteSize (s : SmemTileSpec) : Nat :=
   s.singleStageBytes * s.stages
@@ -189,6 +198,12 @@ structure MatrixTileSpec where
   cols : Nat := 16
   elemBytes : Nat := 2
   fragStores : Nat := 8
+  ctaTileWaves : Nat := 1
+  waveRowDiv : Nat := 1
+  waveRowsPerWave : Nat := 1
+  waveColsPerWave : Nat := 1
+  subTileRow : Nat := 0
+  subTileCol : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
 namespace MatrixTileSpec
@@ -225,6 +240,7 @@ inductive HStmt where
   | tileZero (dst : TileReg)
   | stageToSmem (smemId : Nat) (src : TileReg) (stageIdx : Nat := 0) (width : GWidth := .b32)
   | loadFromSmem (dst : TileReg) (smemId : Nat) (stageIdx : Nat := 0) (width : GWidth := .b32)
+      (waveSel : SmemWaveSel := .single)
   | tileMap (dst : TileReg) (op : HMapOp) (srcs : List TileReg) (flopsPerLane : Nat := 1)
   | tileContract (accDst srcA srcB accSrc : TileReg) (kind : HContractKind)
   | tileReduce (dst src : TileReg) (kind : HReduceKind) (flopsPerLane : Nat := 1) (stages : Nat := 6)
@@ -320,7 +336,7 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
   | .stageToSmem smemId _ _ _ =>
       let r := (lookupSmemTile smems smemId).bankReplays
       { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
-  | .loadFromSmem _ smemId _ width =>
+  | .loadFromSmem _ smemId _ width _ =>
       let spec := lookupSmemTile smems smemId
       let r := spec.bankReplays
       if spec.usesMatrixFragLayout width then

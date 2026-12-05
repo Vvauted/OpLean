@@ -1,0 +1,3687 @@
+/-
+Copyright (c) 2026 OpLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+module
+
+public import OpLean.High.MatrixRefinement
+
+/-!
+# Cooperative Multi-Wave Double-Buffered Matrix Refinement (`OpLean.High.MultiWaveMatrixRefinement`)
+
+Converges structured multi-wave `WorkgroupSem` (`BvWgExec`, `BvWgGStmtWP.pingPong`,
+`ldsWriteAtomic`, `hbmWriteAtomic`) with double-buffered XOR-swizzled RDNA3 Wave32 WMMA matrix
+semantics (`HMatrixExecWP`, `wmmaStep_nat_acc`):
+* **Per-Wave & Cooperative State (`HWgMatrixState`, `HWgMatrixMatchesBv`)**: shared `hbm`, `lds`,
+  2D workgroup coordinates `(wgX, wgY)`, kernarg `ptrs`/`u32s`, uniform `pingPong` counters, and
+  per-wave private registers `vregs : Fin NW → Fin 32 → Nat → BitVec 32`.
+* **Disjoint Ownership Across `NW!` Wave Schedules**:
+  - Cooperative `stageToSmem`: wave `w` writes XOR-swizzled slice `[stageOff + 512*w, stageOff + 512*(w+1))`
+    disjointly via `BvWgGStmtWP.ldsWriteAtomic`.
+  - Cooperative `loadFromSmem`: wave `w` reads the slice selected by `SmemWaveSel` (`waveRow`/`waveCol`).
+  - Multi-wave `storeMatrixTile`: wave `w` writes its assigned `16×16` FP32 output tile into HBM
+    disjointly across all `w₁ ≠ w₂ : Fin NW` via `BvWgGStmtWP.hbmWriteAtomic`.
+* **Zero-Touch End-to-End Theorem (`lowerHKernel_wgMatrix_refines_bvWgExec_wp`)**: lifts high-level
+  `HWgMatrixExecWP hk NW hk.body initHst Q` directly to compiled `BvWgExec` hardware execution.
+-/
+
+@[expose] public section
+
+namespace OpLean.High
+
+open OpLean.Lang
+open OpLean.AMDGPU
+
+-- ===========================================================================
+-- 1. Pure Straight-Line Read-Only Workgroup Lifter & BitVec Utilities
+-- ===========================================================================
+
+/-- Pure functional evaluator for straight-line read-only `GStmt` sequences (`hbm`/`lds`/`kernarg`
+are never modified). -/
+def execStraightRO {W : Nat} : GStmt → BvWaveState W → BvWaveState W
+  | .skip, st => st
+  | .seq a b, st => execStraightRO b (execStraightRO a st)
+  | s, st =>
+      match compileAtomicInstr? s with
+      | some ins => execBvInstr ins st
+      | none => st
+
+/-- Boolean recognizer for straight-line read-only `GStmt` blocks (`skip`, `seq`, and read-only
+atomic instructions preserving `hbm`, `lds`, and `kernarg`). -/
+def IsStraightRO : GStmt → Bool
+  | .skip => true
+  | .seq a b => IsStraightRO a && IsStraightRO b
+  | .letScalar .. | .sLoad .. | .valu .. | .valuOp .. | .globalLoad .. | .ldsRead .. | .wmma .. => true
+  | _ => false
+
+@[simp] theorem execStraightRO_skip {W : Nat} (st : BvWaveState W) :
+    execStraightRO .skip st = st := rfl
+
+@[simp] theorem execStraightRO_seq {W : Nat} (a b : GStmt) (st : BvWaveState W) :
+    execStraightRO (.seq a b) st = execStraightRO b (execStraightRO a st) := rfl
+
+@[simp] theorem execStraightRO_letScalar_mov {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst .mov s0 s1) st = execBvInstr (.sMovB32 dst s0) st := rfl
+@[simp] theorem execStraightRO_letScalar_add {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst .add s0 s1) st = execBvInstr (.sAddU32 dst s0 s1) st := rfl
+@[simp] theorem execStraightRO_letScalar_sub {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst .sub s0 s1) st = execBvInstr (.sSubU32 dst s0 s1) st := rfl
+@[simp] theorem execStraightRO_letScalar_cmpLt {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst .cmpLt s0 s1) st = execBvInstr (.sCmpLtU32 s0 s1) st := rfl
+@[simp] theorem execStraightRO_letScalar_mul {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst .mul s0 s1) st = execBvInstr (.sMulI32 dst s0 s1) st := rfl
+@[simp] theorem execStraightRO_letScalar_shl {W : Nat} (dst imm s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst (.shl imm) s0 s1) st = execBvInstr (.sLshlB32 dst s0 imm) st := rfl
+@[simp] theorem execStraightRO_letScalar_addImm {W : Nat} (dst imm s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst (.addImm imm) s0 s1) st = execBvInstr (.sAddImmU32 dst s0 imm) st := rfl
+@[simp] theorem execStraightRO_letScalar_movk {W : Nat} (dst imm s0 s1 : Nat) (st : BvWaveState W) :
+    execStraightRO (.letScalar dst (.movk imm) s0 s1) st = execBvInstr (.sMovkI32 dst imm) st := rfl
+@[simp] theorem execStraightRO_sLoad {W : Nat} (sdst count sbase offset : Nat) (st : BvWaveState W) :
+    execStraightRO (.sLoad sdst count sbase offset) st = execBvInstr (.sLoad count sdst sbase offset) st := rfl
+@[simp] theorem execStraightRO_valu {W : Nat} (dst : GRegSpan) (op : GValuOp) (srcs : List GRegSpan)
+    (k : Nat) (st : BvWaveState W) :
+    execStraightRO (.valu dst op srcs k) st = execBvInstr (.vAlu op dst srcs) st := rfl
+@[simp] theorem execStraightRO_valuOp {W : Nat} (dst : GRegSpan) (op : GValuOp) (srcs : List GValuSrc)
+    (k : Nat) (st : BvWaveState W) :
+    execStraightRO (.valuOp dst op srcs k) st = execBvInstr (.vAluOp op dst srcs) st := rfl
+@[simp] theorem execStraightRO_globalLoad {W : Nat} (dst : GRegSpan) (vaddr saddr off : Nat)
+    (w : GWidth) (tx el : Nat) (st : BvWaveState W) :
+    execStraightRO (.globalLoad dst vaddr saddr off w tx el) st =
+      execBvInstr (.globalLoad w dst vaddr saddr off) st := rfl
+@[simp] theorem execStraightRO_ldsRead {W : Nat} (dst : GRegSpan) (addr off : Nat)
+    (w : GWidth) (sw : GSwizzle) (rep : Nat) (st : BvWaveState W) :
+    execStraightRO (.ldsRead dst addr off w sw rep) st = execBvInstr (.dsRead w dst addr off) st := rfl
+@[simp] theorem execStraightRO_wmma {W : Nat} (dst sA sB sC : GRegSpan) (k l n : Nat) (m : String)
+    (st : BvWaveState W) :
+    execStraightRO (.wmma dst sA sB sC k l n m) st = execBvInstr (.vWmma m dst sA sB sC) st := rfl
+
+private lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
+    (bvLoadKernargs st sdst count sbase offset).hbm = st.hbm ∧
+    (bvLoadKernargs st sdst count sbase offset).lds = st.lds ∧
+    (bvLoadKernargs st sdst count sbase offset).kernarg = st.kernarg := by
+  unfold bvLoadKernargs
+  dsimp only
+  suffices h : ∀ (b : Nat) (ds : List Nat) (cur : BvWaveState W),
+      (ds.foldl (fun cur d => { cur with sgprs := bvSetIdx cur.sgprs (sdst + d) (st.kernarg (b + 4 * d)) }) cur).hbm = cur.hbm ∧
+      (ds.foldl (fun cur d => { cur with sgprs := bvSetIdx cur.sgprs (sdst + d) (st.kernarg (b + 4 * d)) }) cur).lds = cur.lds ∧
+      (ds.foldl (fun cur d => { cur with sgprs := bvSetIdx cur.sgprs (sdst + d) (st.kernarg (b + 4 * d)) }) cur).kernarg = cur.kernarg from
+    h ((bvAddr64 (st.sgprs sbase) (st.sgprs (sbase + 1))).toNat + offset) (List.range count) st
+  intro b ds cur
+  induction ds generalizing cur with
+  | nil => exact ⟨rfl, rfl, rfl⟩
+  | cons d rest ih => exact ih _
+
+private lemma bvWriteSpanDwords_shared_eq {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
+    (count : Nat) (vals : Fin W → Nat → BitVec 32) :
+    (bvWriteSpanDwords st sp count vals).hbm = st.hbm ∧
+    (bvWriteSpanDwords st sp count vals).lds = st.lds ∧
+    (bvWriteSpanDwords st sp count vals).kernarg = st.kernarg := by
+  unfold bvWriteSpanDwords
+  suffices h : ∀ (ds : List Nat) (cur : BvWaveState W),
+      (ds.foldl (fun cur d => match sp.kind with
+        | .vgpr => { cur with vgprs := bvSetLaneReg cur.vgprs (sp.base + d) (fun l => vals l d) }
+        | .agpr => { cur with agprs := bvSetLaneReg cur.agprs (sp.base + d) (fun l => vals l d) }
+        | .sgpr => let sv := if hW : 0 < W then vals ⟨0, hW⟩ d else 0#32
+          { cur with sgprs := bvSetIdx cur.sgprs (sp.base + d) sv }) cur).hbm = cur.hbm ∧
+      (ds.foldl (fun cur d => match sp.kind with
+        | .vgpr => { cur with vgprs := bvSetLaneReg cur.vgprs (sp.base + d) (fun l => vals l d) }
+        | .agpr => { cur with agprs := bvSetLaneReg cur.agprs (sp.base + d) (fun l => vals l d) }
+        | .sgpr => let sv := if hW : 0 < W then vals ⟨0, hW⟩ d else 0#32
+          { cur with sgprs := bvSetIdx cur.sgprs (sp.base + d) sv }) cur).lds = cur.lds ∧
+      (ds.foldl (fun cur d => match sp.kind with
+        | .vgpr => { cur with vgprs := bvSetLaneReg cur.vgprs (sp.base + d) (fun l => vals l d) }
+        | .agpr => { cur with agprs := bvSetLaneReg cur.agprs (sp.base + d) (fun l => vals l d) }
+        | .sgpr => let sv := if hW : 0 < W then vals ⟨0, hW⟩ d else 0#32
+          { cur with sgprs := bvSetIdx cur.sgprs (sp.base + d) sv }) cur).kernarg = cur.kernarg from
+    h (List.range count) st
+  intro ds cur
+  induction ds generalizing cur with
+  | nil => exact ⟨rfl, rfl, rfl⟩
+  | cons d rest ih =>
+      cases hkd : sp.kind <;> simp only [hkd] at ih ⊢ <;> exact ih _
+
+private theorem execBvInstr_wmma_ro {W : Nat} (m : String) (vdst srcA srcB accSrc : GRegSpan)
+    (st : BvWaveState W) :
+    (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).hbm = st.hbm ∧
+    (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).lds = st.lds ∧
+    (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).kernarg = st.kernarg := by
+  dsimp only [execBvInstr, execWmma16x16x16Bf16]
+  split
+  · exact bvWriteSpanDwords_shared_eq st vdst 8 _
+  · exact ⟨rfl, rfl, rfl⟩
+
+private theorem isStraightRO_atomic_spec {W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
+    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip) :
+    ∃ op ins, s.atomicSbOp? = some op ∧ compileAtomicInstr? s = some ins ∧
+      ∀ st : BvWaveState W,
+        (execBvInstr ins st).hbm = st.hbm ∧
+        (execBvInstr ins st).lds = st.lds ∧
+        (execBvInstr ins st).kernarg = st.kernarg := by
+  cases s with
+  | skip => exact absurd rfl hnsk
+  | seq a b => exact absurd rfl (hns a b)
+  | letScalar dst op src0 src1 =>
+      cases op <;> exact ⟨_, _, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+  | sLoad sdst count sbase offset =>
+      exact ⟨_, _, rfl, rfl, fun st => bvLoadKernargs_shared_eq st sdst count sbase offset⟩
+  | valu _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ 1 _⟩
+  | valuOp _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ 1 _⟩
+  | globalLoad _ _ _ _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ _ _⟩
+  | ldsRead _ _ _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ _ _⟩
+  | wmma dst srcA srcB accSrc _ _ _ m =>
+      exact ⟨_, _, rfl, rfl, fun st => execBvInstr_wmma_ro m dst srcA srcB accSrc st⟩
+  | _ => simp [IsStraightRO] at hro
+
+theorem execStraightRO_preserves_shared {W : Nat} :
+    ∀ {s : GStmt} (_ : IsStraightRO s = true) (st : BvWaveState W),
+      (execStraightRO s st).hbm = st.hbm ∧
+      (execStraightRO s st).lds = st.lds ∧
+      (execStraightRO s st).kernarg = st.kernarg
+  | .skip, _, _ => ⟨rfl, rfl, rfl⟩
+  | .seq a b, hro, st => by
+      simp only [IsStraightRO, Bool.and_eq_true] at hro
+      have ha := execStraightRO_preserves_shared hro.1 st
+      have hb := execStraightRO_preserves_shared hro.2 (execStraightRO a st)
+      exact ⟨hb.1.trans ha.1, hb.2.1.trans ha.2.1, hb.2.2.trans ha.2.2⟩
+  | .letScalar dst op src0 src1, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.letScalar dst op src0 src1) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .sLoad a b c d, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.sLoad a b c d) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .valu a b c d, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.valu a b c d) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .valuOp a b c d, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.valuOp a b c d) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .globalLoad a b c d e f g, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.globalLoad a b c d e f g) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .ldsRead a b c d e f, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.ldsRead a b c d e f) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .wmma a b c d e f g h, hro, st => by
+      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.wmma a b c d e f g h) hro
+        (fun _ _ h => nomatch h) (fun h => nomatch h)
+      simpa [execStraightRO, hins] using hr st
+  | .comment _, hro, _ | .mfma .., hro, _ | .hbmLoad .., hro, _ | .hbmLoadToLds .., hro, _
+  | .hbmStore .., hro, _ | .globalStore .., hro, _ | .ldsWrite .., hro, _
+  | .waitVm _, hro, _ | .waitLgkm _, hro, _ | .waitBoth .., hro, _ | .waitVs _, hro, _
+  | .barrier, hro, _ | .ifScalar .., hro, _ | .predSplit .., hro, _
+  | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
+      simp [IsStraightRO] at hro
+
+private theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
+    (f : Fin NW → BvWaveState W)
+    (hh : ∀ w, (f w).hbm = st.hbm) (hl : ∀ w, (f w).lds = st.lds) (hk : ∀ w, (f w).kernarg = st.kernarg)
+    (w : Fin NW) :
+    waveView ({ hbm := st.hbm, lds := st.lds, kernarg := st.kernarg, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W) w = f w := by
+  have hh' := hh w; have hl' := hl w; have hk' := hk w
+  cases hfw : f w with
+  | mk hbm lds ka sg vg ag scc =>
+      simp only [waveView, privOfWaveState, hfw] at hh' hl' hk' ⊢
+      simp only [hh', hl', hk']
+
+@[simp] private lemma waves_privOf_sgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
+    (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
+    (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).sgprs =
+      (f w).sgprs := rfl
+
+@[simp] private lemma waves_privOf_vgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
+    (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
+    (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).vgprs =
+      (f w).vgprs := rfl
+
+private theorem bvWgGStmtWP_lift_ro_atom {NW W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
+    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip)
+    (hExec : ∀ st : BvWaveState W, ∀ ins, compileAtomicInstr? s = some ins →
+      execStraightRO s st = execBvInstr ins st)
+    (st : BvWorkgroupState NW W) :
+    BvWgGStmtWP s st
+      (fun stF => stF = { st with waves := fun w => privOfWaveState (execStraightRO s (waveView st w)) }) := by
+  obtain ⟨op, ins, hop, hins, hr⟩ := isStraightRO_atomic_spec (W := W) s hro hns hnsk
+  refine .readOnlyAtomic st (fun w ws => ws = execBvInstr ins (waveView st w)) hop hins
+    (fun w => .atomic (waveView st w) hop hins ⟨rfl, (hr _).1, (hr _).2.1⟩)
+    (fun stepOut hOut _ _ => by
+      cases st
+      congr 1; funext w; rw [hOut w, ← hExec (waveView _ w) ins hins])
+
+/-- Lift ANY straight-line read-only `GStmt` directly into schedule-universal `BvWgGStmtWP`. -/
+theorem bvWgGStmtWP_lift_ro {NW W : Nat} :
+    ∀ {s : GStmt} (_ : IsStraightRO s = true) (st : BvWorkgroupState NW W),
+      BvWgGStmtWP s st
+        (fun stF => stF = { st with waves := fun w => privOfWaveState (execStraightRO s (waveView st w)) })
+  | .skip, _, st => by
+      apply BvWgGStmtWP.skip st
+      cases st; rfl
+  | .seq a b, hro, st => by
+      simp only [IsStraightRO, Bool.and_eq_true] at hro
+      refine .seq _ _ (bvWgGStmtWP_lift_ro hro.1 st) ?_
+      intro st1 h1; subst h1
+      refine .mono (bvWgGStmtWP_lift_ro hro.2 _) ?_
+      intro st2 h2; subst h2
+      have hsh := fun w => execStraightRO_preserves_shared hro.1 (waveView st w)
+      have hsh1 : ∀ w, (execStraightRO a (waveView st w)).hbm = st.hbm := fun w => (hsh w).1
+      have hsh2 : ∀ w, (execStraightRO a (waveView st w)).lds = st.lds := fun w => (hsh w).2.1
+      have hsh3 : ∀ w, (execStraightRO a (waveView st w)).kernarg = st.kernarg := fun w => (hsh w).2.2
+      congr 1
+      funext w
+      simp only [execStraightRO_seq, waveView_with_waves_eq st _ hsh1 hsh2 hsh3 w]
+  | .letScalar a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.letScalar a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .sLoad a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.sLoad a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .valu a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.valu a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .valuOp a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.valuOp a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .globalLoad a b c d e f g, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.globalLoad a b c d e f g) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .ldsRead a b c d e f, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.ldsRead a b c d e f) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .wmma a b c d e f g h, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.wmma a b c d e f g h) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .comment _, hro, _ | .mfma .., hro, _ | .hbmLoad .., hro, _ | .hbmLoadToLds .., hro, _
+  | .hbmStore .., hro, _ | .globalStore .., hro, _ | .ldsWrite .., hro, _
+  | .waitVm _, hro, _ | .waitLgkm _, hro, _ | .waitBoth .., hro, _ | .waitVs _, hro, _
+  | .barrier, hro, _ | .ifScalar .., hro, _ | .predSplit .., hro, _
+  | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
+      simp [IsStraightRO] at hro
+
+private lemma bv32_lane_w_split {w l : Nat} (hw : w < 2 ^ 27) (hl : l < 32) :
+    (BitVec.ofNat 32 (w * 32 + l) >>> ((BitVec.ofNat 32 5).toNat &&& 31) = BitVec.ofNat 32 w) ∧
+    ((BitVec.ofNat 32 31 &&& BitVec.ofNat 32 (w * 32 + l)) = BitVec.ofNat 32 l) := by
+  have hlt : w * 32 + l < 2 ^ 32 := by omega
+  have hwlt : w < 2 ^ 32 := by omega
+  have hllt : l < 2 ^ 32 := by omega
+  have h5 : (BitVec.ofNat 32 5).toNat &&& 31 = 5 := by decide
+  constructor
+  · apply BitVec.eq_of_toNat_eq
+    rw [h5, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt hlt, Nat.mod_eq_of_lt hwlt, Nat.shiftRight_eq_div_pow,
+      show (2 ^ 5 : Nat) = 32 by decide, Nat.mul_comm w 32,
+      Nat.mul_add_div (by omega : 0 < 32), Nat.div_eq_of_lt hl, Nat.add_zero]
+  · apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt (by decide : 31 < 2 ^ 32), Nat.mod_eq_of_lt hlt, Nat.mod_eq_of_lt hllt,
+      Nat.and_comm, show (31 : Nat) = 2 ^ 5 - 1 by decide, Nat.and_two_pow_sub_one_eq_mod,
+      Nat.mul_comm w 32, Nat.mul_add_mod, Nat.mod_eq_of_lt hl]
+
+private lemma pow2_props_le16 :
+    ∀ d : Fin 17, isPow2Bool d.val = true →
+      2 ^ Nat.log2 d.val = d.val ∧ Nat.log2 d.val ≤ 4 ∧
+      (∀ w : Fin 17,
+        (BitVec.ofNat 32 w.val >>> ((Nat.log2 d.val) &&& 31) = BitVec.ofNat 32 (w.val / d.val)) ∧
+        (BitVec.ofNat 32 (d.val - 1) &&& BitVec.ofNat 32 w.val = BitVec.ofNat 32 (w.val % d.val))) := by
+  decide
+
+private lemma bv32_ofNat_shl_eq {x k : Nat} (hk : k < 32) :
+    (BitVec.ofNat 32 x <<< ((BitVec.ofNat 32 k).toNat &&& 31)) = BitVec.ofNat 32 (x * 2 ^ k) := by
+  have hk2 : k < 2 ^ 32 := lt_trans hk (by decide)
+  have hMod : (BitVec.ofNat 32 k).toNat &&& 31 = k := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hk2]
+    have ha := Nat.and_two_pow_sub_one_eq_mod k 5
+    rw [show 2 ^ 5 - 1 = 31 by decide, Nat.mod_eq_of_lt hk] at ha
+    exact ha
+  rw [hMod, bv_shl_eq_mul_pow _ hk, ← BitVec.ofNat_mul]
+
+private lemma bv32_shl_nat_eq {x k : Nat} (hk : k < 32) :
+    (BitVec.ofNat 32 x <<< (k &&& 31)) = BitVec.ofNat 32 (x * 2 ^ k) := by
+  have ha := Nat.and_two_pow_sub_one_eq_mod k 5
+  rw [show 2 ^ 5 - 1 = 31 by decide, Nat.mod_eq_of_lt hk] at ha
+  rw [ha, bv_shl_eq_mul_pow _ hk, ← BitVec.ofNat_mul]
+
+private lemma bv32_ofNat_shr_lt {x k : Nat} (hx : x < 2 ^ 32) (hk : k < 32) :
+    (BitVec.ofNat 32 x >>> ((BitVec.ofNat 32 k).toNat &&& 31)) = BitVec.ofNat 32 (x >>> k) := by
+  have hk2 : k < 2 ^ 32 := lt_trans hk (by decide)
+  have hMod : (BitVec.ofNat 32 k).toNat &&& 31 = k := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hk2]
+    have ha := Nat.and_two_pow_sub_one_eq_mod k 5
+    rw [show 2 ^ 5 - 1 = 31 by decide, Nat.mod_eq_of_lt hk] at ha
+    exact ha
+  rw [hMod]
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hx,
+    Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.shiftRight_le x k) hx)]
+
+private lemma bv32_ofNat_and_lt {m x : Nat} (hm : m < 2 ^ 32) (hx : x < 2 ^ 32) :
+    (BitVec.ofNat 32 m &&& BitVec.ofNat 32 x) = BitVec.ofNat 32 (m &&& x) := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_and, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt hx,
+    Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hm)]
+
+private lemma fin32_l_decomp :
+    ∀ l : Fin 32,
+      ((BitVec.ofNat 32 l.val >>> ((1#32).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 2)) ∧
+      ((BitVec.ofNat 32 l.val &&& 1#32) <<< ((4#32).toNat &&& 31) = BitVec.ofNat 32 ((l.val % 2) * 16)) ∧
+      ((BitVec.ofNat 32 l.val >>> ((4#32).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 16)) ∧
+      ((15#32 &&& BitVec.ofNat 32 l.val) = BitVec.ofNat 32 (l.val % 16)) := by
+  decide
+
+-- ===========================================================================
+-- 2. Cooperative Multi-Wave Matrix Semantics, Well-Formedness & HBM/LDS Helpers
+-- ===========================================================================
+
+/-- Evaluates the slice index selected by `waveSel` for wave `w : Nat`. -/
+@[inline] def evalSmemWaveSel (w : Nat) : SmemWaveSel → Nat
+  | .single => 0
+  | .waveRow colShift stride bias => (w >>> colShift) * stride + bias
+  | .waveCol colMask stride bias => (w &&& colMask) * stride + bias
+
+/-- Sub-tile Y index `(waveRowsPerWave * (w / waveRowDiv) + subTileRow)` inside the CTA output tile. -/
+@[inline] def waveGridRow (w : Nat) (lay : MatrixTileSpec) : Nat :=
+  lay.waveRowsPerWave * (w / lay.waveRowDiv) + lay.subTileRow
+
+/-- Sub-tile X index `(waveColsPerWave * (w % waveRowDiv) + subTileCol)` inside the CTA output tile. -/
+@[inline] def waveGridCol (w : Nat) (lay : MatrixTileSpec) : Nat :=
+  lay.waveColsPerWave * (w % lay.waveRowDiv) + lay.subTileCol
+
+/-- Pure cooperative multi-wave XOR-swizzled LDS write (`stageToSmem`) covering disjoint 512B
+slices `[stageOff + 512*w, stageOff + 512*(w+1))` across all `w : Fin NW`. -/
+def stageToSmemWgLds (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
+    (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) : Nat → BitVec 32 :=
+  (List.finRange NW).foldl
+    (fun curW w => stageToSmemLds curW (stageOff + 512 * w.val) (srcVals w))
+    lds0
+
+theorem stageToSmemWgLds_outside (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
+    (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) {a : Nat}
+    (hout : a < stageOff ∨ stageOff + 512 * NW ≤ a) :
+    stageToSmemWgLds NW lds0 stageOff srcVals a = lds0 a := by
+  unfold stageToSmemWgLds
+  suffices h : ∀ (xs : List (Fin NW)) (cur : Nat → BitVec 32),
+      (∀ w ∈ xs, a < stageOff + 512 * w.val ∨ stageOff + 512 * w.val + 512 ≤ a) →
+      xs.foldl (fun c w => stageToSmemLds c (stageOff + 512 * w.val) (srcVals w)) cur a = cur a by
+    apply h (List.finRange NW) lds0
+    intro w _
+    have := w.isLt
+    rcases hout with hlt | hge
+    · left; omega
+    · right; omega
+  intro xs cur hDisj
+  induction xs generalizing cur with
+  | nil => rfl
+  | cons x rest ih =>
+      simp only [List.foldl_cons]
+      rw [ih _ (fun w hw => hDisj w (List.mem_cons_of_mem x hw)),
+          stageToSmemLds_outside _ _ _ (hDisj x List.mem_cons_self)]
+
+theorem stageToSmemWgLds_read_frag (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
+    (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) (w : Fin NW) (hb : Nat) (l : Fin 32)
+    {d : Nat} (hd : d < 4) :
+    stageToSmemWgLds NW lds0 stageOff srcVals
+      (stageOff + 512 * w.val + matSmemFragOff hb l + 4 * d) =
+      srcVals w ⟨2 * (l.val % 16) + hb % 2, by omega⟩ d := by
+  let addr := stageOff + 512 * w.val + matSmemFragOff hb l + 4 * d
+  have hOffLt : matSmemFragOff hb l + 4 * d < 512 := by
+    have hlt16 : l.val % 16 < 16 := Nat.mod_lt l.val (by omega)
+    have hx : (hb % 2) ^^^ ((l.val % 16) % 2) < 2 := by
+      rcases Nat.mod_two_eq_zero_or_one hb with h1 | h1 <;>
+        rcases Nat.mod_two_eq_zero_or_one (l.val % 16) with h2 | h2 <;>
+        simp [h1, h2]
+    simp only [matSmemFragOff]
+    omega
+  have hOut : ∀ w' : Fin NW, w' ≠ w →
+      addr < stageOff + 512 * w'.val ∨ stageOff + 512 * w'.val + 512 ≤ addr := by
+    intro w' hne
+    have : w'.val ≠ w.val := fun heq => hne (Fin.ext heq)
+    rcases lt_or_gt_of_ne this with hlt | hgt
+    · right; dsimp only [addr]; omega
+    · left; dsimp only [addr]; omega
+  unfold stageToSmemWgLds
+  suffices h : ∀ (xs : List (Fin NW)) (cur : Nat → BitVec 32),
+      xs.Nodup → w ∈ xs →
+      xs.foldl (fun c w' => stageToSmemLds c (stageOff + 512 * w'.val) (srcVals w')) cur addr =
+        srcVals w ⟨2 * (l.val % 16) + hb % 2, by omega⟩ d by
+    exact h (List.finRange NW) lds0 (List.nodup_finRange NW) (List.mem_finRange w)
+  intro xs cur hnd hmem
+  induction xs generalizing cur with
+  | nil => simp at hmem
+  | cons x rest ih =>
+      have ⟨hxns, hnr⟩ := List.nodup_cons.mp hnd
+      simp only [List.foldl_cons, List.mem_cons] at hmem ⊢
+      rcases hmem with rfl | hr
+      · suffices hrest : ∀ (ys : List (Fin NW)) (c0 : Nat → BitVec 32),
+            w ∉ ys → ys.foldl (fun c w' => stageToSmemLds c (stageOff + 512 * w'.val) (srcVals w')) c0 addr = c0 addr by
+          rw [hrest rest _ hxns]
+          exact stageToSmemLds_read_frag cur (stageOff + 512 * w.val) (srcVals w) hb l hd
+        intro ys c0 hny
+        induction ys generalizing c0 with
+        | nil => rfl
+        | cons y yr ihy =>
+            simp only [List.foldl_cons]
+            rw [ihy _ (fun hy => hny (List.mem_cons_of_mem y hy))]
+            have hne : y ≠ w := fun heq => hny (heq ▸ List.mem_cons_self)
+            exact stageToSmemLds_outside _ _ _ (hOut y hne)
+      · exact ih _ hnr hr
+
+/-- Global HBM byte offset for wave `w : Fin NW`, lane `l : Fin 32`, element `ele < 8`
+inside a cooperative `storeMatrixTile`. -/
+@[inline] def matStoreWgByteOff (wgX wgY NW ld ele : Nat) (lay : MatrixTileSpec)
+    (w : Fin NW) (l : Fin 32) : Nat :=
+  4 * ((16 * (NW * wgY + waveGridRow w.val lay) + wmmaRowOf l ele) * ld +
+       (16 * (NW * wgX + waveGridCol w.val lay) + wmmaColOf l))
+
+/-- One `.globalStore .b32` step across element `ele` for wave `w`. -/
+def matStoreWgWaveEleHbm {NW : Nat} (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
+    (wgX wgY ld ele : Nat) (lay : MatrixTileSpec) (w : Fin NW)
+    (accVal : Fin 32 → BitVec 32) : BitVec 64 → BitVec 32 :=
+  bvWriteLanesWidth .b32 hbm
+    (fun l => ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld ele lay w l))
+    (fun l _ => accVal l)
+
+/-- Complete multi-wave HBM update for one cooperative `storeMatrixTile` (`ele = 0..7`, `w : Fin NW`). -/
+def matStoreWgHbm (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
+    (wgX wgY ld : Nat) (lay : MatrixTileSpec)
+    (accVals : Fin NW → Fin 32 → Nat → BitVec 32) : BitVec 64 → BitVec 32 :=
+  (List.range 8).foldl
+    (fun cur ele =>
+      (List.finRange NW).foldl
+        (fun curW w => matStoreWgWaveEleHbm curW ptr wgX wgY ld ele lay w (fun l => accVals w l ele))
+        cur)
+    hbm
+
+private lemma bv64_add_ofNat_inj_wg {base : BitVec 64} {a b : Nat}
+    (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
+    (heq : base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b) : a = b := by
+  have hs : BitVec.ofNat 64 a = BitVec.ofNat 64 b := by
+    have hsub := congrArg (fun x => x - base) heq
+    simpa [BitVec.add_comm base, BitVec.add_sub_cancel] using hsub
+  have hto := congrArg BitVec.toNat hs
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
+  exact hto
+
+private lemma matStoreWgByteOff_inj (wgX wgY NW ld : Nat) (lay : MatrixTileSpec)
+    (hColBound : ∀ w : Fin NW, 16 * (NW * wgX + waveGridCol w.val lay) + 16 ≤ ld)
+    (hBound : ∀ w : Fin NW,
+      4 * ((16 * (NW * wgY + waveGridRow w.val lay) + 16) * ld +
+           (16 * (NW * wgX + waveGridCol w.val lay) + 16)) < 2 ^ 32)
+    (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave) (_hDivPos : 0 < lay.waveRowDiv)
+    {e₁ e₂ : Nat} (he1 : e₁ < 8) (he2 : e₂ < 8)
+    {w₁ w₂ : Fin NW} {l₁ l₂ : Fin 32}
+    (heq : matStoreWgByteOff wgX wgY NW ld e₁ lay w₁ l₁ =
+           matStoreWgByteOff wgX wgY NW ld e₂ lay w₂ l₂) :
+    w₁ = w₂ ∧ e₁ = e₂ ∧ l₁ = l₂ := by
+  simp only [matStoreWgByteOff, wmmaRowOf, wmmaColOf] at heq
+  have hl1 := l₁.isLt; have hl2 := l₂.isLt
+  have hcb1 := hColBound w₁; have hcb2 := hColBound w₂
+  have hb1 := hBound w₁; have hb2 := hBound w₂
+  have hColLt1 : 16 * (NW * wgX + waveGridCol w₁.val lay) + l₁.val % 16 < ld := by omega
+  have hColLt2 : 16 * (NW * wgX + waveGridCol w₂.val lay) + l₂.val % 16 < ld := by omega
+  have hRowEq :
+      16 * (NW * wgY + waveGridRow w₁.val lay) + (2 * e₁ + l₁.val / 16) =
+      16 * (NW * wgY + waveGridRow w₂.val lay) + (2 * e₂ + l₂.val / 16) := by
+    by_contra hne
+    rcases lt_or_gt_of_ne hne with h12 | h21
+    · have hmul := Nat.mul_le_mul_right ld h12
+      rw [Nat.succ_mul] at hmul
+      omega
+    · have hmul := Nat.mul_le_mul_right ld h21
+      rw [Nat.succ_mul] at hmul
+      omega
+  have hColEq :
+      16 * (NW * wgX + waveGridCol w₁.val lay) + l₁.val % 16 =
+      16 * (NW * wgX + waveGridCol w₂.val lay) + l₂.val % 16 := by
+    rw [hRowEq] at heq
+    omega
+  have hWrowEq : waveGridRow w₁.val lay = waveGridRow w₂.val lay := by omega
+  have hWcolEq : waveGridCol w₁.val lay = waveGridCol w₂.val lay := by omega
+  have hDivEq : w₁.val / lay.waveRowDiv = w₂.val / lay.waveRowDiv := by
+    simp only [waveGridRow] at hWrowEq
+    exact Nat.mul_left_cancel hRowPos (by omega)
+  have hModEq : w₁.val % lay.waveRowDiv = w₂.val % lay.waveRowDiv := by
+    simp only [waveGridCol] at hWcolEq
+    exact Nat.mul_left_cancel hColPos (by omega)
+  have hwVal : w₁.val = w₂.val := by
+    have hd1 := Nat.div_add_mod w₁.val lay.waveRowDiv
+    have hd2 := Nat.div_add_mod w₂.val lay.waveRowDiv
+    rw [← hd1, ← hd2, hDivEq, hModEq]
+  have hwEq : w₁ = w₂ := Fin.ext hwVal
+  have hE : e₁ = e₂ := by rw [hWrowEq] at hRowEq; omega
+  have hLdiv : l₁.val / 16 = l₂.val / 16 := by rw [hWrowEq, hE] at hRowEq; omega
+  have hLmod : l₁.val % 16 = l₂.val % 16 := by rw [hWcolEq] at hColEq; omega
+  exact ⟨hwEq, hE, Fin.ext (by omega)⟩
+
+private lemma matStoreWgWaveEleHbm_lt64 {wgX wgY NW ld ele : Nat} {lay : MatrixTileSpec}
+    {w : Fin NW} (l : Fin 32) (hele : ele < 8)
+    (hBound : 4 * ((16 * (NW * wgY + waveGridRow w.val lay) + 16) * ld +
+                   (16 * (NW * wgX + waveGridCol w.val lay) + 16)) < 2 ^ 32) :
+    matStoreWgByteOff wgX wgY NW ld ele lay w l < 2 ^ 32 := by
+  simp only [matStoreWgByteOff, wmmaRowOf, wmmaColOf]
+  have hl := l.isLt
+  have := Nat.mul_le_mul_right ld
+    (show 16 * (NW * wgY + waveGridRow w.val lay) + (2 * ele + l.val / 16) ≤
+      16 * (NW * wgY + waveGridRow w.val lay) + 16 by omega)
+  omega
+
+theorem matStoreWgHbm_in_tile (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
+    (wgX wgY ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
+    (hColBound : ∀ w : Fin NW, 16 * (NW * wgX + waveGridCol w.val lay) + 16 ≤ ld)
+    (hBound : ∀ w : Fin NW,
+      4 * ((16 * (NW * wgY + waveGridRow w.val lay) + 16) * ld +
+           (16 * (NW * wgX + waveGridCol w.val lay) + 16)) < 2 ^ 32)
+    (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave) (hDivPos : 0 < lay.waveRowDiv)
+    (w : Fin NW) {r c : Nat} (hr : r < 16) (hc : c < 16) :
+    matStoreWgHbm NW hbmInit ptr wgX wgY ld lay accVals
+      (ptr + BitVec.ofNat 64
+        (4 * ((16 * (NW * wgY + waveGridRow w.val lay) + r) * ld +
+              (16 * (NW * wgX + waveGridCol w.val lay) + c)))) =
+      accVals w ⟨(r % 2) * 16 + c, by omega⟩ (r / 2) := by
+  let lTarget : Fin 32 := ⟨(r % 2) * 16 + c, by omega⟩
+  let eleTarget : Nat := r / 2
+  have hEleLt : eleTarget < 8 := by omega
+  let targetOff : Nat :=
+    4 * ((16 * (NW * wgY + waveGridRow w.val lay) + r) * ld +
+         (16 * (NW * wgX + waveGridCol w.val lay) + c))
+  have hTargetEq : matStoreWgByteOff wgX wgY NW ld eleTarget lay w lTarget = targetOff := by
+    simp only [matStoreWgByteOff, wmmaRowOf, wmmaColOf, lTarget, eleTarget, targetOff]
+    have h1 : (r % 2 * 16 + c) / 16 = r % 2 := by omega
+    have h2 : (r % 2 * 16 + c) % 16 = c := by omega
+    have h3 : 2 * (r / 2) + r % 2 = r := by omega
+    rw [h1, h2, h3]
+  let targetAddr := ptr + BitVec.ofNat 64 targetOff
+  have hOutWave : ∀ (cur : BitVec 64 → BitVec 32) (w' : Fin NW) (ele : Nat),
+      ele < 8 → (w' ≠ w ∨ ele ≠ eleTarget) →
+      matStoreWgWaveEleHbm cur ptr wgX wgY ld ele lay w' (fun l => accVals w' l ele) targetAddr =
+        cur targetAddr := by
+    intro cur w' ele hele hne
+    simp only [matStoreWgWaveEleHbm, bvWriteLanesWidth_b32, bvWriteLanes]
+    have hnone : (List.finRange 32).find? (fun l =>
+        ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld ele lay w' l) == targetAddr) = none := by
+      rw [List.find?_eq_none]
+      intro l _ heq
+      have heq' : ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld ele lay w' l) =
+          ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld eleTarget lay w lTarget) := by
+        simpa [targetAddr, hTargetEq] using heq
+      have hOff1 := lt_trans (matStoreWgWaveEleHbm_lt64 l hele (hBound w')) (by decide : 2 ^ 32 < 2 ^ 64)
+      have hOff2 := lt_trans (matStoreWgWaveEleHbm_lt64 lTarget hEleLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+      have hNatEq := bv64_add_ofNat_inj_wg hOff1 hOff2 heq'
+      have hinj := matStoreWgByteOff_inj wgX wgY NW ld lay hColBound hBound hRowPos hColPos hDivPos
+        hele hEleLt hNatEq
+      rcases hne with hneW | hneE
+      · exact hneW hinj.1
+      · exact hneE hinj.2.1
+    rw [hnone]
+  have hInWave : ∀ (cur : BitVec 64 → BitVec 32),
+      matStoreWgWaveEleHbm cur ptr wgX wgY ld eleTarget lay w (fun l => accVals w l eleTarget) targetAddr =
+        accVals w lTarget eleTarget := by
+    intro cur
+    simp only [matStoreWgWaveEleHbm, bvWriteLanesWidth_b32, bvWriteLanes]
+    have hmatch : ∀ l ∈ List.finRange 32,
+        (ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld eleTarget lay w l) == targetAddr) = true →
+        l = lTarget := by
+      intro l _ heq
+      have heq' : ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld eleTarget lay w l) =
+          ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld eleTarget lay w lTarget) := by
+        simpa [targetAddr, hTargetEq] using heq
+      have hOff1 := lt_trans (matStoreWgWaveEleHbm_lt64 l hEleLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+      have hOff2 := lt_trans (matStoreWgWaveEleHbm_lt64 lTarget hEleLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+      have hNatEq := bv64_add_ofNat_inj_wg hOff1 hOff2 heq'
+      exact (matStoreWgByteOff_inj wgX wgY NW ld lay hColBound hBound hRowPos hColPos hDivPos
+        hEleLt hEleLt hNatEq).2.2
+    cases hfind : (List.finRange 32).find? (fun l =>
+        ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld eleTarget lay w l) == targetAddr) with
+    | none =>
+        exfalso
+        have hfalse := (List.find?_eq_none.mp hfind) lTarget (List.mem_finRange lTarget)
+        simp [targetAddr, hTargetEq] at hfalse
+    | some lFound =>
+        have hEqL := hmatch lFound (List.mem_of_find?_eq_some hfind) (by simpa using List.find?_some hfind)
+        subst hEqL; rfl
+  let waveFold := fun (cur : BitVec 64 → BitVec 32) (ele : Nat) =>
+    (List.finRange NW).foldl
+      (fun curW w' => matStoreWgWaveEleHbm curW ptr wgX wgY ld ele lay w' (fun l => accVals w' l ele))
+      cur
+  have hStepOther : ∀ ele < 8, ele ≠ eleTarget → ∀ cur, waveFold cur ele targetAddr = cur targetAddr := by
+    intro ele hele hne cur
+    suffices h : ∀ (ws : List (Fin NW)) (c0 : BitVec 64 → BitVec 32),
+        ws.foldl (fun curW w' => matStoreWgWaveEleHbm curW ptr wgX wgY ld ele lay w' (fun l => accVals w' l ele)) c0 targetAddr = c0 targetAddr from
+      h (List.finRange NW) cur
+    intro ws c0
+    induction ws generalizing c0 with
+    | nil => rfl
+    | cons x rest ih =>
+        simp only [List.foldl_cons]
+        rw [ih _, hOutWave c0 x ele hele (Or.inr hne)]
+  have hStepHit : ∀ cur, waveFold cur eleTarget targetAddr = accVals w lTarget eleTarget := by
+    intro cur
+    suffices h : ∀ (ws : List (Fin NW)) (c0 : BitVec 64 → BitVec 32),
+        ws.Nodup → w ∈ ws →
+        ws.foldl (fun curW w' => matStoreWgWaveEleHbm curW ptr wgX wgY ld eleTarget lay w' (fun l => accVals w' l eleTarget)) c0 targetAddr =
+          accVals w lTarget eleTarget from
+      h (List.finRange NW) cur (List.nodup_finRange NW) (List.mem_finRange w)
+    intro ws c0 hnd hmem
+    induction ws generalizing c0 with
+    | nil => simp at hmem
+    | cons x rest ih =>
+        have ⟨hxns, hnr⟩ := List.nodup_cons.mp hnd
+        simp only [List.foldl_cons, List.mem_cons] at hmem ⊢
+        rcases hmem with rfl | hr
+        · suffices hrest : ∀ (ys : List (Fin NW)) (c1 : BitVec 64 → BitVec 32),
+              w ∉ ys → ys.foldl (fun curW w' => matStoreWgWaveEleHbm curW ptr wgX wgY ld eleTarget lay w' (fun l => accVals w' l eleTarget)) c1 targetAddr = c1 targetAddr by
+            rw [hrest rest _ hxns, hInWave c0]
+          intro ys c1 hny
+          induction ys generalizing c1 with
+          | nil => rfl
+          | cons y yr ihy =>
+              simp only [List.foldl_cons]
+              rw [ihy _ (fun hy => hny (List.mem_cons_of_mem y hy))]
+              exact hOutWave c1 y eleTarget hEleLt (Or.inl (fun heq => hny (heq ▸ List.mem_cons_self)))
+        · exact ih _ hnr hr
+  unfold matStoreWgHbm
+  suffices hMain : ∀ (es : List Nat) (c0 : BitVec 64 → BitVec 32),
+      es.Nodup → (∀ e ∈ es, e < 8) → eleTarget ∈ es →
+      es.foldl waveFold c0 targetAddr = accVals w lTarget eleTarget by
+    exact hMain (List.range 8) hbmInit List.nodup_range (fun e he => List.mem_range.mp he)
+      (List.mem_range.mpr hEleLt)
+  intro es c0 hnd hlt hmem
+  induction es generalizing c0 with
+  | nil => simp at hmem
+  | cons x rest ih =>
+      have ⟨hxns, hnr⟩ := List.nodup_cons.mp hnd
+      simp only [List.foldl_cons, List.mem_cons] at hmem ⊢
+      rcases hmem with rfl | hr
+      · suffices hrest : ∀ (ys : List Nat) (c1 : BitVec 64 → BitVec 32),
+            eleTarget ∉ ys → (∀ y ∈ ys, y < 8) →
+            ys.foldl waveFold c1 targetAddr = c1 targetAddr by
+          rw [hrest rest _ hxns (fun y hy => hlt y (List.mem_cons_of_mem _ hy)), hStepHit c0]
+        intro ys c1 hny hylt
+        induction ys generalizing c1 with
+        | nil => rfl
+        | cons y yr ihy =>
+            simp only [List.foldl_cons]
+            rw [ihy _ (fun hy => hny (List.mem_cons_of_mem y hy)) (fun z hz => hylt z (List.mem_cons_of_mem y hz))]
+            exact hStepOther y (hylt y List.mem_cons_self) (fun heq => hny (heq ▸ List.mem_cons_self)) c1
+      · exact ih _ hnr (fun y hy => hlt y (List.mem_cons_of_mem x hy)) hr
+
+theorem matStoreWgHbm_outside (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
+    (wgX wgY ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
+    (a : BitVec 64)
+    (hout : ∀ w : Fin NW, ∀ r c : Nat, r < 16 → c < 16 →
+      ptr + BitVec.ofNat 64
+        (4 * ((16 * (NW * wgY + waveGridRow w.val lay) + r) * ld +
+              (16 * (NW * wgX + waveGridCol w.val lay) + c))) ≠ a) :
+    matStoreWgHbm NW hbmInit ptr wgX wgY ld lay accVals a = hbmInit a := by
+  let waveFold := fun (cur : BitVec 64 → BitVec 32) (ele : Nat) =>
+    (List.finRange NW).foldl
+      (fun curW w => matStoreWgWaveEleHbm curW ptr wgX wgY ld ele lay w (fun l => accVals w l ele))
+      cur
+  have hWaveOut : ∀ cur (w : Fin NW) ele, ele < 8 →
+      matStoreWgWaveEleHbm cur ptr wgX wgY ld ele lay w (fun l => accVals w l ele) a = cur a := by
+    intro cur w ele hele
+    simp only [matStoreWgWaveEleHbm, bvWriteLanesWidth_b32, bvWriteLanes]
+    have hnone : (List.finRange 32).find? (fun l =>
+        ptr + BitVec.ofNat 64 (matStoreWgByteOff wgX wgY NW ld ele lay w l) == a) = none := by
+      rw [List.find?_eq_none]
+      intro l _ heq
+      simp only [beq_iff_eq] at heq
+      apply hout w (wmmaRowOf l ele) (wmmaColOf l)
+        (by simp [wmmaRowOf]; have := l.isLt; omega)
+        (by simp [wmmaColOf]; exact Nat.mod_lt _ (by decide))
+      simpa [matStoreWgByteOff] using heq
+    rw [hnone]
+  have hStep : ∀ cur ele, ele < 8 → waveFold cur ele a = cur a := by
+    intro cur ele hele
+    suffices h : ∀ (ws : List (Fin NW)) (c0 : BitVec 64 → BitVec 32),
+        ws.foldl (fun curW w => matStoreWgWaveEleHbm curW ptr wgX wgY ld ele lay w (fun l => accVals w l ele)) c0 a = c0 a from
+      h (List.finRange NW) cur
+    intro ws c0
+    induction ws generalizing c0 with
+    | nil => rfl
+    | cons x rest ih =>
+        simp only [List.foldl_cons]
+        rw [ih _, hWaveOut c0 x ele hele]
+  unfold matStoreWgHbm
+  suffices hMain : ∀ (es : List Nat) (c0 : BitVec 64 → BitVec 32),
+      (∀ e ∈ es, e < 8) → es.foldl waveFold c0 a = c0 a by
+    exact hMain (List.range 8) hbmInit (fun e he => List.mem_range.mp he)
+  intro es c0 hlt
+  induction es generalizing c0 with
+  | nil => rfl
+  | cons x rest ih =>
+      simp only [List.foldl_cons]
+      rw [ih _ (fun z hz => hlt z (List.mem_cons_of_mem x hz)), hStep c0 x (hlt x List.mem_cons_self)]
+
+-- ===========================================================================
+-- 3. Multi-Wave `HWgMatrixState`, `wfForWgMatrixRefinement`, and `HWgMatrixExecWP`
+-- ===========================================================================
+
+/-- Logical machine-faithful state for `NW`-wave double-buffered RDNA3 Wave32 WMMA kernels. -/
+structure HWgMatrixState (NW : Nat) where
+  hbm : BitVec 64 → BitVec 32
+  lds : Nat → BitVec 32
+  wgX : Nat
+  wgY : Nat
+  ptrs : Nat → BitVec 64
+  u32s : Nat → BitVec 32
+  loopIters : Nat → BitVec 32
+  loopLims : Nat → BitVec 32
+  vregs : Fin NW → Fin 32 → Nat → BitVec 32
+
+@[inline] def HWgMatrixState.readTile {NW : Nat} (st : HWgMatrixState NW) (w : Fin NW)
+    (tr : TileReg) (l : Fin 32) (d : Nat) : BitVec 32 :=
+  st.vregs w l (tileRegBase tr + d)
+
+/-- Pointwise correspondence between logical `HWgMatrixState NW` and hardware `BvWorkgroupState NW 32`. -/
+structure HWgMatrixMatchesBv (hk : HKernel) (NW : Nat) (ptrs : Nat → BitVec 64)
+    (u32s : Nat → BitVec 32) (hst : HWgMatrixState NW) (bv : BvWorkgroupState NW 32) : Prop where
+  hbm_eq : bv.hbm = hst.hbm
+  lds_eq : bv.lds = hst.lds
+  wgX_eq : ∀ w : Fin NW, (bv.waves w).sgprs 2 = BitVec.ofNat 32 hst.wgX
+  wgY_eq : ∀ w : Fin NW, (bv.waves w).sgprs 3 = BitVec.ofNat 32 hst.wgY
+  ptrs_eq : ∀ w : Fin NW, ∀ idx, idx < hk.tensors.length →
+    bvAddr64 ((bv.waves w).sgprs (physPtrSaddr idx)) ((bv.waves w).sgprs (physPtrSaddr idx + 1)) = ptrs idx
+  u32s_eq : ∀ w : Fin NW, ∀ j, j < hk.u32Params.length → (bv.waves w).sgprs (20 + j) = u32s j
+  loopIters_eq : ∀ w : Fin NW, ∀ id, id < 18 → (bv.waves w).sgprs (physLoopIterSgpr id) = hst.loopIters id
+  loopLims_eq : ∀ w : Fin NW, ∀ id, id < 18 → (bv.waves w).sgprs (physLoopLimSgpr id) = hst.loopLims id
+  lane_eq : ∀ w : Fin NW, ∀ l : Fin 32, (bv.waves w).vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)
+  vregs_eq : ∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (bv.waves w).vgprs l r = hst.vregs w l r
+  ptrs_st : hst.ptrs = ptrs
+  u32s_st : hst.u32s = u32s
+
+def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
+    (allowPipelined : Bool) : HStmt → Bool
+  | .skip | .syncThreads => true
+  | .seq a b => a.wfWgMatRef NW ptrLen u32Len smems allowPipelined &&
+                b.wfWgMatRef NW ptrLen u32Len smems allowPipelined
+  | .parGrid _ dims waves body =>
+      waves == NW && dims.length ≥ 2 && body.wfWgMatRef NW ptrLen u32Len smems allowPipelined
+  | .tileZero dst =>
+      if dst.isAccum then dst.id < 28 else dst.id < 40
+  | .loadMatrixTile dst tid ldParamId iterId iterScale iterBias _ _ _ width layout =>
+      !dst.isAccum && dst.id < 40 && dst.dwords == 4 &&
+      width == .b128 && tid < ptrLen && ldParamId < u32Len &&
+      iterId < 18 && iterBias < 4096 &&
+      (iterScale == 0 || (iterScale ≤ 64 && iterBias < 65536)) &&
+      layout.rows == 16 && layout.cols == 16 && layout.elemBytes == 2 &&
+      layout.ctaTileWaves == NW
+  | .stageToSmem smemId src _ width =>
+      let spec := lookupSmemTile smems smemId
+      !src.isAccum && src.id < 40 && src.dwords ≥ 4 &&
+      width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
+      spec.waveSlices == NW && spec.usesMatrixFragLayout width
+  | .loadFromSmem dst smemId _ width waveSel =>
+      let spec := lookupSmemTile smems smemId
+      let selOk := match waveSel with
+        | .single => false
+        | .waveRow cs st bi => cs < 32 && 0 < st && st ≤ 64 && bi ≤ 64
+        | .waveCol cm st bi => cm ≤ 64 && 0 < st && st ≤ 64 && bi ≤ 64
+      !dst.isAccum && dst.id < 40 && dst.dwords == 8 &&
+      width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
+      spec.waveSlices == NW && spec.usesMatrixFragLayout width && selOk
+  | .tileContract accDst srcA srcB accSrc kind =>
+      match kind with
+      | .wmmaBf16 16 16 16 _ =>
+          accDst.isAccum && accDst.id < 28 &&
+          accSrc.isAccum && accSrc.id < 28 &&
+          !srcA.isAccum && srcA.id < 40 &&
+          !srcB.isAccum && srcB.id < 40
+      | _ => false
+  | .storeMatrixTile srcAcc tid ldParamId _ _ _ layout =>
+      srcAcc.isAccum && srcAcc.id < 28 && tid < ptrLen && ldParamId < u32Len &&
+      layout.rows == 16 && layout.cols == 16 && layout.elemBytes == 4 &&
+      layout.fragStores == 8 && layout.ctaTileWaves == NW &&
+      0 < layout.waveRowDiv && isPow2Bool layout.waveRowDiv && layout.waveRowDiv ≤ NW &&
+      0 < layout.waveRowsPerWave && layout.waveRowsPerWave ≤ 16 &&
+      0 < layout.waveColsPerWave && layout.waveColsPerWave ≤ 16 &&
+      isPow2Bool layout.waveRowsPerWave && isPow2Bool layout.waveColsPerWave &&
+      layout.subTileRow ≤ 64 && layout.subTileCol ≤ 64 &&
+      (List.finRange NW).all (fun w => waveGridCol w.val layout < NW)
+  | .pipelinedLoop _ iterId halfTrips prolog s0 s1 epilog =>
+      let tripsOk :=
+        match halfTrips with
+        | .const _ => true
+        | .param nm => u32Len > 0 && !nm.isEmpty
+        | _ => false
+      allowPipelined && iterId < 18 && tripsOk &&
+      prolog.wfWgMatRef NW ptrLen u32Len smems false &&
+      s0.wfWgMatRef NW ptrLen u32Len smems false &&
+      s1.wfWgMatRef NW ptrLen u32Len smems false &&
+      epilog.wfWgMatRef NW ptrLen u32Len smems false
+  | _ => false
+
+def HKernel.wfForWgMatrixRefinement (hk : HKernel) (NW : Nat) : Bool :=
+  let abi := buildAbiConfig hk
+  hk.arch == "gfx1100" &&
+  1 < NW && NW ≤ 16 && isPow2Bool NW &&
+  hk.ctaThreads == NW * 32 &&
+  hk.blockDim == (NW * 32, 1, 1) &&
+  hk.tensors.length ≤ 8 &&
+  hk.u32Params.length ≤ 16 &&
+  abi.enableWgIdX && abi.enableWgIdY &&
+  !hk.smemTiles.isEmpty &&
+  hk.body.wfWgMatRef NW hk.tensors.length hk.u32Params.length hk.smemTiles true
+
+/-- High-level weakest-precondition semantics for cooperative `NW`-wave double-buffered RDNA3
+Wave32 WMMA matrix kernels. -/
+inductive HWgMatrixExecWP (hk : HKernel) (NW : Nat) :
+    HStmt → HWgMatrixState NW → (HWgMatrixState NW → Prop) → Prop where
+  | skip (st : HWgMatrixState NW) {Q} (h : Q st) : HWgMatrixExecWP hk NW .skip st Q
+  | syncThreads (st : HWgMatrixState NW) {Q} (h : Q st) : HWgMatrixExecWP hk NW .syncThreads st Q
+  | mono {s : HStmt} {st : HWgMatrixState NW} {P Q} :
+      HWgMatrixExecWP hk NW s st P → (∀ st', P st' → Q st') → HWgMatrixExecWP hk NW s st Q
+  | seq {s₁ s₂ : HStmt} {st : HWgMatrixState NW} (P Q : HWgMatrixState NW → Prop) :
+      HWgMatrixExecWP hk NW s₁ st P →
+      (∀ st₁, P st₁ → HWgMatrixExecWP hk NW s₂ st₁ Q) →
+      HWgMatrixExecWP hk NW (.seq s₁ s₂) st Q
+  | parGrid {tag dims waves body} {st : HWgMatrixState NW} {Q} :
+      HWgMatrixExecWP hk NW body st Q →
+      HWgMatrixExecWP hk NW (.parGrid tag dims waves body) st Q
+  | tileZero (dst : TileReg) (st : HWgMatrixState NW) {Q} :
+      Q { st with
+        vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase dst) dst.dwords (fun _ _ => 0#32) } →
+      HWgMatrixExecWP hk NW (.tileZero dst) st Q
+  | loadMatrixTile (dst : TileReg) (tid ldParamId iterId iterScale iterBias : Nat)
+      (isRowByWgY : Bool) (elems tx : Nat) (width : GWidth)
+      (layout : MatrixTileSpec) (st : HWgMatrixState NW) {Q} :
+      (let wg := if isRowByWgY then st.wgY else st.wgX
+       let kTile := iterScale * (st.loopIters iterId).toNat + iterBias
+       let ld := (st.u32s ldParamId).toNat
+       (∀ w : Fin NW, 2 * ((16 * (NW * wg + w.val) + 16) * ld + (16 * kTile + 16)) < 2 ^ 32) ∧
+       Q { st with
+         vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase dst) 4 (fun l d =>
+           st.hbm (st.ptrs tid + BitVec.ofNat 64
+             (matTileByteOff (NW * wg + w.val) kTile ld l + 4 * d))) }) →
+      HWgMatrixExecWP hk NW
+        (.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout) st Q
+  | stageToSmem (smemId : Nat) (src : TileReg) (stageIdx : Nat) (width : GWidth)
+      (st : HWgMatrixState NW) {Q} :
+      (let spec := lookupSmemTile hk.smemTiles smemId
+       Q { st with
+         lds := stageToSmemWgLds NW st.lds (spec.stageOffset stageIdx)
+           (fun w l d => st.readTile w src l d) }) →
+      HWgMatrixExecWP hk NW (.stageToSmem smemId src stageIdx width) st Q
+  | loadFromSmem (dst : TileReg) (smemId stageIdx : Nat) (width : GWidth) (waveSel : SmemWaveSel)
+      (st : HWgMatrixState NW) {Q} :
+      (let spec := lookupSmemTile hk.smemTiles smemId
+       let off := spec.stageOffset stageIdx
+       Q { st with
+         vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase dst) 8 (fun l d =>
+           let sliceOff := 512 * evalSmemWaveSel w.val waveSel
+           if d < 4 then st.lds (off + sliceOff + matSmemFragOff 0 l + 4 * d)
+           else st.lds (off + sliceOff + matSmemFragOff 1 l + 4 * (d - 4))) }) →
+      HWgMatrixExecWP hk NW (.loadFromSmem dst smemId stageIdx width waveSel) st Q
+  | tileContract (accDst srcA srcB accSrc : TileReg) (kind : HContractKind)
+      (st : HWgMatrixState NW) {Q} :
+      Q { st with
+        vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase accDst) 8
+          (wmmaTileStep (st.vregs w) srcA srcB accSrc) } →
+      HWgMatrixExecWP hk NW (.tileContract accDst srcA srcB accSrc kind) st Q
+  | storeMatrixTile (srcAcc : TileReg) (tid ldParamId perStoreElems perStoreTx : Nat)
+      (width : GWidth) (layout : MatrixTileSpec) (st : HWgMatrixState NW) {Q} :
+      (let ld := (st.u32s ldParamId).toNat
+       (∀ w : Fin NW, 16 * (NW * st.wgX + waveGridCol w.val layout) + 16 ≤ ld) ∧
+       (∀ w : Fin NW,
+         4 * ((16 * (NW * st.wgY + waveGridRow w.val layout) + 16) * ld +
+              (16 * (NW * st.wgX + waveGridCol w.val layout) + 16)) < 2 ^ 32) ∧
+       Q { st with
+         hbm := matStoreWgHbm NW st.hbm (st.ptrs tid) st.wgX st.wgY ld layout
+           (fun w l ele => st.readTile w srcAcc l ele) }) →
+      HWgMatrixExecWP hk NW
+        (.storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width layout) st Q
+  | pipelinedLoop (Inv Mid : Nat → HWgMatrixState NW → Prop) (n : Nat)
+      {tag : String} {iterId : Nat} {halfTrips : GDimExpr} {prolog s0 s1 epilog : HStmt}
+      {st : HWgMatrixState NW} {Q : HWgMatrixState NW → Prop} :
+      st.loopIters iterId = 0#32 →
+      st.loopLims iterId = BitVec.ofNat 32 n →
+      n < 2 ^ 32 →
+      HWgMatrixExecWP hk NW prolog st (Inv 0) →
+      (∀ i < n, ∀ stI, Inv i stI → stI.loopIters iterId = BitVec.ofNat 32 i) →
+      (∀ i < n, ∀ stI, Inv i stI → HWgMatrixExecWP hk NW s0 stI (Mid i)) →
+      (∀ i < n, ∀ stM, Mid i stM → HWgMatrixExecWP hk NW s1 stM (fun stN =>
+        Inv (i + 1) { stN with loopIters := bvSetIdx stN.loopIters (iterId % 18) (stN.loopIters iterId + 1#32) })) →
+      (∀ stN, Inv n stN → stN.loopIters iterId = BitVec.ofNat 32 n) →
+      (∀ stN, Inv n stN → HWgMatrixExecWP hk NW epilog stN Q) →
+      HWgMatrixExecWP hk NW (.pipelinedLoop tag iterId halfTrips prolog s0 s1 epilog) st Q
+
+-- ===========================================================================
+-- 4. ABI Prologue, Multi-Wave Addressing & Pipelined Loop Refinement
+-- ===========================================================================
+
+private lemma collectPipelinedLoopInit_straightRO (u32Params : List String) :
+    ∀ s : HStmt, IsStraightRO (collectPipelinedLoopInit u32Params s) = true
+  | .pipelinedLoop _ iterId trips _ _ _ _ => by
+      dsimp only [collectPipelinedLoopInit, emitLoopInit]
+      cases trips with
+      | param nm =>
+          dsimp only
+          split <;> simp [IsStraightRO]
+      | _ => simp [IsStraightRO]
+  | .parGrid _ _ _ b | .forLoop _ _ _ b => collectPipelinedLoopInit_straightRO u32Params b
+  | .seq a b | .condBranch _ _ a b => by
+      dsimp only [collectPipelinedLoopInit]
+      have ha := collectPipelinedLoopInit_straightRO u32Params a
+      have hb := collectPipelinedLoopInit_straightRO u32Params b
+      cases h1 : collectPipelinedLoopInit u32Params a <;>
+        cases h2 : collectPipelinedLoopInit u32Params b <;>
+        simp_all [seqSkip, IsStraightRO]
+  | .skip | .tileZero .. | .loadTile .. | .storeTile .. | .loadMatrixTile ..
+  | .storeMatrixTile .. | .loadTileTail .. | .storeTileTail .. | .stageToSmem ..
+  | .loadFromSmem .. | .tileMap .. | .tileContract .. | .tileReduce ..
+  | .tileScan .. | .syncThreads => rfl
+
+private lemma execStraightRO_letScalar {W : Nat} (dst : Nat) (op : GScalarOp) (s0 s1 : Nat)
+    (st : BvWaveState W) :
+    execStraightRO (.letScalar dst op s0 s1) st =
+      execBvInstr ((compileAtomicInstr? (.letScalar dst op s0 s1)).getD .sNop) st := by
+  cases op <;> rfl
+
+private lemma execStraightRO_atomic_mem {W : Nat} {s : GStmt} {ins : Cdna3Instr}
+    (h : compileAtomicInstr? s = some ins) (st : BvWaveState W)
+    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip) :
+    execStraightRO s st = execBvInstr ins st := by
+  cases s with
+  | skip => exact absurd rfl hnsk
+  | seq a b => exact absurd rfl (hns a b)
+  | _ => simp [execStraightRO, h]
+
+private lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
+    (ptrLen : Nat) (smems : List SmemTileSpec) (NW : Nat) (hU32Len : u32Params.length ≤ 16) :
+    ∀ (s : HStmt) (allow : Bool),
+      s.wfWgMatRef NW ptrLen u32Params.length smems allow = true →
+      ∀ (st₀ : BvWaveState 32) (lims₀ : Nat → BitVec 32),
+        (∀ j, j < u32Params.length → st₀.sgprs (20 + j) = u32s j) →
+        (∀ id, id < 18 → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
+        (∀ id, id < 18 → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
+        let stF := execStraightRO (collectPipelinedLoopInit u32Params s) st₀
+        stF.vgprs = st₀.vgprs ∧
+        (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
+        (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
+        (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+          collectPipelinedLoopLims u32Params u32s s lims₀ id)
+  | .skip, _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .syncThreads, _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .tileZero .., _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .loadMatrixTile .., _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .stageToSmem .., _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .loadFromSmem .., _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .tileContract .., _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .storeMatrixTile .., _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
+  | .loadTile .., _, hsWf, _, _, _, _, _ | .storeTile .., _, hsWf, _, _, _, _, _
+  | .tileMap .., _, hsWf, _, _, _, _, _ | .tileReduce .., _, hsWf, _, _, _, _, _
+  | .tileScan .., _, hsWf, _, _, _, _, _ | .forLoop .., _, hsWf, _, _, _, _, _
+  | .condBranch .., _, hsWf, _, _, _, _, _
+  | .loadTileTail .., _, hsWf, _, _, _, _, _ | .storeTileTail .., _, hsWf, _, _, _, _, _ => by
+      simp [HStmt.wfWgMatRef] at hsWf
+  | .parGrid _ _ _ b, allow, hsWf, st₀, lims₀, hU, hI0, hL0 => by
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true] at hsWf
+      exact collectPipelinedLoopInit_execRO u32Params u32s ptrLen smems NW hU32Len
+        b allow hsWf.2 st₀ lims₀ hU hI0 hL0
+  | .seq a b, allow, hsWf, st₀, lims₀, hU, hI0, hL0 => by
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true] at hsWf
+      have ha := collectPipelinedLoopInit_execRO u32Params u32s ptrLen smems NW hU32Len
+        a allow hsWf.1 st₀ lims₀ hU hI0 hL0
+      set st1 := execStraightRO (collectPipelinedLoopInit u32Params a) st₀
+      have hU1 : ∀ j, j < u32Params.length → st1.sgprs (20 + j) = u32s j := fun j hj => by
+        rw [ha.2.1 (20 + j) (by omega), hU j hj]
+      have hb := collectPipelinedLoopInit_execRO u32Params u32s ptrLen smems NW hU32Len
+        b allow hsWf.2 st1 (collectPipelinedLoopLims u32Params u32s a lims₀) hU1 ha.2.2.1 ha.2.2.2
+      have hSeqEq : execStraightRO (seqSkip (collectPipelinedLoopInit u32Params a)
+          (collectPipelinedLoopInit u32Params b)) st₀ =
+          execStraightRO (collectPipelinedLoopInit u32Params b) st1 := by
+        dsimp only [st1]
+        cases collectPipelinedLoopInit u32Params a <;>
+          cases collectPipelinedLoopInit u32Params b <;>
+          simp [seqSkip]
+      dsimp only [collectPipelinedLoopInit]
+      rw [hSeqEq]
+      exact ⟨hb.1.trans ha.1, fun r hr => (hb.2.1 r hr).trans (ha.2.1 r hr), hb.2.2.1, hb.2.2.2⟩
+  | .pipelinedLoop _ iterId halfTrips _ _ _ _, allow, hsWf, st₀, lims₀, hU, hI0, hL0 => by
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true, decide_eq_true_eq] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨_, hIter⟩, _⟩, _⟩, _⟩, _⟩, _⟩
+      dsimp only [collectPipelinedLoopInit, emitLoopInit, collectPipelinedLoopLims,
+        evalPipelinedLoopLim]
+      have hi40 : 40 ≤ physLoopIterSgpr iterId := by simp [physLoopIterSgpr]
+      have hl40 : 40 ≤ physLoopLimSgpr iterId := by simp [physLoopLimSgpr]; omega
+      have hneIL : physLoopIterSgpr iterId ≠ physLoopLimSgpr iterId := by
+        simp [physLoopIterSgpr, physLoopLimSgpr]
+      have hCommon : ∀ (limIns : Cdna3Instr) (limVal : BitVec 32),
+          (execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)).vgprs = st₀.vgprs →
+          (∀ reg < 40, (execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)).sgprs reg = st₀.sgprs reg) →
+          (execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)).sgprs (physLoopIterSgpr iterId) = 0#32 →
+          (∀ id < 18, id ≠ iterId → (execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)).sgprs (physLoopIterSgpr id) = st₀.sgprs (physLoopIterSgpr id)) →
+          (execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)).sgprs (physLoopLimSgpr iterId) = limVal →
+          (∀ id < 18, id ≠ iterId → (execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)).sgprs (physLoopLimSgpr id) = st₀.sgprs (physLoopLimSgpr id)) →
+          let stF := execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)
+          stF.vgprs = st₀.vgprs ∧
+          (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
+          (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
+          (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+            bvSetIdx lims₀ (iterId % 18) limVal id) := by
+        intro limIns limVal hv hr hsI hIdI hsL hIdL
+        refine ⟨hv, hr, ?_, ?_⟩
+        · intro id hid
+          by_cases heq : id = iterId
+          · subst heq; exact hsI
+          · rw [hIdI id hid heq, hI0 id hid]
+        · intro id hid
+          by_cases heq : id = iterId
+          · subst heq; simp [bvSetIdx, Nat.mod_eq_of_lt hid, hsL]
+          · have hneMod : id ≠ iterId % 18 := by rw [Nat.mod_eq_of_lt hIter]; exact heq
+            simp only [bvSetIdx_of_ne _ _ hneMod, hIdL id hid heq, hL0 id hid]
+      cases halfTrips with
+      | const n =>
+          simp only [execStraightRO_seq, execStraightRO_letScalar, compileAtomicInstr?, Option.getD_some]
+          refine hCommon _ _ rfl (fun r hr => by
+              simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopLimSgpr iterId),
+                bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopIterSgpr iterId)])
+            (by simp [execBvInstr, bvSetIdx_of_ne _ _ hneIL, bvSetIdx_same])
+            (fun id hid heq => by
+              have hne1 : physLoopIterSgpr id ≠ physLoopLimSgpr iterId := by
+                simp [physLoopIterSgpr, physLoopLimSgpr]; omega
+              have hne2 : physLoopIterSgpr id ≠ physLoopIterSgpr iterId := by
+                simp [physLoopIterSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+              simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+            (by simp [execBvInstr, bvSetIdx_same])
+            (fun id hid heq => by
+              have hne1 : physLoopLimSgpr id ≠ physLoopLimSgpr iterId := by
+                simp [physLoopLimSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+              have hne2 : physLoopLimSgpr id ≠ physLoopIterSgpr iterId := by
+                simp [physLoopLimSgpr, physLoopIterSgpr]; omega
+              simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+      | param nm =>
+          dsimp only
+          cases hfp : findParamIdx? u32Params nm with
+          | none =>
+              simp only [execStraightRO_seq, execStraightRO_letScalar, compileAtomicInstr?, Option.getD_some]
+              refine hCommon _ _ rfl (fun r hr => by
+                  simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopLimSgpr iterId),
+                    bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopIterSgpr iterId)])
+                (by simp [execBvInstr, bvSetIdx_of_ne _ _ hneIL, bvSetIdx_same])
+                (fun id hid heq => by
+                  have hne1 : physLoopIterSgpr id ≠ physLoopLimSgpr iterId := by
+                    simp [physLoopIterSgpr, physLoopLimSgpr]; omega
+                  have hne2 : physLoopIterSgpr id ≠ physLoopIterSgpr iterId := by
+                    simp [physLoopIterSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+                  simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+                (by simp [execBvInstr, bvSetIdx_same])
+                (fun id hid heq => by
+                  have hne1 : physLoopLimSgpr id ≠ physLoopLimSgpr iterId := by
+                    simp [physLoopLimSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+                  have hne2 : physLoopLimSgpr id ≠ physLoopIterSgpr iterId := by
+                    simp [physLoopLimSgpr, physLoopIterSgpr]; omega
+                  simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+          | some j =>
+              have hjLt : j < u32Params.length := by
+                simp only [findParamIdx?, Option.map_eq_some_iff] at hfp
+                rcases hfp with ⟨⟨a, b⟩, hfind, hb⟩
+                have hmem := List.mem_of_find?_eq_some hfind
+                rcases List.mem_iff_getElem.mp hmem with ⟨k, hk, heq⟩
+                have hkLen : k < u32Params.length := by simpa using hk
+                have hIdx : (u32Params.zipIdx[k]'hk).2 = k := by simp
+                have hbe : b = k := by have h2 := congrArg Prod.snd heq; rw [hIdx] at h2; exact h2.symm
+                omega
+              have hjMod : j % 16 = j := Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hjLt hU32Len)
+              have h20ne : 20 + j % 16 ≠ physLoopIterSgpr iterId := by
+                simp [physLoopIterSgpr]; omega
+              simp only [execStraightRO_seq, execStraightRO_letScalar, compileAtomicInstr?, Option.getD_some]
+              refine hCommon _ _ rfl (fun r hr => by
+                  simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopLimSgpr iterId),
+                    bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopIterSgpr iterId)])
+                (by simp [execBvInstr, bvSetIdx_of_ne _ _ hneIL, bvSetIdx_same])
+                (fun id hid heq => by
+                  have hne1 : physLoopIterSgpr id ≠ physLoopLimSgpr iterId := by
+                    simp [physLoopIterSgpr, physLoopLimSgpr]; omega
+                  have hne2 : physLoopIterSgpr id ≠ physLoopIterSgpr iterId := by
+                    simp [physLoopIterSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+                  simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+                (by dsimp only [execBvInstr]; rw [bvSetIdx_same, bvSetIdx_of_ne _ _ h20ne, hjMod, hU j hjLt])
+                (fun id hid heq => by
+                  have hne1 : physLoopLimSgpr id ≠ physLoopLimSgpr iterId := by
+                    simp [physLoopLimSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+                  have hne2 : physLoopLimSgpr id ≠ physLoopIterSgpr iterId := by
+                    simp [physLoopLimSgpr, physLoopIterSgpr]; omega
+                  simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+      | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ =>
+          simp only [execStraightRO_seq, execStraightRO_letScalar, compileAtomicInstr?, Option.getD_some]
+          refine hCommon _ _ rfl (fun r hr => by
+              simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopLimSgpr iterId),
+                bvSetIdx_of_ne _ _ (by omega : r ≠ physLoopIterSgpr iterId)])
+            (by simp [execBvInstr, bvSetIdx_of_ne _ _ hneIL, bvSetIdx_same])
+            (fun id hid heq => by
+              have hne1 : physLoopIterSgpr id ≠ physLoopLimSgpr iterId := by
+                simp [physLoopIterSgpr, physLoopLimSgpr]; omega
+              have hne2 : physLoopIterSgpr id ≠ physLoopIterSgpr iterId := by
+                simp [physLoopIterSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+              simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+            (by simp [execBvInstr, bvSetIdx_same])
+            (fun id hid heq => by
+              have hne1 : physLoopLimSgpr id ≠ physLoopLimSgpr iterId := by
+                simp [physLoopLimSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
+              have hne2 : physLoopLimSgpr id ≠ physLoopIterSgpr iterId := by
+                simp [physLoopLimSgpr, physLoopIterSgpr]; omega
+              simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
+
+private lemma foldl_seq_straightRO (xs : List GStmt) (hxs : ∀ x ∈ xs, IsStraightRO x = true)
+    (acc : GStmt) (hacc : IsStraightRO acc = true) :
+    IsStraightRO (xs.foldl GStmt.seq acc) = true := by
+  induction xs generalizing acc with
+  | nil => exact hacc
+  | cons x rest ih =>
+      exact ih (fun y hy => hxs y (List.mem_cons_of_mem x hy)) _
+        (by simp [IsStraightRO, hacc, hxs x List.mem_cons_self])
+
+private lemma foldl_seq_execStraightRO {W : Nat} (xs : List GStmt)
+    (hxs : ∀ x ∈ xs, (compileAtomicInstr? x).isSome ∧ (∀ a b, x ≠ .seq a b) ∧ x ≠ .skip)
+    (acc : GStmt) (st₀ : BvWaveState W) :
+    execStraightRO (xs.foldl GStmt.seq acc) st₀ =
+      xs.foldl (fun c x => execBvInstr ((compileAtomicInstr? x).getD .sNop) c) (execStraightRO acc st₀) := by
+  induction xs generalizing acc with
+  | nil => rfl
+  | cons x rest ih =>
+      have hx := hxs x List.mem_cons_self
+      obtain ⟨ins, hins⟩ := Option.isSome_iff_exists.mp hx.1
+      have hex : ∀ st : BvWaveState W, execStraightRO x st = execBvInstr ((compileAtomicInstr? x).getD .sNop) st :=
+        fun st => by rw [execStraightRO_atomic_mem hins st hx.2.1 hx.2.2, hins]; rfl
+      simp only [List.foldl_cons]
+      rw [ih (fun y hy => hxs y (List.mem_cons_of_mem x hy)) (GStmt.seq acc x), execStraightRO_seq, hex]
+
+lemma abi_init_wgMatrix_prologue {NW : Nat} (hk : HKernel)
+    (hwf : hk.wfForWgMatrixRefinement NW = true)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches hk ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat) :
+    let initBv := abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
+      (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
+    let initHst : HWgMatrixState NW :=
+      { hbm := hbmInit
+        lds := fun _ => 0#32
+        wgX := wgX
+        wgY := wgY
+        ptrs := ptrs
+        u32s := u32s
+        loopIters := fun _ => 0#32
+        loopLims := collectPipelinedLoopLims hk.u32Params u32s hk.body (fun _ => 0#32)
+        vregs := fun _ _ _ => 0#32 }
+    BvWgGStmtWP (emitAbiLoadPrologue hk) initBv (HWgMatrixMatchesBv hk NW ptrs u32s initHst) := by
+  intro initBv initHst
+  have hwf' := hwf
+  simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
+    beq_iff_eq, decide_eq_true_eq] at hwf'
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, hEnX⟩, hEnY⟩, hSmemEmpty⟩, hBodyWf⟩
+  let ptrList := (List.range hk.tensors.length).map (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
+  let u32List := (List.range hk.u32Params.length).map
+    (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
+  have hPtrMap : (hk.tensors.zipIdx.map fun x => GStmt.sLoad (physPtrSaddr x.2) 2 0 (8 * x.2)) = ptrList :=
+    zipIdx_map_range hk.tensors (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
+  have hU32Map : (hk.u32Params.zipIdx.map fun x =>
+      GStmt.sLoad (20 + x.2 % 16) 1 0 (8 * hk.tensors.length + 4 * x.2)) = u32List :=
+    zipIdx_map_range hk.u32Params (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
+  have hListSpec : ∀ x ∈ ptrList ++ u32List,
+      (compileAtomicInstr? x).isSome ∧ (∀ a b, x ≠ .seq a b) ∧ x ≠ .skip := by
+    intro x hx
+    rcases List.mem_append.mp hx with hp | hu
+    · simp only [ptrList, List.mem_map, List.mem_range] at hp
+      rcases hp with ⟨i, _, rfl⟩
+      exact ⟨rfl, by simp, by simp⟩
+    · simp only [u32List, List.mem_map, List.mem_range] at hu
+      rcases hu with ⟨j, _, rfl⟩
+      exact ⟨rfl, by simp, by simp⟩
+  have hProRO : IsStraightRO (emitAbiLoadPrologue hk) = true := by
+    dsimp only [emitAbiLoadPrologue]
+    have hLdsRO : IsStraightRO (if hk.smemTiles.isEmpty then .skip else .valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0) = true := by
+      split <;> rfl
+    have hListRO : IsStraightRO ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip) = true :=
+      foldl_seq_straightRO (ptrList ++ u32List) (fun x hx => by
+        rcases List.mem_append.mp hx with hp | hu
+        · simp only [ptrList, List.mem_map, List.mem_range] at hp; rcases hp with ⟨_, _, rfl⟩; rfl
+        · simp only [u32List, List.mem_map, List.mem_range] at hu; rcases hu with ⟨_, _, rfl⟩; rfl)
+        .skip rfl
+    rw [hPtrMap, hU32Map]
+    simp only [hSmemEmpty, IsStraightRO, Bool.and_eq_true, hListRO,
+      collectPipelinedLoopInit_straightRO, and_self, Bool.false_eq_true, ↓reduceIte]
+  refine .mono (bvWgGStmtWP_lift_ro hProRO initBv) ?_
+  intro bvF hEqF; subst hEqF
+  have hProSh := fun w => execStraightRO_preserves_shared hProRO (waveView initBv w)
+  have hWaveView : ∀ w : Fin NW,
+      waveView { initBv with waves := fun w => privOfWaveState (execStraightRO (emitAbiLoadPrologue hk) (waveView initBv w)) } w =
+        execStraightRO (emitAbiLoadPrologue hk) (waveView initBv w) :=
+    waveView_with_waves_eq initBv _ (fun w => (hProSh w).1) (fun w => (hProSh w).2.1) (fun w => (hProSh w).2.2)
+  have hWaveEq : ∀ w : Fin NW,
+      let stF := execStraightRO (emitAbiLoadPrologue hk) (waveView initBv w)
+      stF.sgprs 2 = BitVec.ofNat 32 wgX ∧
+      stF.sgprs 3 = BitVec.ofNat 32 wgY ∧
+      (∀ idx < hk.tensors.length,
+        bvAddr64 (stF.sgprs (physPtrSaddr idx)) (stF.sgprs (physPtrSaddr idx + 1)) = ptrs idx) ∧
+      (∀ j < hk.u32Params.length, stF.sgprs (20 + j) = u32s j) ∧
+      (∀ id < 18, stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
+      (∀ id < 18, stF.sgprs (physLoopLimSgpr id) = initHst.loopLims id) ∧
+      (∀ l : Fin 32, stF.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r = 0#32) := by
+    intro w
+    set w0 := waveView initBv w
+    have hInitS0 : w0.sgprs 0 = 0#32 := by simp [w0, initBv, abiInitBvWorkgroupState, abiInitBvWaveState]
+    have hInitS1 : w0.sgprs 1 = 0#32 := by simp [w0, initBv, abiInitBvWorkgroupState, abiInitBvWaveState]
+    have hInitS2 : w0.sgprs 2 = BitVec.ofNat 32 wgX := by
+      simp [w0, initBv, abiInitBvWorkgroupState, abiInitBvWaveState, hEnX]
+    have hInitS3 : w0.sgprs 3 = BitVec.ofNat 32 wgY := by
+      simp [w0, initBv, abiInitBvWorkgroupState, abiInitBvWaveState, hEnX, hEnY]
+    have hInitKa : w0.kernarg = kernarg := rfl
+    have hInitGe40 : ∀ s, 40 ≤ s → w0.sgprs s = 0#32 := fun s hs => by
+      have : ¬ s ≤ 4 := by omega
+      simp [w0, initBv, abiInitBvWorkgroupState, abiInitBvWaveState, hEnX, hEnY,
+        show s ≠ 0 by omega, show s ≠ 1 by omega, show s ≠ 2 by omega,
+        show s ≠ 3 by omega, show s ≠ 4 by omega]
+    have hFoldExec : execStraightRO ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip) w0 =
+        (ptrList ++ u32List).foldl (fun c x => execBvInstr ((compileAtomicInstr? x).getD .sNop) c) w0 := by
+      rw [foldl_seq_execStraightRO (ptrList ++ u32List) hListSpec .skip w0, execStraightRO_skip]
+    have hpRes := prologue_ptr_loop ptrs kernarg hk.tensors.length hPtrLen wgX hka.1 w0
+      hInitKa hInitS0 hInitS1 hInitS2 hk.tensors.length (le_refl _)
+    have hpPres := prologue_ptr_loop_preserves ptrs kernarg hk.tensors.length hPtrLen w0
+      hk.tensors.length (le_refl _)
+    set stP := ptrList.foldl
+      (fun (c : BvWaveState 32) (x : GStmt) => execBvInstr ((compileAtomicInstr? x).getD .sNop) c) w0
+    have huRes := prologue_u32_loop (8 * hk.tensors.length) u32s kernarg hk.u32Params.length hU32Len
+      hka.2 stP hpRes.2.2.1 hpRes.2.2.2.2.1 hpRes.2.2.2.2.2.1 hk.u32Params.length (le_refl _)
+    have huPres := prologue_u32_loop_preserves_40 (8 * hk.tensors.length) kernarg hk.u32Params.length
+      hU32Len stP hk.u32Params.length (le_refl _)
+    set stU := u32List.foldl
+      (fun (c : BvWaveState 32) (x : GStmt) => execBvInstr ((compileAtomicInstr? x).getD .sNop) c) stP
+    have hStU_eq : execStraightRO ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip) w0 = stU := by
+      rw [hFoldExec, List.foldl_append]
+    have hStU_s2 : stU.sgprs 2 = BitVec.ofNat 32 wgX := by
+      rw [huRes.2.2.2.2.1 2 (by omega), hpRes.2.2.2.2.2.2.1]
+    have hStU_s3 : stU.sgprs 3 = BitVec.ofNat 32 wgY := by
+      rw [huRes.2.2.2.2.1 3 (by omega), hpPres.1, hInitS3]
+    have hStU_ptrs : ∀ idx < hk.tensors.length,
+        bvAddr64 (stU.sgprs (physPtrSaddr idx)) (stU.sgprs (physPtrSaddr idx + 1)) = ptrs idx := by
+      intro idx hidx
+      have hi8 := Nat.lt_of_lt_of_le hidx hPtrLen
+      obtain ⟨_, hhi⟩ := physPtrSaddr_lt20 hi8
+      rw [huRes.2.2.2.2.1 _ (by omega), huRes.2.2.2.2.1 _ (by omega)]
+      exact hpRes.2.2.2.2.2.2.2.2 idx hidx
+    have hStU_ge40 : ∀ s, 40 ≤ s → stU.sgprs s = 0#32 := fun s hs => by
+      rw [huPres s hs, hpPres.2 s (by omega), hInitGe40 s hs]
+    have hV0_U : ∀ l : Fin 32, stU.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) := fun l => by
+      rw [huRes.2.2.2.1, hpRes.2.2.2.1]
+      simp [w0, initBv, abiInitBvWorkgroupState]
+    have hV8_U : ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stU.vgprs l r = 0#32 := fun l r hr => by
+      rw [huRes.2.2.2.1, hpRes.2.2.2.1]
+      simp [w0, initBv, abiInitBvWorkgroupState, show r ≠ 0 by omega]
+    set ldsInit := if hk.smemTiles.isEmpty then GStmt.skip else .valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0
+    have hLdsInitEq : ldsInit = .valu (GRegSpan.v 3 1) .mov [GRegSpan.v 0 1] 0 := by
+      simp [ldsInit, hSmemEmpty]
+    set st2 := execStraightRO ldsInit stU
+    have hSt2_exec : st2 = execBvInstr (.vAlu .mov (GRegSpan.v 3 1) [GRegSpan.v 0 1]) stU := by
+      simp only [st2, hLdsInitEq, execStraightRO, compileAtomicInstr?]
+    have hSt2_sg : st2.sgprs = stU.sgprs := by rw [hSt2_exec]; rfl
+    have hSt2_v0 : ∀ l : Fin 32, st2.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) := fun l => by
+      rw [hSt2_exec]
+      simp only [execBvInstr, bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 3), hV0_U l]
+    have hSt2_v8 : ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2.vgprs l r = 0#32 := fun l r hr => by
+      rw [hSt2_exec]
+      simp only [execBvInstr, bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ (by omega : r ≠ 3), hV8_U l r hr]
+    have hPp := collectPipelinedLoopInit_execRO hk.u32Params u32s hk.tensors.length hk.smemTiles NW hU32Len
+      hk.body true hBodyWf st2 (fun _ => 0#32)
+      (fun j hj => by rw [hSt2_sg]; exact huRes.2.2.2.2.2 j hj)
+      (fun id _ => by rw [hSt2_sg]; exact hStU_ge40 _ (by simp [physLoopIterSgpr]))
+      (fun id _ => by rw [hSt2_sg]; exact hStU_ge40 _ (by simp [physLoopLimSgpr]; omega))
+    have hFullEq : execStraightRO (emitAbiLoadPrologue hk) w0 =
+        execStraightRO (collectPipelinedLoopInit hk.u32Params hk.body) st2 := by
+      simp only [emitAbiLoadPrologue, hPtrMap, hU32Map, execStraightRO_seq, hStU_eq]
+      rfl
+    rw [hFullEq]
+    refine ⟨?_, ?_, ?_, ?_, hPp.2.2.1, hPp.2.2.2, ?_, ?_⟩
+    · rw [hPp.2.1 2 (by omega), hSt2_sg, hStU_s2]
+    · rw [hPp.2.1 3 (by omega), hSt2_sg, hStU_s3]
+    · intro idx hidx
+      have hi8 := Nat.lt_of_lt_of_le hidx hPtrLen
+      obtain ⟨_, hhi⟩ := physPtrSaddr_lt20 hi8
+      rw [hPp.2.1 _ (by omega), hPp.2.1 _ (by omega), hSt2_sg]
+      exact hStU_ptrs idx hidx
+    · intro j hj
+      rw [hPp.2.1 (20 + j) (by omega), hSt2_sg]
+      exact huRes.2.2.2.2.2 j hj
+    · intro l; rw [hPp.1, hSt2_v0 l]
+    · intro l r hr; rw [hPp.1, hSt2_v8 l r hr]
+  exact
+    { hbm_eq := rfl
+      lds_eq := rfl
+      wgX_eq := fun w => by change (execStraightRO _ _).sgprs 2 = _; exact (hWaveEq w).1
+      wgY_eq := fun w => by change (execStraightRO _ _).sgprs 3 = _; exact (hWaveEq w).2.1
+      ptrs_eq := fun w idx hidx => by change bvAddr64 ((execStraightRO _ _).sgprs _) ((execStraightRO _ _).sgprs _) = _; exact (hWaveEq w).2.2.1 idx hidx
+      u32s_eq := fun w j hj => by change (execStraightRO _ _).sgprs _ = _; exact (hWaveEq w).2.2.2.1 j hj
+      loopIters_eq := fun w id hid => by change (execStraightRO _ _).sgprs _ = _; exact (hWaveEq w).2.2.2.2.1 id hid
+      loopLims_eq := fun w id hid => by change (execStraightRO _ _).sgprs _ = _; exact (hWaveEq w).2.2.2.2.2.1 id hid
+      lane_eq := fun w l => by change (execStraightRO _ _).vgprs l 0 = _; exact (hWaveEq w).2.2.2.2.2.2.1 l
+      vregs_eq := fun w l r hr => by change (execStraightRO _ _).vgprs l r = _; exact (hWaveEq w).2.2.2.2.2.2.2 l r hr
+      ptrs_st := rfl
+      u32s_st := rfl }
+
+-- ---- Multi-wave straight-line operation helpers ----
+
+private lemma emitZeroVgprSpan_straightRO (base : Nat) :
+    ∀ n : Nat, IsStraightRO (emitZeroVgprSpan base n) = true
+  | 0 => rfl
+  | 1 => rfl
+  | n + 2 => by simp [emitZeroVgprSpan, IsStraightRO, emitZeroVgprSpan_straightRO (base + 1) (n + 1)]
+
+private lemma emitZeroVgprSpan_execRO :
+    ∀ (n base : Nat) (bv₀ : BvWaveState 32),
+      let bvF := execStraightRO (emitZeroVgprSpan base n) bv₀
+      bvF.sgprs = bv₀.sgprs ∧
+      bvF.vgprs = hWriteSpan bv₀.vgprs base n (fun _ _ => 0#32)
+  | 0, _, bv₀ => ⟨rfl, rfl⟩
+  | 1, base, bv₀ => by
+      simp only [emitZeroVgprSpan, execStraightRO, compileAtomicInstr?, execBvInstr]
+      rcases bvWriteSpanDwords_vgpr_summary bv₀ base 1 _ with ⟨_, _, _, cs, _, _, cv⟩
+      refine ⟨cs, ?_⟩
+      simpa [bvEvalValuOp, bvEvalValuSrc, show BitVec.ofNat 32 0 = 0#32 from rfl] using cv
+  | n + 2, base, bv₀ => by
+      simp only [emitZeroVgprSpan, execStraightRO_seq]
+      set b1 := execStraightRO (.valuOp (GRegSpan.v base 1) .mov [.imm 0] 0) bv₀
+      have hb1 : b1 = execBvInstr (.vAluOp .mov (GRegSpan.v base 1) [.imm 0]) bv₀ := rfl
+      have ih := emitZeroVgprSpan_execRO (n + 1) (base + 1) b1
+      rcases bvWriteSpanDwords_vgpr_summary bv₀ base 1 _ with ⟨_, _, _, cs0, _, _, cv0⟩
+      refine ⟨ih.1.trans (by rw [hb1]; exact cs0), ?_⟩
+      rw [ih.2, hb1]; dsimp only [execBvInstr]; rw [cv0]
+      have hcz : ∀ (vregs : Fin 32 → Nat → BitVec 32) (b m : Nat),
+          hWriteSpan (hWriteSpan vregs b 1 (fun _ _ => 0#32)) (b + 1) m (fun _ _ => 0#32) =
+          hWriteSpan vregs b (m + 1) (fun _ _ => 0#32) := by
+        intro vregs b m
+        funext l r
+        by_cases hlt : r < b
+        · rw [hWriteSpan_lt _ l (by omega : r < b + 1), hWriteSpan_lt _ l hlt, hWriteSpan_lt _ l hlt]
+        · by_cases heq : r = b
+          · subst heq
+            have hL := hWriteSpan_in (base := r) vregs l (by omega : 0 < 1) (vals := fun _ _ => 0#32)
+            have hR := hWriteSpan_in (base := r) vregs l (by omega : 0 < m + 1) (vals := fun _ _ => 0#32)
+            rw [hWriteSpan_lt _ l (by omega : r < r + 1)]
+            simpa using hL.trans hR.symm
+          · by_cases hin : r < b + (m + 1)
+            · obtain ⟨d, rfl⟩ : ∃ d, r = b + 1 + d := ⟨r - (b + 1), by omega⟩
+              have hd : d < m := by omega
+              rw [hWriteSpan_in _ l hd, show b + 1 + d = b + (1 + d) by omega,
+                hWriteSpan_in _ l (by omega : 1 + d < m + 1)]
+            · rw [hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega)]
+      simpa [execBvInstr, bvEvalValuOp, bvEvalValuSrc] using hcz bv₀.vgprs base (n + 1)
+
+private lemma emitScalarMulConst_straightRO (dst src imm : Nat) :
+    IsStraightRO (emitScalarMulConst dst src imm) = true := by
+  unfold emitScalarMulConst
+  split
+  · rfl
+  · split <;> simp [IsStraightRO]
+
+private lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState 32)
+    (hImm : imm ≤ 64) (hsrc39 : src ≠ 39) :
+    let stF := execStraightRO (emitScalarMulConst dst src imm) st₀
+    stF.vgprs = st₀.vgprs ∧
+    stF.sgprs dst = st₀.sgprs src * BitVec.ofNat 32 imm ∧
+    (∀ s, s ≠ dst → s ≠ 39 → stF.sgprs s = st₀.sgprs s) := by
+  dsimp only
+  unfold emitScalarMulConst
+  by_cases h1 : (imm == 1) = true
+  · have him1 : imm = 1 := by simpa using h1
+    subst him1
+    simp only [h1, ↓reduceIte, execStraightRO_letScalar_mov]
+    dsimp only [execBvInstr]
+    refine ⟨rfl, ?_, fun s hs _ => bvSetIdx_of_ne _ _ hs⟩
+    rw [bvSetIdx_same, show BitVec.ofNat 32 1 = 1#32 from rfl, BitVec.mul_one]
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases hp : isPow2Bool imm = true
+    · simp only [hp, ↓reduceIte, execStraightRO_letScalar_shl]
+      dsimp only [execBvInstr]
+      have hPowEq : 2 ^ (Nat.log2 imm &&& 31) = imm :=
+        (by decide : ∀ n : Fin 65, isPow2Bool n.val = true → 2 ^ (Nat.log2 n.val &&& 31) = n.val)
+          ⟨imm, by omega⟩ hp
+      refine ⟨rfl, ?_, fun s hs _ => bvSetIdx_of_ne _ _ hs⟩
+      rw [bvSetIdx_same]
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_shiftLeft, BitVec.toNat_mul, BitVec.toNat_ofNat, Nat.shiftLeft_eq, hPowEq]
+      rw [Nat.mod_eq_of_lt (by omega : imm < 2 ^ 32), ← Nat.mul_mod_mod]
+    · simp only [hp, Bool.false_eq_true, ↓reduceIte, execStraightRO_seq,
+        execStraightRO_letScalar_movk, execStraightRO_letScalar_mul]
+      dsimp only [execBvInstr]
+      refine ⟨rfl, ?_, fun s hs hs39 => by rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]⟩
+      rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same]
+
+private lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
+    (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) :
+    IsStraightRO (emitMatrixTileAddrSpec lay ldParamId iterId iterScale iterBias isRowByWgY) = true := by
+  unfold emitMatrixTileAddrSpec
+  by_cases hmw : lay.ctaTileWaves ≤ 1 <;> by_cases hsc : (iterScale == 0) = true <;>
+    simp [hmw, hsc, IsStraightRO, emitScalarMulConst_straightRO]
+
+private lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
+    (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
+    (hLayRows : lay.rows = 16) (hLayCols : lay.cols = 16) (hLayEb : lay.elemBytes = 2)
+    (hLayCta : lay.ctaTileWaves = NW)
+    (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool)
+    (hLdLt : ldParamId < 16) (hIter : iterId < 18)
+    (hBias : iterBias < 4096) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
+    (w : Fin NW) (wg kTile ld : Nat) (st₀ : BvWaveState 32)
+    (hWg : st₀.sgprs (if isRowByWgY then 3 else 2) = BitVec.ofNat 32 wg)
+    (hLd : st₀.sgprs (20 + ldParamId % 16) = BitVec.ofNat 32 ld)
+    (hIterS : st₀.sgprs (physLoopIterSgpr iterId) = BitVec.ofNat 32 kTile ∨ iterScale = 0)
+    (hV0 : ∀ l : Fin 32, st₀.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val))
+    (hBound : 2 * ((16 * (NW * wg + w.val) + 16) * ld +
+        (16 * (if iterScale = 0 then iterBias else iterScale * kTile + iterBias) + 16)) < 2 ^ 32) :
+    let stF := execStraightRO (emitMatrixTileAddrSpec lay ldParamId iterId iterScale iterBias isRowByWgY) st₀
+    (∀ s, s ≤ 35 ∨ 40 ≤ s → stF.sgprs s = st₀.sgprs s) ∧
+    (∀ l : Fin 32, stF.vgprs l 0 = st₀.vgprs l 0) ∧
+    (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r = st₀.vgprs l r) ∧
+    (∀ l : Fin 32, (stF.vgprs l 4).zeroExtend 64 =
+      BitVec.ofNat 64 (matTileByteOff (NW * wg + w.val)
+        (if iterScale = 0 then iterBias else iterScale * kTile + iterBias) ld l)) := by
+  let wgSgpr := if isRowByWgY then 3 else 2
+  let ldSgpr := 20 + ldParamId % 16
+  let kEff := if iterScale = 0 then iterBias else iterScale * kTile + iterBias
+  have hLayNgt1 : ¬ lay.ctaTileWaves ≤ 1 := by omega
+  have hrS : lay.rowShift = 4 := by simp [MatrixTileSpec.rowShift, hLayRows]
+  have hcS : lay.colShift = 4 := by simp [MatrixTileSpec.colShift, hLayCols]
+  have hebS : lay.elemByteShift = 1 := by simp [MatrixTileSpec.elemByteShift, hLayEb]
+  have hcpr : lay.chunksPerRow = 2 := by simp [MatrixTileSpec.chunksPerRow, hLayRows]
+  have hchS : lay.chunkShift = 1 := by simp [hcpr, MatrixTileSpec.chunkShift]
+  have hcbS : lay.chunkByteShift = 4 := by
+    simp [MatrixTileSpec.chunkByteShift, MatrixTileSpec.chunkElems, hcpr, hLayCols, hLayEb]
+  have ⟨hPowNw, hLogNw, _⟩ := pow2_props_le16 ⟨NW, by omega⟩ hNwPow
+  dsimp only at hPowNw hLogNw
+  have hCtaShLt : Nat.log2 NW + 4 < 32 := by omega
+  have h2CtaSh : 2 ^ (Nat.log2 NW + 4) = 16 * NW := by
+    rw [Nat.pow_add, hPowNw, show (2 ^ 4 : Nat) = 16 by decide, Nat.mul_comm]
+  have hWgLt : wgSgpr < 4 := by cases isRowByWgY <;> decide
+  have hLdRange : 20 ≤ ldSgpr ∧ ldSgpr < 36 := by simp [ldSgpr]; omega
+  dsimp only
+  -- 1. sRow -> s[36] = ofNat 32 (16 * NW * wg * ld)
+  let st1 := execStraightRO (.seq (.letScalar 36 (.shl (Nat.log2 NW + 4)) wgSgpr 0) (.letScalar 36 .mul 36 ldSgpr)) st₀
+  have hSt1 : st1.vgprs = st₀.vgprs ∧
+      st1.sgprs 36 = BitVec.ofNat 32 (16 * NW * wg * ld) ∧
+      (∀ s, s ≠ 36 → st1.sgprs s = st₀.sgprs s) := by
+    dsimp only [st1]
+    simp only [execStraightRO_seq, execStraightRO_letScalar_shl, execStraightRO_letScalar_mul]
+    dsimp only [execBvInstr]
+    refine ⟨rfl, ?_, fun s hs => by rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs]⟩
+    rw [bvSetIdx_same, bvSetIdx_same, bvSetIdx_of_ne _ _ (by omega : ldSgpr ≠ 36),
+      hWg, hLd, bv32_shl_nat_eq hCtaShLt, h2CtaSh, ← BitVec.ofNat_mul]
+    congr 1; ring
+  -- 2. sKCol -> s[37] = ofNat 32 (16 * kEff)
+  let sKStmt := if iterScale == 0 then GStmt.letScalar 37 (.movk ((iterBias * 16) % 65536)) 0 0
+    else .seq (emitScalarMulConst 37 (physLoopIterSgpr iterId) iterScale)
+      (.seq (.letScalar 38 (.movk (iterBias % 65536)) 0 0) (.seq (.letScalar 37 .add 37 38) (.letScalar 37 (.shl 4) 37 0)))
+  let st2 := execStraightRO sKStmt st1
+  have hSt2 : st2.vgprs = st₀.vgprs ∧ st2.sgprs 36 = BitVec.ofNat 32 (16 * NW * wg * ld) ∧
+      st2.sgprs 37 = BitVec.ofNat 32 (16 * kEff) ∧ (∀ s, s ≤ 35 ∨ 40 ≤ s → st2.sgprs s = st₀.sgprs s) := by
+    by_cases hsc : iterScale = 0
+    · have hscB : (iterScale == 0) = true := by simp [hsc]
+      have hBiasMod : (iterBias * 16) % 65536 = iterBias * 16 := Nat.mod_eq_of_lt (by omega)
+      dsimp only [st2]
+      simp only [sKStmt, hscB, ↓reduceIte, execStraightRO_letScalar_movk]
+      dsimp only [execBvInstr]
+      refine ⟨hSt1.1, ?_, ?_, ?_⟩
+      · rw [bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37)]; exact hSt1.2.1
+      · rw [bvSetIdx_same, hBiasMod]; congr 1; simp [kEff, hsc, Nat.mul_comm]
+      · intro s hs; rw [bvSetIdx_of_ne _ _ (by omega : s ≠ 37)]; exact hSt1.2.2 s (by omega)
+    · have hscB : (iterScale == 0) = false := beq_false_of_ne hsc
+      have hScLe : iterScale ≤ 64 := by rcases hScale with h0 | ⟨h1, _⟩; exact absurd h0 hsc; exact h1
+      have hBiasMod : iterBias % 65536 = iterBias := Nat.mod_eq_of_lt (by omega)
+      rcases hIterS with hItEq | h0; swap; exact absurd h0 hsc
+      have hNe36 : physLoopIterSgpr iterId ≠ 36 := by simp [physLoopIterSgpr]; omega
+      have hNe39 : physLoopIterSgpr iterId ≠ 39 := by simp [physLoopIterSgpr]; omega
+      have hMul := emitScalarMulConst_execRO 37 (physLoopIterSgpr iterId) iterScale st1 (by omega) hNe39
+      set st1a := execStraightRO (emitScalarMulConst 37 (physLoopIterSgpr iterId) iterScale) st1
+      have hs36_1a : st1a.sgprs 36 = BitVec.ofNat 32 (16 * NW * wg * ld) := by
+        rw [hMul.2.2 36 (by decide) (by decide), hSt1.2.1]
+      have hsIt_1 : st1.sgprs (physLoopIterSgpr iterId) = BitVec.ofNat 32 kTile := by
+        rw [hSt1.2.2 _ hNe36, hItEq]
+      dsimp only [st2]
+      simp only [sKStmt, hscB, Bool.false_eq_true, ↓reduceIte, execStraightRO_seq,
+        execStraightRO_letScalar_movk, execStraightRO_letScalar_add, execStraightRO_letScalar_shl]
+      dsimp only [execBvInstr]
+      refine ⟨hMul.1.trans hSt1.1, ?_, ?_, ?_⟩
+      · simp only [bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37),
+          bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 38)]
+        exact hs36_1a
+      · simp only [bvSetIdx_same, bvSetIdx_of_ne _ _ (by decide : (37 : Nat) ≠ 38), hBiasMod]
+        rw [hMul.2.1, hsIt_1, ← BitVec.ofNat_mul, ← BitVec.ofNat_add,
+          bv32_shl_nat_eq (by decide : 4 < 32), show (2 ^ 4 : Nat) = 16 by decide]
+        congr 1; simp only [kEff, hsc, ↓reduceIte]; ring
+      · intro s hs
+        simp only [bvSetIdx_of_ne _ _ (by omega : s ≠ 37), bvSetIdx_of_ne _ _ (by omega : s ≠ 38)]
+        rw [hMul.2.2 s (by omega) (by omega), hSt1.2.2 s (by omega)]
+  -- 3. sByte -> s[36] = ofNat 32 (2 * (16 * NW * wg * ld + 16 * kEff))
+  let st3 := execStraightRO (.seq (.letScalar 36 .add 36 37) (.letScalar 36 (.shl 1) 36 0)) st2
+  have hSt3 : st3.vgprs = st₀.vgprs ∧
+      st3.sgprs 36 = BitVec.ofNat 32 (2 * (16 * NW * wg * ld + 16 * kEff)) ∧
+      (∀ s, s ≤ 35 ∨ 40 ≤ s → st3.sgprs s = st₀.sgprs s) := by
+    dsimp only [st3]
+    simp only [execStraightRO_seq, execStraightRO_letScalar_add, execStraightRO_letScalar_shl]
+    dsimp only [execBvInstr]
+    refine ⟨hSt2.1, ?_, fun s hs => by
+      simp only [bvSetIdx_of_ne _ _ (by omega : s ≠ 36)]; exact hSt2.2.2.2 s hs⟩
+    simp only [bvSetIdx_same, bvSetIdx_of_ne _ _ (by decide : (37 : Nat) ≠ 36),
+      hSt2.2.1, hSt2.2.2.1, bv32_shl_nat_eq (by decide : 1 < 32),
+      show (2 ^ 1 : Nat) = 2 by decide, ← BitVec.ofNat_add, ← BitVec.ofNat_mul]
+    congr 1; ring
+  have hsLd3 : st3.sgprs ldSgpr = BitVec.ofNat 32 ld := by
+    rw [hSt3.2.2 ldSgpr (Or.inl (by omega)), hLd]
+  -- 4. vByte -> v[4..7]
+  set st4 := execStraightRO
+    (.seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 4, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 1, .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .shl [.imm 1, .reg (GRegSpan.v 4 1)] 0))))))) st3
+  have hSt4 : st4.sgprs = st3.sgprs ∧
+      (∀ l : Fin 32, st4.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st4.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st4.vgprs l 6 = BitVec.ofNat 32 l.val) ∧
+      (∀ l : Fin 32, st4.vgprs l 4 = BitVec.ofNat 32 (2 * ((16 * w.val + l.val / 2) * ld))) := by
+    have hv0_3 : ∀ l, st3.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) := fun l => by rw [hSt3.1, hV0 l]
+    dsimp only [st4]
+    simp only [execStraightRO_seq, execStraightRO_valuOp]
+    dsimp only [execBvInstr]
+    simp only [bvWriteSpanDwords_vgpr1]
+    refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+    · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt3.1]
+    · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt3.1]
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+        Nat.add_zero]
+      rw [hv0_3 l]
+      simpa using (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s, GRegSpan.base,
+        GRegSpan.kind, Nat.add_zero]
+      rw [hsLd3, hv0_3 l, (bv32_lane_w_split (w := w.val) (by omega) l.isLt).1,
+        (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2,
+        bv32_ofNat_shl_eq (by decide : 4 < 32), show (2 ^ 4 : Nat) = 16 by decide,
+        bv32_ofNat_shr_lt (by omega : l.val < 2 ^ 32) (by decide : 1 < 32),
+        Nat.shiftRight_eq_div_pow, show (2 ^ 1 : Nat) = 2 by decide,
+        ← BitVec.ofNat_add, ← BitVec.ofNat_mul,
+        bv32_ofNat_shl_eq (by decide : 1 < 32), show (2 ^ 1 : Nat) = 2 by decide]
+      congr 1; ring
+  set st5 := execStraightRO
+    (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 1] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0))))) st4
+  have hs36_4 : st4.sgprs 36 = BitVec.ofNat 32 (2 * (16 * NW * wg * ld + 16 * kEff)) := by
+    rw [hSt4.1]; exact hSt3.2.1
+  have hSt5 : st5.sgprs = st4.sgprs ∧
+      (∀ l : Fin 32, st5.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st5.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st5.vgprs l 4 = BitVec.ofNat 32 (matTileByteOff (NW * wg + w.val) kEff ld l)) := by
+    dsimp only [st5]
+    simp only [execStraightRO_seq, execStraightRO_valuOp]
+    dsimp only [execBvInstr]
+    simp only [bvWriteSpanDwords_vgpr1]
+    refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+    · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5), hSt4.2.1 l]
+    · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5), hSt4.2.2.1 l r hr]
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 6),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s, GRegSpan.base,
+        GRegSpan.kind, Nat.add_zero]
+      rw [hs36_4, hSt4.2.2.2.1 l, hSt4.2.2.2.2 l]
+      have hLBit : ((BitVec.ofNat 32 l.val &&& BitVec.ofNat 32 1) <<< ((BitVec.ofNat 32 4).toNat &&& 31)) =
+          BitVec.ofNat 32 ((l.val % 2) * 16) :=
+        (by decide : ∀ x : Fin 32,
+          ((BitVec.ofNat 32 x.val &&& BitVec.ofNat 32 1) <<< ((BitVec.ofNat 32 4).toNat &&& 31)) =
+            BitVec.ofNat 32 ((x.val % 2) * 16)) l
+      rw [hLBit, ← BitVec.ofNat_add, ← BitVec.ofNat_add]
+      congr 1; simp only [matTileByteOff]; ring
+  have hFull : execStraightRO (emitMatrixTileAddrSpec lay ldParamId iterId iterScale iterBias isRowByWgY) st₀ = st5 := by
+    unfold emitMatrixTileAddrSpec
+    simp only [hLayCta, show ¬ NW ≤ 1 by omega, ↓reduceIte, hLayCols, hrS, hcS, hebS, hcpr,
+      show (2 - 1 : Nat) = 1 by decide, hchS, hcbS, wgSgpr, ldSgpr]
+    simp only [st5, st4, st3, st2, st1, sKStmt, execStraightRO_seq, wgSgpr, ldSgpr]
+  rw [hFull]
+  refine ⟨fun s hs => by rw [hSt5.1, hSt4.1, hSt3.2.2 s hs], hSt5.2.1, hSt5.2.2.1, fun l => ?_⟩
+  rw [hSt5.2.2.2 l]
+  have hl := l.isLt
+  have hmul := Nat.mul_le_mul_right ld (show 16 * (NW * wg + w.val) + l.val / 2 ≤ 16 * (NW * wg + w.val) + 16 by omega)
+  have hLt32 : matTileByteOff (NW * wg + w.val) kEff ld l < 2 ^ 32 := by
+    simp only [matTileByteOff]; omega
+  have hLt64 : matTileByteOff (NW * wg + w.val) kEff ld l < 2 ^ 64 := lt_trans hLt32 (by decide)
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hLt32, Nat.mod_eq_of_lt hLt64]
+
+private lemma emitMatrixSmemWriteAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth) :
+    IsStraightRO (emitMatrixSmemWriteAddrSpec spec width) = true := by
+  unfold emitMatrixSmemWriteAddrSpec
+  by_cases hws : spec.waveSlices ≤ 1 <;> simp [hws, IsStraightRO]
+
+private lemma emitMatrixSmemWriteAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
+    (hNw1 : 1 < NW) (hNwLe : NW ≤ 16)
+    (hCols : spec.cols = 16) (hEb : spec.elemBytes = 2) (hWs : spec.waveSlices = NW)
+    (w : Fin NW) (st₀ : BvWaveState 32)
+    (hV0 : ∀ l : Fin 32, st₀.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) :
+    let stF := execStraightRO (emitMatrixSmemWriteAddrSpec spec .b128) st₀
+    stF.sgprs = st₀.sgprs ∧
+    (∀ l : Fin 32, stF.vgprs l 0 = st₀.vgprs l 0) ∧
+    (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r = st₀.vgprs l r) ∧
+    (∀ l : Fin 32, (stF.vgprs l 4).toNat = 512 * w.val + matSmemWriteOff l) := by
+  have hNotLe1 : ¬ spec.waveSlices ≤ 1 := by omega
+  have hfS : spec.rowFragShift .b128 = 1 := by
+    simp [SmemTileSpec.rowFragShift, SmemTileSpec.rowFrags, SmemTileSpec.rowBytes, hCols, hEb, GWidth.dwords]
+  have hfM : max 1 (spec.rowFrags .b128 - 1) = 1 := by
+    simp [SmemTileSpec.rowFrags, SmemTileSpec.rowBytes, hCols, hEb, GWidth.dwords]
+  have hcS : GWidth.byteShift .b128 = 4 := rfl
+  have hrS : spec.rowByteShift = 5 := by
+    simp [SmemTileSpec.rowByteShift, SmemTileSpec.rowBytes, hCols, hEb]
+  unfold emitMatrixSmemWriteAddrSpec
+  dsimp only
+  simp only [hNotLe1, ↓reduceIte, hfS, hfM, hcS, hrS, execStraightRO_seq, execStraightRO_valuOp]
+  dsimp only [execBvInstr]
+  simp only [bvWriteSpanDwords_vgpr1]
+  refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+  · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7)]
+  · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+      bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+      bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6),
+      bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7)]
+  · simp only [bvSetLaneReg_same,
+      bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+      bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+      bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+      bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+      bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 6),
+      bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 4),
+      bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 6),
+      bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 5),
+      bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+      bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+      bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+      bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+      bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+      bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+      List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+      Nat.add_zero]
+    rw [hV0 l]
+    simp only [(bv32_lane_w_split (w := w.val) (by omega) l.isLt).1,
+      (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2,
+      bv32_ofNat_shl_eq (by decide : 9 < 32), show (2 ^ 9 : Nat) = 512 by decide]
+    have hCore :
+        ((BitVec.ofNat 32 l.val >>> ((BitVec.ofNat 32 1).toNat &&& 31)) <<< ((BitVec.ofNat 32 5).toNat &&& 31)) +
+        (((BitVec.ofNat 32 l.val &&& BitVec.ofNat 32 1) ^^^
+          ((BitVec.ofNat 32 l.val >>> ((BitVec.ofNat 32 1).toNat &&& 31)) &&& BitVec.ofNat 32 1)) <<<
+            ((BitVec.ofNat 32 4).toNat &&& 31)) =
+        BitVec.ofNat 32 (matSmemWriteOff l) :=
+      (by decide : ∀ x : Fin 32,
+          ((BitVec.ofNat 32 x.val >>> ((BitVec.ofNat 32 1).toNat &&& 31)) <<< ((BitVec.ofNat 32 5).toNat &&& 31)) +
+          (((BitVec.ofNat 32 x.val &&& BitVec.ofNat 32 1) ^^^
+            ((BitVec.ofNat 32 x.val >>> ((BitVec.ofNat 32 1).toNat &&& 31)) &&& BitVec.ofNat 32 1)) <<<
+              ((BitVec.ofNat 32 4).toNat &&& 31)) =
+          BitVec.ofNat 32 (matSmemWriteOff x)) l
+    rw [hCore, ← BitVec.ofNat_add]
+    have hOff : 512 * w.val + matSmemWriteOff l < 2 ^ 32 := by
+      have := l.isLt; simp only [matSmemWriteOff]
+      have hx : (l.val % 2) ^^^ ((l.val / 2) % 2) < 2 := by
+        rcases Nat.mod_two_eq_zero_or_one l.val with h1 | h1 <;>
+          rcases Nat.mod_two_eq_zero_or_one (l.val / 2) with h2 | h2 <;> simp [h1, h2]
+      omega
+    rw [Nat.mul_comm w.val 512, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hOff]
+
+private lemma emitMatrixSmemFragAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth)
+    (fragIdx : Nat) (waveSel : SmemWaveSel) :
+    IsStraightRO (emitMatrixSmemFragAddrSpec spec width fragIdx waveSel) = true := by
+  cases waveSel with
+  | single =>
+      by_cases h0 : (fragIdx == 0) = true <;>
+        simp [emitMatrixSmemFragAddrSpec, h0, IsStraightRO]
+  | waveRow colShift stride bias =>
+      by_cases h0 : (fragIdx == 0) = true <;> by_cases hcs : (colShift == 0) = true <;>
+        by_cases hst : (stride == 1) = true <;> by_cases hbi : (bias == 0) = true <;>
+        simp [emitMatrixSmemFragAddrSpec, h0, hcs, hst, hbi, IsStraightRO]
+  | waveCol colMask stride bias =>
+      by_cases h0 : (fragIdx == 0) = true <;> by_cases hst : (stride == 1) = true <;>
+        by_cases hbi : (bias == 0) = true <;>
+        simp [emitMatrixSmemFragAddrSpec, h0, hst, hbi, IsStraightRO]
+
+private lemma emitMatrixSmemFragAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
+    (hNwLe : NW ≤ 16) (hRows : spec.rows = 16) (hCols : spec.cols = 16) (hEb : spec.elemBytes = 2)
+    (hb : Nat) (hHb : hb = 0 ∨ hb = 1) (waveSel : SmemWaveSel)
+    (hSelOk : (match waveSel with
+      | .single => false
+      | .waveRow cs st bi => cs < 32 && 0 < st && st ≤ 64 && bi ≤ 64
+      | .waveCol cm st bi => cm ≤ 64 && 0 < st && st ≤ 64 && bi ≤ 64) = true)
+    (w : Fin NW) (st₀ : BvWaveState 32)
+    (hV0 : ∀ l : Fin 32, st₀.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) :
+    let stF := execStraightRO (emitMatrixSmemFragAddrSpec spec .b128 hb waveSel) st₀
+    stF.sgprs = st₀.sgprs ∧
+    (∀ l : Fin 32, stF.vgprs l 0 = st₀.vgprs l 0) ∧
+    (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r = st₀.vgprs l r) ∧
+    (∀ l : Fin 32, (stF.vgprs l 4).toNat = 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff hb l) := by
+  have hrM : spec.rows - 1 = 15 := by simp [hRows]
+  have hrS : spec.rowByteShift = 5 := by
+    simp [SmemTileSpec.rowByteShift, SmemTileSpec.rowBytes, hCols, hEb]
+  have hcS : GWidth.byteShift .b128 = 4 := rfl
+  have hfM : max 1 (spec.rowFrags .b128 - 1) = 1 := by
+    simp [SmemTileSpec.rowFrags, SmemTileSpec.rowBytes, hCols, hEb, GWidth.dwords]
+  have hDecFrag0 : ∀ l : Fin 32,
+      ((BitVec.ofNat 32 l.val &&& BitVec.ofNat 32 15) <<< ((BitVec.ofNat 32 5).toNat &&& 31)) +
+      (((BitVec.ofNat 32 l.val &&& BitVec.ofNat 32 15) &&& BitVec.ofNat 32 1) <<< ((BitVec.ofNat 32 4).toNat &&& 31)) =
+      BitVec.ofNat 32 (matSmemFragOff 0 l) := by
+    intro l
+    have h0 : ∀ x : Fin 32,
+        ((BitVec.ofNat 32 x.val &&& BitVec.ofNat 32 15) <<< ((BitVec.ofNat 32 5).toNat &&& 31)) +
+        (((BitVec.ofNat 32 x.val &&& BitVec.ofNat 32 15) &&& BitVec.ofNat 32 1) <<< ((BitVec.ofNat 32 4).toNat &&& 31)) =
+        BitVec.ofNat 32 (matSmemFragOff 0 x) := by decide
+    exact h0 l
+  have hDecFrag1 : ∀ l : Fin 32,
+      ((BitVec.ofNat 32 l.val &&& BitVec.ofNat 32 15) <<< ((BitVec.ofNat 32 5).toNat &&& 31)) +
+      ((BitVec.ofNat 32 1 ^^^ ((BitVec.ofNat 32 l.val &&& BitVec.ofNat 32 15) &&& BitVec.ofNat 32 1)) <<< ((BitVec.ofNat 32 4).toNat &&& 31)) =
+      BitVec.ofNat 32 (matSmemFragOff 1 l) := by
+    intro l
+    have h1 : ∀ x : Fin 32,
+        ((BitVec.ofNat 32 x.val &&& BitVec.ofNat 32 15) <<< ((BitVec.ofNat 32 5).toNat &&& 31)) +
+        ((BitVec.ofNat 32 1 ^^^ ((BitVec.ofNat 32 x.val &&& BitVec.ofNat 32 15) &&& BitVec.ofNat 32 1)) <<< ((BitVec.ofNat 32 4).toNat &&& 31)) =
+        BitVec.ofNat 32 (matSmemFragOff 1 x) := by decide
+    exact h1 l
+  have hModLt512 : ∀ l : Fin 32, matSmemFragOff hb l < 512 := by
+    intro l
+    have hlt16 : l.val % 16 < 16 := Nat.mod_lt l.val (by omega)
+    have hx : (hb % 2) ^^^ ((l.val % 16) % 2) < 2 := by
+      rcases hHb with rfl | rfl <;> rcases Nat.mod_two_eq_zero_or_one (l.val % 16) with h2 | h2 <;> simp [h2]
+    simp only [matSmemFragOff]; omega
+  cases waveSel with
+  | single => simp at hSelOk
+  | waveRow cs st bi =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hSelOk
+      rcases hSelOk with ⟨⟨⟨hCs, hStPos⟩, hStLe⟩, hBiLe⟩
+      unfold emitMatrixSmemFragAddrSpec
+      simp only [hrM, hrS, hcS, hfM]
+      let laneFrag :=
+        GStmt.seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .mov [.imm 15] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 1] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+        (.seq (if hb == 0 then .skip else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm hb] 0)
+                (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
+        (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 5, .reg (GRegSpan.v 4 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+      set st1 := execStraightRO laneFrag st₀
+      have hSt1 : st1.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st1.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st1.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st1.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) := by
+        rcases hHb with rfl | rfl
+        · dsimp only [st1, laneFrag]
+          simp only [beq_self_eq_true, ↓reduceIte, execStraightRO_seq, execStraightRO_skip, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+          · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7)]
+          · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7)]
+          · simp only [bvSetLaneReg_same,
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+              bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero]
+            rw [hV0 l, (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2]
+            exact hDecFrag0 l
+        · dsimp only [st1, laneFrag]
+          simp only [show ((1 : Nat) == 0) = false by decide, Bool.false_eq_true,
+            ↓reduceIte, execStraightRO_seq, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+          · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7)]
+          · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7)]
+          · simp only [bvSetLaneReg_same,
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+              bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero]
+            rw [hV0 l, (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2]
+            exact hDecFrag1 l
+      set st2 := execStraightRO (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0) st1
+      have hSt2 : st2.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st2.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st2.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st2.vgprs l 7 = BitVec.ofNat 32 w.val) := by
+        dsimp only [st2]
+        simp only [execStraightRO_valuOp]
+        dsimp only [execBvInstr]
+        simp only [bvWriteSpanDwords_vgpr1]
+        refine ⟨hSt1.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+        · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt1.2.1 l]
+        · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt1.2.2.1 l r hr]
+        · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt1.2.2.2 l]
+        · rw [bvSetLaneReg_same]
+          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+            List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+            Nat.add_zero, hSt1.2.1 l, hV0 l]
+          exact (bv32_lane_w_split (w := w.val) (by omega) l.isLt).1
+      let s1 := if cs == 0 then GStmt.skip else .valuOp (GRegSpan.v 7 1) .shr [.imm cs, .reg (GRegSpan.v 7 1)] 0
+      set st3 := execStraightRO s1 st2
+      have hSt3 : st3.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st3.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st3.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st3.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st3.vgprs l 7 = BitVec.ofNat 32 (w.val >>> cs)) := by
+        by_cases hcs0 : cs = 0
+        · have hEq : st3 = st2 := by simp [st3, s1, hcs0]
+          rw [hEq]
+          exact ⟨hSt2.1, hSt2.2.1, hSt2.2.2.1, hSt2.2.2.2.1, fun l => by
+            simpa [hcs0, Nat.shiftRight_zero] using hSt2.2.2.2.2 l⟩
+        · have hB : (cs == 0) = false := beq_false_of_ne hcs0
+          dsimp only [st3]
+          simp only [s1, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨hSt2.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt2.2.1 l]
+          · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt2.2.2.1 l r hr]
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt2.2.2.2.1 l]
+          · rw [bvSetLaneReg_same]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero, hSt2.2.2.2.2 l]
+            exact bv32_ofNat_shr_lt (by omega : w.val < 2 ^ 32) hCs
+      let s2 := if st == 1 then GStmt.skip else .valuOp (GRegSpan.v 7 1) .mulLo [.imm st, .reg (GRegSpan.v 7 1)] 0
+      set st4 := execStraightRO s2 st3
+      have hSt4 : st4.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st4.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st4.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st4.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st4.vgprs l 7 = BitVec.ofNat 32 ((w.val >>> cs) * st)) := by
+        by_cases hst1 : st = 1
+        · have hEq : st4 = st3 := by simp [st4, s2, hst1]
+          rw [hEq]
+          exact ⟨hSt3.1, hSt3.2.1, hSt3.2.2.1, hSt3.2.2.2.1, fun l => by
+            simpa [hst1, Nat.mul_one] using hSt3.2.2.2.2 l⟩
+        · have hB : (st == 1) = false := beq_false_of_ne hst1
+          dsimp only [st4]
+          simp only [s2, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨hSt3.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt3.2.1 l]
+          · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt3.2.2.1 l r hr]
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt3.2.2.2.1 l]
+          · rw [bvSetLaneReg_same]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero, hSt3.2.2.2.2 l, ← BitVec.ofNat_mul, Nat.mul_comm]
+      let s3 := if bi == 0 then GStmt.skip else .valuOp (GRegSpan.v 7 1) .add [.imm bi, .reg (GRegSpan.v 7 1)] 0
+      set st5 := execStraightRO s3 st4
+      have hSt5 : st5.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st5.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st5.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st5.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st5.vgprs l 7 = BitVec.ofNat 32 ((w.val >>> cs) * st + bi)) := by
+        by_cases hbi0 : bi = 0
+        · have hEq : st5 = st4 := by simp [st5, s3, hbi0]
+          rw [hEq]
+          exact ⟨hSt4.1, hSt4.2.1, hSt4.2.2.1, hSt4.2.2.2.1, fun l => by
+            simpa [hbi0, Nat.add_zero] using hSt4.2.2.2.2 l⟩
+        · have hB : (bi == 0) = false := beq_false_of_ne hbi0
+          dsimp only [st5]
+          simp only [s3, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨hSt4.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt4.2.1 l]
+          · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt4.2.2.1 l r hr]
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt4.2.2.2.1 l]
+          · rw [bvSetLaneReg_same]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero, hSt4.2.2.2.2 l, ← BitVec.ofNat_add, Nat.add_comm]
+      set st6 := execStraightRO
+        (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 9, .reg (GRegSpan.v 7 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)) st5
+      have hSt6 : st6.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st6.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st6.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, (st6.vgprs l 4).toNat = 512 * evalSmemWaveSel w.val (.waveRow cs st bi) + matSmemFragOff hb l) := by
+        dsimp only [st6]
+        simp only [execStraightRO_seq, execStraightRO_valuOp]
+        dsimp only [execBvInstr]
+        simp only [bvWriteSpanDwords_vgpr1]
+        refine ⟨hSt5.1, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+        · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt5.2.1 l]
+        · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+            bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt5.2.2.1 l r hr]
+        · rw [bvSetLaneReg_same]
+          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+            List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+            Nat.add_zero, bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+            bvSetLaneReg_same, hSt5.2.2.2.1 l, hSt5.2.2.2.2 l,
+            bv32_ofNat_shl_eq (by decide : 9 < 32), show (2 ^ 9 : Nat) = 512 by decide,
+            ← BitVec.ofNat_add, evalSmemWaveSel]
+          have hShR : w.val >>> cs ≤ 16 := le_trans (Nat.shiftRight_le w.val cs) (by omega)
+          have hOffLt : 512 * ((w.val >>> cs) * st + bi) + matSmemFragOff hb l < 2 ^ 32 := by
+            have := hModLt512 l
+            have : (w.val >>> cs) * st ≤ 16 * 64 := Nat.mul_le_mul hShR hStLe
+            omega
+          rw [show ((w.val >>> cs) * st + bi) * 512 + matSmemFragOff hb l =
+                512 * ((w.val >>> cs) * st + bi) + matSmemFragOff hb l by ring,
+            BitVec.toNat_ofNat, Nat.mod_eq_of_lt hOffLt]
+      have hFull : execStraightRO
+          (laneFrag.seq ((GStmt.valuOp (GRegSpan.v 7 1) GValuOp.shr [GValuSrc.imm 5, GValuSrc.reg (GRegSpan.v 0 1)] 0).seq
+            (s1.seq (s2.seq (s3.seq ((GStmt.valuOp (GRegSpan.v 7 1) GValuOp.shl [GValuSrc.imm 9, GValuSrc.reg (GRegSpan.v 7 1)] 0).seq
+              (GStmt.valuOp (GRegSpan.v 4 1) GValuOp.add [GValuSrc.reg (GRegSpan.v 7 1), GValuSrc.reg (GRegSpan.v 4 1)] 0))))))) st₀ = st6 := by
+        simp only [st6, st5, st4, st3, st2, st1, execStraightRO_seq]
+      rw [hFull]; exact hSt6
+  | waveCol cm st bi =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hSelOk
+      rcases hSelOk with ⟨⟨⟨hCm, hStPos⟩, hStLe⟩, hBiLe⟩
+      unfold emitMatrixSmemFragAddrSpec
+      simp only [hrM, hrS, hcS, hfM]
+      let laneFrag :=
+        GStmt.seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .mov [.imm 15] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm 1] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+        (.seq (if hb == 0 then .skip else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm hb] 0)
+                (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
+        (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 5, .reg (GRegSpan.v 4 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+      set st1 := execStraightRO laneFrag st₀
+      have hSt1 : st1.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st1.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st1.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st1.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) := by
+        rcases hHb with rfl | rfl
+        · dsimp only [st1, laneFrag]
+          simp only [beq_self_eq_true, ↓reduceIte, execStraightRO_seq, execStraightRO_skip, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+          · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7)]
+          · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7)]
+          · simp only [bvSetLaneReg_same,
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+              bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero]
+            rw [hV0 l, (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2]
+            exact hDecFrag0 l
+        · dsimp only [st1, laneFrag]
+          simp only [show ((1 : Nat) == 0) = false by decide, Bool.false_eq_true,
+            ↓reduceIte, execStraightRO_seq, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+          · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7)]
+          · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7)]
+          · simp only [bvSetLaneReg_same,
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+              bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+              bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+              bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+              bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero]
+            rw [hV0 l, (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2]
+            exact hDecFrag1 l
+      set st3 := execStraightRO
+        (.seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+              (.valuOp (GRegSpan.v 7 1) .and_ [.imm cm, .reg (GRegSpan.v 7 1)] 0)) st1
+      have hSt3 : st3.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st3.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st3.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st3.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st3.vgprs l 7 = BitVec.ofNat 32 (w.val &&& cm)) := by
+        dsimp only [st3]
+        simp only [execStraightRO_seq, execStraightRO_valuOp]
+        dsimp only [execBvInstr]
+        simp only [bvWriteSpanDwords_vgpr1]
+        refine ⟨hSt1.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+        · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt1.2.1 l]
+        · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7),
+            bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt1.2.2.1 l r hr]
+        · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+            bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt1.2.2.2 l]
+        · rw [bvSetLaneReg_same]
+          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+            List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+            Nat.add_zero, bvSetLaneReg_same, hSt1.2.1 l, hV0 l,
+            (bv32_lane_w_split (w := w.val) (by omega) l.isLt).1]
+          rw [bv32_ofNat_and_lt (by omega : cm < 2 ^ 32) (by omega : w.val < 2 ^ 32), Nat.and_comm]
+      let s2 := if st == 1 then GStmt.skip else .valuOp (GRegSpan.v 7 1) .mulLo [.imm st, .reg (GRegSpan.v 7 1)] 0
+      set st4 := execStraightRO s2 st3
+      have hSt4 : st4.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st4.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st4.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st4.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st4.vgprs l 7 = BitVec.ofNat 32 ((w.val &&& cm) * st)) := by
+        by_cases hst1 : st = 1
+        · have hEq : st4 = st3 := by simp [st4, s2, hst1]
+          rw [hEq]
+          exact ⟨hSt3.1, hSt3.2.1, hSt3.2.2.1, hSt3.2.2.2.1, fun l => by
+            simpa [hst1, Nat.mul_one] using hSt3.2.2.2.2 l⟩
+        · have hB : (st == 1) = false := beq_false_of_ne hst1
+          dsimp only [st4]
+          simp only [s2, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨hSt3.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt3.2.1 l]
+          · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt3.2.2.1 l r hr]
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt3.2.2.2.1 l]
+          · rw [bvSetLaneReg_same]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero, hSt3.2.2.2.2 l, ← BitVec.ofNat_mul, Nat.mul_comm]
+      let s3 := if bi == 0 then GStmt.skip else .valuOp (GRegSpan.v 7 1) .add [.imm bi, .reg (GRegSpan.v 7 1)] 0
+      set st5 := execStraightRO s3 st4
+      have hSt5 : st5.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st5.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st5.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, st5.vgprs l 4 = BitVec.ofNat 32 (matSmemFragOff hb l)) ∧
+          (∀ l : Fin 32, st5.vgprs l 7 = BitVec.ofNat 32 ((w.val &&& cm) * st + bi)) := by
+        by_cases hbi0 : bi = 0
+        · have hEq : st5 = st4 := by simp [st5, s3, hbi0]
+          rw [hEq]
+          exact ⟨hSt4.1, hSt4.2.1, hSt4.2.2.1, hSt4.2.2.2.1, fun l => by
+            simpa [hbi0, Nat.add_zero] using hSt4.2.2.2.2 l⟩
+        · have hB : (bi == 0) = false := beq_false_of_ne hbi0
+          dsimp only [st5]
+          simp only [s3, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+          dsimp only [execBvInstr]
+          simp only [bvWriteSpanDwords_vgpr1]
+          refine ⟨hSt4.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt4.2.1 l]
+          · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt4.2.2.1 l r hr]
+          · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt4.2.2.2.1 l]
+          · rw [bvSetLaneReg_same]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+              List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+              Nat.add_zero, hSt4.2.2.2.2 l, ← BitVec.ofNat_add, Nat.add_comm]
+      set st6 := execStraightRO
+        (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 9, .reg (GRegSpan.v 7 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)) st5
+      have hSt6 : st6.sgprs = st₀.sgprs ∧
+          (∀ l : Fin 32, st6.vgprs l 0 = st₀.vgprs l 0) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st6.vgprs l r = st₀.vgprs l r) ∧
+          (∀ l : Fin 32, (st6.vgprs l 4).toNat = 512 * evalSmemWaveSel w.val (.waveCol cm st bi) + matSmemFragOff hb l) := by
+        dsimp only [st6]
+        simp only [execStraightRO_seq, execStraightRO_valuOp]
+        dsimp only [execBvInstr]
+        simp only [bvWriteSpanDwords_vgpr1]
+        refine ⟨hSt5.1, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+        · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+            bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt5.2.1 l]
+        · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+            bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt5.2.2.1 l r hr]
+        · rw [bvSetLaneReg_same]
+          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+            List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+            Nat.add_zero, bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+            bvSetLaneReg_same, hSt5.2.2.2.1 l, hSt5.2.2.2.2 l,
+            bv32_ofNat_shl_eq (by decide : 9 < 32), show (2 ^ 9 : Nat) = 512 by decide,
+            ← BitVec.ofNat_add, evalSmemWaveSel]
+          have hAndLe : w.val &&& cm ≤ 16 := le_trans Nat.and_le_left (by omega)
+          have hOffLt : 512 * ((w.val &&& cm) * st + bi) + matSmemFragOff hb l < 2 ^ 32 := by
+            have := hModLt512 l
+            have : (w.val &&& cm) * st ≤ 16 * 64 := Nat.mul_le_mul hAndLe hStLe
+            omega
+          rw [show ((w.val &&& cm) * st + bi) * 512 + matSmemFragOff hb l =
+                512 * ((w.val &&& cm) * st + bi) + matSmemFragOff hb l by ring,
+            BitVec.toNat_ofNat, Nat.mod_eq_of_lt hOffLt]
+      have hFull : execStraightRO
+          (laneFrag.seq ((GStmt.valuOp (GRegSpan.v 7 1) GValuOp.shr [GValuSrc.imm 5, GValuSrc.reg (GRegSpan.v 0 1)] 0).seq
+            ((GStmt.valuOp (GRegSpan.v 7 1) GValuOp.and_ [GValuSrc.imm cm, GValuSrc.reg (GRegSpan.v 7 1)] 0).seq
+              (s2.seq (s3.seq ((GStmt.valuOp (GRegSpan.v 7 1) GValuOp.shl [GValuSrc.imm 9, GValuSrc.reg (GRegSpan.v 7 1)] 0).seq
+                (GStmt.valuOp (GRegSpan.v 4 1) GValuOp.add [GValuSrc.reg (GRegSpan.v 7 1), GValuSrc.reg (GRegSpan.v 4 1)] 0))))))) st₀ = st6 := by
+        simp only [st6, st5, st4, st3, st1, execStraightRO_seq]
+      rw [hFull]; exact hSt6
+
+private lemma emitMatrixStoreAddrSpec_straightRO (lay : MatrixTileSpec) (ldParamId : Nat) :
+    IsStraightRO (emitMatrixStoreAddrSpec lay ldParamId) = true := by
+  unfold emitMatrixStoreAddrSpec
+  by_cases hmw : lay.ctaTileWaves ≤ 1
+  · simp [hmw, IsStraightRO]
+  · by_cases hsr : (lay.subTileRow == 0) = true <;> by_cases hsc : (lay.subTileCol == 0) = true <;>
+      simp [hmw, hsr, hsc, IsStraightRO]
+
+private lemma emitMatrixStoreAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
+    (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
+    (hRows : lay.rows = 16) (hCols : lay.cols = 16) (hEb : lay.elemBytes = 4)
+    (hFs : lay.fragStores = 8) (hCta : lay.ctaTileWaves = NW)
+    (hDivPos : 0 < lay.waveRowDiv) (hDivPow : isPow2Bool lay.waveRowDiv = true) (hDivLe : lay.waveRowDiv ≤ NW)
+    (hWrowPos : 0 < lay.waveRowsPerWave) (hWrowLe : lay.waveRowsPerWave ≤ 16) (hWrowPow : isPow2Bool lay.waveRowsPerWave = true)
+    (hWcolPos : 0 < lay.waveColsPerWave) (hWcolLe : lay.waveColsPerWave ≤ 16) (hWcolPow : isPow2Bool lay.waveColsPerWave = true)
+    (ldParamId wgX wgY ld : Nat) (hLdLt : ldParamId < 16)
+    (w : Fin NW) (st₀ : BvWaveState 32)
+    (hWgX : st₀.sgprs 2 = BitVec.ofNat 32 wgX)
+    (hWgY : st₀.sgprs 3 = BitVec.ofNat 32 wgY)
+    (hLd : st₀.sgprs (20 + ldParamId % 16) = BitVec.ofNat 32 ld)
+    (hV0 : ∀ l : Fin 32, st₀.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) :
+    let stF := execStraightRO (emitMatrixStoreAddrSpec lay ldParamId) st₀
+    (∀ s, s ≤ 35 ∨ 40 ≤ s → stF.sgprs s = st₀.sgprs s) ∧
+    stF.sgprs 37 = BitVec.ofNat 32 (8 * ld) ∧
+    (∀ l : Fin 32, stF.vgprs l 0 = st₀.vgprs l 0) ∧
+    (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r = st₀.vgprs l r) ∧
+    (∀ l : Fin 32, stF.vgprs l 4 = BitVec.ofNat 32 (matStoreWgByteOff wgX wgY NW ld 0 lay w l)) := by
+  let ldSgpr := 20 + ldParamId % 16
+  have hLdRange : 20 ≤ ldSgpr ∧ ldSgpr < 36 := by simp [ldSgpr]; omega
+  have hNotLe1 : ¬ lay.ctaTileWaves ≤ 1 := by omega
+  have hrS : lay.rowShift = 4 := by simp [MatrixTileSpec.rowShift, hRows]
+  have hcS : lay.colShift = 4 := by simp [MatrixTileSpec.colShift, hCols]
+  have hebS : lay.elemByteShift = 2 := by simp [MatrixTileSpec.elemByteShift, hEb]
+  have hfS : lay.fragStrideShift = 3 := by simp [MatrixTileSpec.fragStrideShift, hFs]
+  have ⟨hPowNw, hLogNw, _⟩ := pow2_props_le16 ⟨NW, by omega⟩ hNwPow
+  have ⟨hPowDiv, hLogDiv, hDivMod⟩ := pow2_props_le16 ⟨lay.waveRowDiv, by omega⟩ hDivPow
+  have ⟨hPowWr, hLogWr, _⟩ := pow2_props_le16 ⟨lay.waveRowsPerWave, by omega⟩ hWrowPow
+  have ⟨hPowWc, hLogWc, _⟩ := pow2_props_le16 ⟨lay.waveColsPerWave, by omega⟩ hWcolPow
+  dsimp only at hPowNw hLogNw hPowDiv hLogDiv hPowWr hLogWr hPowWc hLogWc hDivMod
+  have hCtaShLt : Nat.log2 NW + 4 < 32 := by omega
+  have hLogDivLt : Nat.log2 lay.waveRowDiv < 32 := by omega
+  have hLogWrLt : Nat.log2 lay.waveRowsPerWave < 32 := by omega
+  have hLogWcLt : Nat.log2 lay.waveColsPerWave < 32 := by omega
+  have h2CtaSh : 2 ^ (Nat.log2 NW + 4) = 16 * NW := by
+    rw [Nat.pow_add, hPowNw, show (2 ^ 4 : Nat) = 16 by decide, Nat.mul_comm]
+  have hWdivMod := hDivMod ⟨w.val, by omega⟩
+  dsimp only
+  -- 1. sBase -> s[36] = ofNat 32 (4 * (16 * NW * wgY * ld + 16 * NW * wgX))
+  set st1 := execStraightRO
+    (.seq (.letScalar 36 (.shl (Nat.log2 NW + 4)) 3 0)
+    (.seq (.letScalar 36 .mul 36 ldSgpr)
+    (.seq (.letScalar 37 (.shl (Nat.log2 NW + 4)) 2 0)
+    (.seq (.letScalar 36 .add 36 37)
+          (.letScalar 36 (.shl 2) 36 0))))) st₀
+  have hSt1 : st1.vgprs = st₀.vgprs ∧
+      st1.sgprs 36 = BitVec.ofNat 32 (4 * (16 * NW * wgY * ld + 16 * NW * wgX)) ∧
+      (∀ s, s ≤ 35 ∨ 40 ≤ s → st1.sgprs s = st₀.sgprs s) := by
+    dsimp only [st1]
+    simp only [execStraightRO_seq, execStraightRO_letScalar_shl, execStraightRO_letScalar_mul,
+      execStraightRO_letScalar_add]
+    dsimp only [execBvInstr]
+    refine ⟨rfl, ?_, fun s hs => by
+      rw [bvSetIdx_of_ne _ _ (by omega : s ≠ 36), bvSetIdx_of_ne _ _ (by omega : s ≠ 36),
+        bvSetIdx_of_ne _ _ (by omega : s ≠ 37), bvSetIdx_of_ne _ _ (by omega : s ≠ 36),
+        bvSetIdx_of_ne _ _ (by omega : s ≠ 36)]⟩
+    simp only [ldSgpr, bvSetIdx_same,
+      bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37),
+      bvSetIdx_of_ne _ _ (by decide : (2 : Nat) ≠ 36),
+      bvSetIdx_of_ne _ _ (by decide : (3 : Nat) ≠ 36),
+      bvSetIdx_of_ne _ _ (by decide : (3 : Nat) ≠ 37),
+      bvSetIdx_of_ne _ _ (by omega : 20 + ldParamId % 16 ≠ 36),
+      bvSetIdx_of_ne _ _ (by omega : 20 + ldParamId % 16 ≠ 37),
+      hWgX, hWgY, hLd, bv32_shl_nat_eq hCtaShLt, bv32_shl_nat_eq (by decide : 2 < 32),
+      h2CtaSh, show (2 ^ 2 : Nat) = 4 by decide, ← BitVec.ofNat_mul, ← BitVec.ofNat_add]
+    congr 1; ring
+  have hsLd1 : st1.sgprs ldSgpr = BitVec.ofNat 32 ld := by
+    rw [hSt1.2.2 ldSgpr (Or.inl (by omega)), hLd]
+  have hs36_1 : st1.sgprs 36 = BitVec.ofNat 32 (4 * (16 * NW * wgY * ld + 16 * NW * wgX)) := hSt1.2.1
+  have hv0_1 : ∀ l : Fin 32, st1.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) := fun l => by
+    rw [hSt1.1, hV0 l]
+  -- 2. Compute v[6] = waveGridRow w.val lay in part 1, then v[4], v[5], v[7]
+  set st2a := execStraightRO
+    (.seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .shr [.imm (Nat.log2 lay.waveRowDiv), .reg (GRegSpan.v 7 1)] 0)
+          (.valuOp (GRegSpan.v 6 1) .shl [.imm (Nat.log2 lay.waveRowsPerWave), .reg (GRegSpan.v 6 1)] 0))) st1
+  have hSt2a : st2a.sgprs = st1.sgprs ∧
+      (∀ l : Fin 32, st2a.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2a.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st2a.vgprs l 7 = BitVec.ofNat 32 w.val) ∧
+      (∀ l : Fin 32, st2a.vgprs l 6 = BitVec.ofNat 32 (lay.waveRowsPerWave * (w.val / lay.waveRowDiv))) := by
+    dsimp only [st2a]
+    simp only [execStraightRO_seq, execStraightRO_valuOp]
+    dsimp only [execBvInstr]
+    simp only [bvWriteSpanDwords_vgpr1]
+    refine ⟨trivial, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+    · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt1.1]
+    · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt1.1]
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+        Nat.add_zero]
+      rw [hv0_1 l]
+      simpa using (bv32_lane_w_split (w := w.val) (by omega) l.isLt).1
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+        Nat.add_zero]
+      rw [hv0_1 l]
+      have hWsplit := (bv32_lane_w_split (w := w.val) (by omega) l.isLt).1
+      have hDivEq : (BitVec.ofNat 32 w.val >>> ((BitVec.ofNat 32 (Nat.log2 lay.waveRowDiv)).toNat &&& 31)) =
+          BitVec.ofNat 32 (w.val / lay.waveRowDiv) := by
+        have hMod : (BitVec.ofNat 32 (Nat.log2 lay.waveRowDiv)).toNat &&& 31 = Nat.log2 lay.waveRowDiv &&& 31 := by
+          rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : Nat.log2 lay.waveRowDiv < 2 ^ 32)]
+        rw [hMod]; exact hWdivMod.1
+      rw [hWsplit, hDivEq, bv32_ofNat_shl_eq hLogWrLt, hPowWr, Nat.mul_comm]
+  let addSubRow := if lay.subTileRow == 0 then GStmt.skip
+    else .valuOp (GRegSpan.v 6 1) .add [.imm lay.subTileRow, .reg (GRegSpan.v 6 1)] 0
+  set st2b := execStraightRO addSubRow st2a
+  have hSt2b : st2b.sgprs = st1.sgprs ∧
+      (∀ l : Fin 32, st2b.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2b.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st2b.vgprs l 7 = BitVec.ofNat 32 w.val) ∧
+      (∀ l : Fin 32, st2b.vgprs l 6 = BitVec.ofNat 32 (waveGridRow w.val lay)) := by
+    by_cases hsr : lay.subTileRow = 0
+    · have hEq : st2b = st2a := by simp [st2b, addSubRow, hsr]
+      rw [hEq]
+      exact ⟨hSt2a.1, hSt2a.2.1, hSt2a.2.2.1, hSt2a.2.2.2.1, fun l => by
+        simpa [waveGridRow, hsr] using hSt2a.2.2.2.2 l⟩
+    · have hB : (lay.subTileRow == 0) = false := beq_false_of_ne hsr
+      dsimp only [st2b]
+      simp only [addSubRow, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+      dsimp only [execBvInstr]
+      simp only [bvWriteSpanDwords_vgpr1]
+      refine ⟨hSt2a.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_⟩
+      · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6), hSt2a.2.1 l]
+      · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6), hSt2a.2.2.1 l r hr]
+      · rw [bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6), hSt2a.2.2.2.1 l]
+      · simp only [bvSetLaneReg_same, bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+          List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+          Nat.add_zero]
+        rw [hSt2a.2.2.2.2 l, ← BitVec.ofNat_add]
+        simp only [waveGridRow, Nat.add_comm]
+  set st2c := execStraightRO
+    (.seq (.valuOp (GRegSpan.v 6 1) .shl [.imm 4, .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm 4, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm (lay.waveRowDiv - 1), .reg (GRegSpan.v 7 1)] 0)
+          (.valuOp (GRegSpan.v 7 1) .shl [.imm (Nat.log2 lay.waveColsPerWave), .reg (GRegSpan.v 7 1)] 0))))))) st2b
+  have hSt2c : st2c.sgprs = st1.sgprs ∧
+      (∀ l : Fin 32, st2c.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2c.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st2c.vgprs l 5 = BitVec.ofNat 32 l.val) ∧
+      (∀ l : Fin 32, st2c.vgprs l 4 = BitVec.ofNat 32 ((16 * waveGridRow w.val lay + l.val / 16) * ld)) ∧
+      (∀ l : Fin 32, st2c.vgprs l 7 = BitVec.ofNat 32 (lay.waveColsPerWave * (w.val % lay.waveRowDiv))) := by
+    have hv0_2b : ∀ l, st2b.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) := fun l => by
+      rw [hSt2b.2.1 l, hV0 l]
+    have hsLd2b : st2b.sgprs ldSgpr = BitVec.ofNat 32 ld := by rw [hSt2b.1]; exact hsLd1
+    dsimp only [st2c]
+    simp only [execStraightRO_seq, execStraightRO_valuOp]
+    dsimp only [execBvInstr]
+    simp only [bvWriteSpanDwords_vgpr1]
+    refine ⟨hSt2b.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_, fun l => ?_⟩
+    · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6), hSt2b.2.1 l]
+    · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 6), hSt2b.2.2.1 l r hr]
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+        Nat.add_zero]
+      rw [hv0_2b l]
+      simpa using (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 6),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s, GRegSpan.base,
+        GRegSpan.kind, Nat.add_zero]
+      have hLdiv16 : (BitVec.ofNat 32 l.val >>> ((BitVec.ofNat 32 4).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 16) :=
+        (by decide : ∀ x : Fin 32, (BitVec.ofNat 32 x.val >>> ((BitVec.ofNat 32 4).toNat &&& 31)) = BitVec.ofNat 32 (x.val / 16)) l
+      rw [hsLd2b, hSt2b.2.2.2.2 l, hv0_2b l,
+        (bv32_lane_w_split (w := w.val) (by omega) l.isLt).2,
+        bv32_ofNat_shl_eq (by decide : 4 < 32), show (2 ^ 4 : Nat) = 16 by decide,
+        hLdiv16, ← BitVec.ofNat_add, ← BitVec.ofNat_mul]
+      congr 1; ring
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 6),
+        bvSetLaneReg_of_ne _ _ (by decide : (6 : Nat) ≠ 7),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+        Nat.add_zero]
+      rw [hSt2b.2.2.2.1 l, hWdivMod.2, bv32_ofNat_shl_eq hLogWcLt, hPowWc, Nat.mul_comm]
+  let addSubCol := if lay.subTileCol == 0 then GStmt.skip
+    else .valuOp (GRegSpan.v 7 1) .add [.imm lay.subTileCol, .reg (GRegSpan.v 7 1)] 0
+  set st2d := execStraightRO addSubCol st2c
+  have hSt2d : st2d.sgprs = st1.sgprs ∧
+      (∀ l : Fin 32, st2d.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2d.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st2d.vgprs l 5 = BitVec.ofNat 32 l.val) ∧
+      (∀ l : Fin 32, st2d.vgprs l 4 = BitVec.ofNat 32 ((16 * waveGridRow w.val lay + l.val / 16) * ld)) ∧
+      (∀ l : Fin 32, st2d.vgprs l 7 = BitVec.ofNat 32 (waveGridCol w.val lay)) := by
+    by_cases hsc : lay.subTileCol = 0
+    · have hEq : st2d = st2c := by simp [st2d, addSubCol, hsc]
+      rw [hEq]
+      exact ⟨hSt2c.1, hSt2c.2.1, hSt2c.2.2.1, hSt2c.2.2.2.1, hSt2c.2.2.2.2.1, fun l => by
+        simpa [waveGridCol, hsc] using hSt2c.2.2.2.2.2 l⟩
+    · have hB : (lay.subTileCol == 0) = false := beq_false_of_ne hsc
+      dsimp only [st2d]
+      simp only [addSubCol, hB, Bool.false_eq_true, ↓reduceIte, execStraightRO_valuOp]
+      dsimp only [execBvInstr]
+      simp only [bvWriteSpanDwords_vgpr1]
+      refine ⟨hSt2c.1, fun l => ?_, fun l r hr => ?_, fun l => ?_, fun l => ?_, fun l => ?_⟩
+      · rw [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt2c.2.1 l]
+      · rw [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt2c.2.2.1 l r hr]
+      · rw [bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7), hSt2c.2.2.2.1 l]
+      · rw [bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7), hSt2c.2.2.2.2.1 l]
+      · simp only [bvSetLaneReg_same, bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+          List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.base, GRegSpan.kind,
+          Nat.add_zero]
+        rw [hSt2c.2.2.2.2.2 l, ← BitVec.ofNat_add]
+        simp only [waveGridCol, Nat.add_comm]
+  set st2e := execStraightRO
+    (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 4, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.imm 15, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))) st2d
+  have hs36_2d : st2d.sgprs 36 = BitVec.ofNat 32 (4 * (16 * NW * wgY * ld + 16 * NW * wgX)) := by
+    rw [hSt2d.1]; exact hs36_1
+  have hSt2e : st2e.sgprs = st1.sgprs ∧
+      (∀ l : Fin 32, st2e.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st2e.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st2e.vgprs l 4 = BitVec.ofNat 32 (matStoreWgByteOff wgX wgY NW ld 0 lay w l)) := by
+    dsimp only [st2e]
+    simp only [execStraightRO_seq, execStraightRO_valuOp]
+    dsimp only [execBvInstr]
+    simp only [bvWriteSpanDwords_vgpr1]
+    refine ⟨hSt2d.1, fun l => ?_, fun l r hr => ?_, fun l => ?_⟩
+    · simp only [bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 7), hSt2d.2.1 l]
+    · simp only [bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by omega : r ≠ 7), hSt2d.2.2.1 l r hr]
+    · simp only [bvSetLaneReg_same,
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 5),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (4 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 4),
+        bvSetLaneReg_of_ne _ _ (by decide : (5 : Nat) ≠ 7),
+        bvSetLaneReg_of_ne _ _ (by decide : (7 : Nat) ≠ 5),
+        bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
+        List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s, GRegSpan.base,
+        GRegSpan.kind, Nat.add_zero]
+      have hLmod16 : (BitVec.ofNat 32 15 &&& BitVec.ofNat 32 l.val) = BitVec.ofNat 32 (l.val % 16) :=
+        (by decide : ∀ x : Fin 32, (BitVec.ofNat 32 15 &&& BitVec.ofNat 32 x.val) = BitVec.ofNat 32 (x.val % 16)) l
+      rw [hs36_2d, hSt2d.2.2.2.1 l, hSt2d.2.2.2.2.1 l, hSt2d.2.2.2.2.2 l, hLmod16,
+        bv32_ofNat_shl_eq (by decide : 4 < 32), show (2 ^ 4 : Nat) = 16 by decide,
+        ← BitVec.ofNat_add, ← BitVec.ofNat_add, bv32_ofNat_shl_eq (by decide : 2 < 32),
+        show (2 ^ 2 : Nat) = 4 by decide, ← BitVec.ofNat_add]
+      congr 1; simp only [matStoreWgByteOff, wmmaRowOf, wmmaColOf]; ring
+  set st3 := execStraightRO (.letScalar 37 (.shl 3) ldSgpr 0) st2e
+  have hSt3 : (∀ s, s ≤ 35 ∨ 40 ≤ s → st3.sgprs s = st₀.sgprs s) ∧
+      st3.sgprs 37 = BitVec.ofNat 32 (8 * ld) ∧
+      (∀ l : Fin 32, st3.vgprs l 0 = st₀.vgprs l 0) ∧
+      (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → st3.vgprs l r = st₀.vgprs l r) ∧
+      (∀ l : Fin 32, st3.vgprs l 4 = BitVec.ofNat 32 (matStoreWgByteOff wgX wgY NW ld 0 lay w l)) := by
+    dsimp only [st3]
+    simp only [execStraightRO_letScalar_shl]
+    dsimp only [execBvInstr]
+    refine ⟨fun s hs => ?_, ?_, hSt2e.2.1, hSt2e.2.2.1, hSt2e.2.2.2⟩
+    · rw [bvSetIdx_of_ne _ _ (by omega : s ≠ 37), hSt2e.1, hSt1.2.2 s hs]
+    · rw [bvSetIdx_same, hSt2e.1, hsLd1, bv32_shl_nat_eq (by decide : 3 < 32),
+        show (2 ^ 3 : Nat) = 8 by decide, Nat.mul_comm]
+  have hFull : execStraightRO (emitMatrixStoreAddrSpec lay ldParamId) st₀ = st3 := by
+    unfold emitMatrixStoreAddrSpec
+    simp only [hCta, show ¬ NW ≤ 1 by omega, ↓reduceIte, hCols, show (16 - 1 : Nat) = 15 by decide,
+      hrS, hcS, hebS, hfS, ldSgpr]
+    simp only [st3, st2e, addSubCol, st2d, st2c, addSubRow, st2b, st2a, st1, execStraightRO_seq, ldSgpr]
+  rw [hFull]; exact hSt3
+
+private lemma emitStoreMatrixElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ 8)
+    (accBase tid ld perStoreElems perStoreTx : Nat) (lay : MatrixTileSpec)
+    (hTid : tid < hk.tensors.length) (hAccBase : 8 ≤ accBase)
+    (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave) (hDivPos : 0 < lay.waveRowDiv)
+    (hColBound : ∀ w : Fin NW, ∀ wgX : Nat, True → True) :
+    ∀ (n i : Nat) (_ : i + n ≤ 8) (hst : HWgMatrixState NW) (bv₀ : BvWorkgroupState NW 32)
+      (accVals : Fin NW → Fin 32 → Nat → BitVec 32),
+      HWgMatrixMatchesBv hk NW ptrs u32s hst bv₀ →
+      (∀ w : Fin NW, 16 * (NW * hst.wgX + waveGridCol w.val lay) + 16 ≤ ld) →
+      (∀ w : Fin NW, ∀ l : Fin 32, ∀ e : Nat, i ≤ e → e < i + n →
+        (bv₀.waves w).vgprs l (accBase + e) = accVals w l e) →
+      (∀ w : Fin NW, (bv₀.waves w).sgprs 37 = BitVec.ofNat 32 (8 * ld)) →
+      (∀ w : Fin NW, ∀ l : Fin 32, (bv₀.waves w).vgprs l 4 =
+        BitVec.ofNat 32 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l)) →
+      (∀ w : Fin NW, 4 * ((16 * (NW * hst.wgY + waveGridRow w.val lay) + 16) * ld +
+                           (16 * (NW * hst.wgX + waveGridCol w.val lay) + 16)) < 2 ^ 32) →
+      BvWgGStmtWP (emitStoreMatrixElemsAux accBase (physPtrSaddr tid) 37 perStoreElems perStoreTx i n) bv₀
+        (fun bvF =>
+          HWgMatrixMatchesBv hk NW ptrs u32s
+            { hst with
+              hbm := (List.range n).foldl (fun cur k =>
+                (List.finRange NW).foldl
+                  (fun curW w => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld (i + k) lay w
+                    (fun l => accVals w l (i + k)))
+                  cur) hst.hbm } bvF)
+  | 0, _, _, hst, bv₀, _, hMatch, _, _, _, _, _ => by
+      simpa [emitStoreMatrixElemsAux] using BvWgGStmtWP.skip bv₀ hMatch
+  | n + 1, i, hi, hst, bv₀, accVals, hMatch, hColB, hAcc, hs37, hv4, hBound => by
+      have hiLt : i < 8 := by omega
+      let OwnedHbm : Fin NW → BitVec 64 → Prop := fun w a =>
+        ∃ l : Fin 32, a = hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l)
+      let privOut : Fin NW → BvWavePriv 32 := fun w =>
+        privOfWaveState (execBvInstr (.globalStore .b32 (GRegSpan.v (accBase + i) 1) 4 (physPtrSaddr tid) 0) (waveView bv₀ w))
+      let hbmOut : Fin NW → BitVec 64 → BitVec 32 := fun w =>
+        matStoreWgWaveEleHbm hst.hbm (hst.ptrs tid) hst.wgX hst.wgY ld i lay w (fun l => accVals w l i)
+      have hDisj : ∀ w₁ w₂ a, w₁ ≠ w₂ → OwnedHbm w₁ a → ¬ OwnedHbm w₂ a := by
+        rintro w₁ w₂ a hne ⟨l₁, rfl⟩ ⟨l₂, heq⟩
+        have hOff1 := lt_trans (matStoreWgWaveEleHbm_lt64 l₁ hiLt (hBound w₁)) (by decide : 2 ^ 32 < 2 ^ 64)
+        have hOff2 := lt_trans (matStoreWgWaveEleHbm_lt64 l₂ hiLt (hBound w₂)) (by decide : 2 ^ 32 < 2 ^ 64)
+        have hNat := bv64_add_ofNat_inj_wg hOff1 hOff2 heq
+        exact hne (matStoreWgByteOff_inj hst.wgX hst.wgY NW ld lay hColB hBound hRowPos hColPos hDivPos hiLt hiLt hNat).1
+      have hStoreStep : BvWgGStmtWP
+          (.globalStore (GRegSpan.v (accBase + i) 1) 4 (physPtrSaddr tid) 0 .b32 perStoreTx perStoreElems) bv₀
+          (fun bv1 =>
+            HWgMatrixMatchesBv hk NW ptrs u32s
+              { hst with
+                hbm := (List.finRange NW).foldl
+                  (fun curW w => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w
+                    (fun l => accVals w l i))
+                  hst.hbm } bv1 ∧
+            (∀ w : Fin NW, (bv1.waves w).sgprs 37 = BitVec.ofNat 32 (8 * ld)) ∧
+            (∀ w : Fin NW, ∀ l : Fin 32, (bv1.waves w).vgprs l 4 =
+              BitVec.ofNat 32 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l))) := by
+        refine .hbmWriteAtomic bv₀ OwnedHbm privOut hbmOut rfl rfl hDisj ?_ ?_
+        · intro w hbmCur hAgree
+          refine .atomic { waveView bv₀ w with hbm := hbmCur } rfl rfl ?_
+          dsimp only [execBvInstr, matStoreWgWaveEleHbm]
+          have hPtrL : ∀ l : Fin 32,
+              bvAddr64 ((bv₀.waves w).sgprs (physPtrSaddr tid)) ((bv₀.waves w).sgprs (physPtrSaddr tid + 1)) +
+                BitVec.ofNat 64 0 + ((bv₀.waves w).vgprs l 4).zeroExtend 64 =
+              hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l) := by
+            intro l
+            rw [hMatch.ptrs_eq w tid hTid, hMatch.ptrs_st, BitVec.add_zero, hv4 w l]
+            congr 1
+            have h32 := matStoreWgWaveEleHbm_lt64 l hiLt (hBound w)
+            have h64 := lt_trans h32 (by decide : 2 ^ 32 < 2 ^ 64)
+            apply BitVec.eq_of_toNat_eq
+            rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+              Nat.mod_eq_of_lt h32, Nat.mod_eq_of_lt h64]
+          have hValsWL : ∀ l : Fin 32,
+              bvReadSpanDword { waveView bv₀ w with hbm := hbmCur } (GRegSpan.v (accBase + i) 1) l 0 =
+                accVals w l i := fun l => by
+            simp only [bvReadSpanDword, GRegSpan.v, Nat.add_zero, waveView]
+            exact hAcc w l i (le_refl _) (by omega)
+          refine ⟨rfl, fun a hna => ?_, ?_, fun a ⟨l0, ha⟩ => ?_⟩
+          · simp only [bvWriteLanesWidth_b32, bvWriteLanes, waveView, hPtrL]
+            have hnone : (List.finRange 32).find? (fun l =>
+                hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l) == a) = none := by
+              rw [List.find?_eq_none]
+              intro l _ heq; simp only [beq_iff_eq] at heq
+              exact hna ⟨l, heq.symm⟩
+            rw [hnone]
+          · simp [privOut, execBvInstr, privOfWaveState, waveView]
+          · have hIn1 : ∀ b0 : BitVec 64 → BitVec 32,
+                bvWriteLanesWidth .b32 b0
+                  (fun l => hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l))
+                  (fun l _ => accVals w l i) a = accVals w l0 i := by
+              intro b0
+              simp only [bvWriteLanesWidth_b32, bvWriteLanes]
+              cases hfind : (List.finRange 32).find? (fun l =>
+                  hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l) == a) with
+              | none =>
+                  exfalso
+                  have hfl := (List.find?_eq_none.mp hfind) l0 (List.mem_finRange l0)
+                  simp [ha] at hfl
+              | some lFound =>
+                  have hPred : hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w lFound) = a := by
+                    simpa using List.find?_some hfind
+                  have hOff1 := lt_trans (matStoreWgWaveEleHbm_lt64 lFound hiLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+                  have hOff2 := lt_trans (matStoreWgWaveEleHbm_lt64 l0 hiLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+                  have hNat := bv64_add_ofNat_inj_wg hOff1 hOff2 (hPred.trans ha)
+                  have hLeq := (matStoreWgByteOff_inj hst.wgX hst.wgY NW ld lay hColB hBound hRowPos hColPos hDivPos
+                    hiLt hiLt hNat).2.2
+                  subst hLeq; rfl
+            simp only [bvWriteLanesWidth_b32]
+            simp only [hValsWL]
+            simp only [waveView, hPtrL]
+            simpa [hbmOut, matStoreWgWaveEleHbm] using (hIn1 hbmCur).trans (hIn1 hst.hbm).symm
+        · intro outHbm hIn hOut
+          let merged := (List.finRange NW).foldl
+            (fun curW w => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w (fun l => accVals w l i))
+            hst.hbm
+          have hMergedEq : outHbm = merged := by
+            funext a
+            by_cases hOwn : ∃ w : Fin NW, OwnedHbm w a
+            · rcases hOwn with ⟨w, hw⟩
+              rw [hIn w a hw]
+              have hW : ∀ (ws : List (Fin NW)) (c0 : BitVec 64 → BitVec 32),
+                  ws.Nodup → w ∈ ws →
+                  ws.foldl (fun curW w' => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w' (fun l => accVals w' l i)) c0 a =
+                    hbmOut w a := by
+                intro ws c0 hnd hmem
+                induction ws generalizing c0 with
+                | nil => simp at hmem
+                | cons x rest ih =>
+                    have ⟨hxns, hnr⟩ := List.nodup_cons.mp hnd
+                    simp only [List.foldl_cons, List.mem_cons] at hmem ⊢
+                    rcases hmem with rfl | hr
+                    · suffices hrest : ∀ (ys : List (Fin NW)) (c1 : BitVec 64 → BitVec 32),
+                          w ∉ ys → ys.foldl (fun curW w' => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w' (fun l => accVals w' l i)) c1 a = c1 a by
+                        rw [hrest rest _ hxns]
+                        rcases hw with ⟨l0, ha⟩
+                        have hIn1 : ∀ b0 : BitVec 64 → BitVec 32,
+                            bvWriteLanesWidth .b32 b0
+                              (fun l => hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l))
+                              (fun l _ => accVals w l i) a = accVals w l0 i := by
+                          intro b0
+                          simp only [bvWriteLanesWidth_b32, bvWriteLanes]
+                          cases hfind : (List.finRange 32).find? (fun l =>
+                              hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w l) == a) with
+                          | none =>
+                              exfalso
+                              have hfl := (List.find?_eq_none.mp hfind) l0 (List.mem_finRange l0)
+                              simp [ha] at hfl
+                          | some lFound =>
+                              have hPred : hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay w lFound) = a := by
+                                simpa using List.find?_some hfind
+                              have hOff1 := lt_trans (matStoreWgWaveEleHbm_lt64 lFound hiLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+                              have hOff2 := lt_trans (matStoreWgWaveEleHbm_lt64 l0 hiLt (hBound w)) (by decide : 2 ^ 32 < 2 ^ 64)
+                              have hNat := bv64_add_ofNat_inj_wg hOff1 hOff2 (hPred.trans ha)
+                              have hLeq := (matStoreWgByteOff_inj hst.wgX hst.wgY NW ld lay hColB hBound hRowPos hColPos hDivPos
+                                hiLt hiLt hNat).2.2
+                              subst hLeq; rfl
+                        simpa [hbmOut, matStoreWgWaveEleHbm] using (hIn1 c0).trans (hIn1 hst.hbm).symm
+                      intro ys c1 hny
+                      induction ys generalizing c1 with
+                      | nil => rfl
+                      | cons y yr ihy =>
+                          simp only [List.foldl_cons]
+                          rw [ihy _ (fun hy => hny (List.mem_cons_of_mem y hy))]
+                          have hne : y ≠ w := fun heq => hny (heq ▸ List.mem_cons_self)
+                          have hnoty := hDisj w y a hne.symm hw
+                          simp only [matStoreWgWaveEleHbm, bvWriteLanesWidth_b32, bvWriteLanes]
+                          have hnone : (List.finRange 32).find? (fun l =>
+                              hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay y l) == a) = none := by
+                            rw [List.find?_eq_none]; intro l _ heq; simp only [beq_iff_eq] at heq; exact hnoty ⟨l, heq.symm⟩
+                          rw [hnone]
+                    · exact ih _ hnr hr
+              simpa using (hW (List.finRange NW) hst.hbm (List.nodup_finRange NW) (List.mem_finRange w)).symm
+            · have hNo : ∀ w : Fin NW, ¬ OwnedHbm w a := fun w hw => hOwn ⟨w, hw⟩
+              rw [hOut a hNo, hMatch.hbm_eq]
+              suffices hU : ∀ (ws : List (Fin NW)) (c0 : BitVec 64 → BitVec 32),
+                  (∀ w ∈ ws, ¬ OwnedHbm w a) →
+                  ws.foldl (fun curW w' => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w' (fun l => accVals w' l i)) c0 a = c0 a by
+                exact (hU (List.finRange NW) hst.hbm (fun w _ => hNo w)).symm
+              intro ws c0 hnw
+              induction ws generalizing c0 with
+              | nil => rfl
+              | cons x rest ih =>
+                  simp only [List.foldl_cons]
+                  rw [ih _ (fun z hz => hnw z (List.mem_cons_of_mem x hz))]
+                  simp only [matStoreWgWaveEleHbm, bvWriteLanesWidth_b32, bvWriteLanes]
+                  have hnone : (List.finRange 32).find? (fun l =>
+                      hst.ptrs tid + BitVec.ofNat 64 (matStoreWgByteOff hst.wgX hst.wgY NW ld i lay x l) == a) = none := by
+                    rw [List.find?_eq_none]; intro l _ heq; simp only [beq_iff_eq] at heq
+                    exact hnw x List.mem_cons_self ⟨l, heq.symm⟩
+                  rw [hnone]
+          have hPrivEq : ∀ w : Fin NW, privOut w = bv₀.waves w := fun w => by
+            simp [privOut, execBvInstr, privOfWaveState, waveView]
+          refine ⟨?_, fun w => ?_, fun w l => ?_⟩
+          · refine
+              { hbm_eq := hMergedEq
+                lds_eq := hMatch.lds_eq
+                wgX_eq := fun w => by dsimp only; rw [hPrivEq w]; exact hMatch.wgX_eq w
+                wgY_eq := fun w => by dsimp only; rw [hPrivEq w]; exact hMatch.wgY_eq w
+                ptrs_eq := fun w idx hidx => by dsimp only; rw [hPrivEq w]; exact hMatch.ptrs_eq w idx hidx
+                u32s_eq := fun w j hj => by dsimp only; rw [hPrivEq w]; exact hMatch.u32s_eq w j hj
+                loopIters_eq := fun w id hid => by dsimp only; rw [hPrivEq w]; exact hMatch.loopIters_eq w id hid
+                loopLims_eq := fun w id hid => by dsimp only; rw [hPrivEq w]; exact hMatch.loopLims_eq w id hid
+                lane_eq := fun w l => by dsimp only; rw [hPrivEq w]; exact hMatch.lane_eq w l
+                vregs_eq := fun w l r hr => by dsimp only; rw [hPrivEq w]; exact hMatch.vregs_eq w l r hr
+                ptrs_st := hMatch.ptrs_st
+                u32s_st := hMatch.u32s_st }
+          · simp only; rw [hPrivEq w]; exact hs37 w
+          · simp only; rw [hPrivEq w]; exact hv4 w l
+      cases n with
+      | zero =>
+          simpa [emitStoreMatrixElemsAux, List.range_one, List.foldl_cons, List.foldl_nil] using
+            .mono hStoreStep (fun bv1 h1 => h1.1)
+      | succ k =>
+          refine .seq _ _ hStoreStep ?_
+          intro bv1 ⟨hm1, hs37_1, hv4_1⟩
+          let addStmt := GStmt.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 37 1), .reg (GRegSpan.v 4 1)] 0
+          refine .seq _ _ (bvWgGStmtWP_lift_ro (s := addStmt) rfl bv1) ?_
+          intro bv2 hbv2; subst hbv2
+          have hAddSh := fun w => execStraightRO_preserves_shared (s := addStmt) rfl (waveView bv1 w)
+          have hView2 : ∀ w : Fin NW,
+              waveView { bv1 with waves := fun w => privOfWaveState (execStraightRO addStmt (waveView bv1 w)) } w =
+                execStraightRO addStmt (waveView bv1 w) :=
+            waveView_with_waves_eq bv1 _ (fun w => (hAddSh w).1) (fun w => (hAddSh w).2.1) (fun w => (hAddSh w).2.2)
+          have hMatch2 : HWgMatrixMatchesBv hk NW ptrs u32s
+              { hst with
+                hbm := (List.finRange NW).foldl
+                  (fun curW w => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w
+                    (fun l => accVals w l i))
+                  hst.hbm }
+              { bv1 with waves := fun w => privOfWaveState (execStraightRO addStmt (waveView bv1 w)) } :=
+            { hbm_eq := hm1.hbm_eq
+              lds_eq := hm1.lds_eq
+              wgX_eq := fun w => by
+                simp only [waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+                exact hm1.wgX_eq w
+              wgY_eq := fun w => by
+                simp only [waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+                exact hm1.wgY_eq w
+              ptrs_eq := fun w idx hidx => by
+                simp only [waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+                exact hm1.ptrs_eq w idx hidx
+              u32s_eq := fun w j hj => by
+                simp only [waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+                exact hm1.u32s_eq w j hj
+              loopIters_eq := fun w id hid => by
+                simp only [waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+                exact hm1.loopIters_eq w id hid
+              loopLims_eq := fun w id hid => by
+                simp only [waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+                exact hm1.loopLims_eq w id hid
+              lane_eq := fun w l => by
+                simp only [addStmt, waves_privOf_vgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr,
+                  bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ (by decide : (0 : Nat) ≠ 4), waveView]
+                exact hm1.lane_eq w l
+              vregs_eq := fun w l r hr => by
+                simp only [addStmt, waves_privOf_vgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr,
+                  bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ (by omega : r ≠ 4), waveView]
+                exact hm1.vregs_eq w l r hr
+              ptrs_st := hm1.ptrs_st
+              u32s_st := hm1.u32s_st }
+          have hAcc2 : ∀ w l e, i + 1 ≤ e → e < i + 1 + (k + 1) →
+              ({ bv1 with waves := fun w => privOfWaveState (execStraightRO addStmt (waveView bv1 w)) }.waves w).vgprs l
+                (accBase + e) = accVals w l e := fun w l e he1 he2 => by
+            simp only [addStmt, waves_privOf_vgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr,
+              bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ (by omega : accBase + e ≠ 4), waveView]
+            rw [hm1.vregs_eq w l _ (by omega), ← hMatch.vregs_eq w l _ (by omega), hAcc w l e (by omega) (by omega)]
+          have hs37_2 : ∀ w : Fin NW,
+              ({ bv1 with waves := fun w => privOfWaveState (execStraightRO addStmt (waveView bv1 w)) }.waves w).sgprs 37 =
+                BitVec.ofNat 32 (8 * ld) := fun w => by
+            simp only [addStmt, waves_privOf_sgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr, waveView]
+            exact hs37_1 w
+          have hv4_2 : ∀ w : Fin NW, ∀ l : Fin 32,
+              ({ bv1 with waves := fun w => privOfWaveState (execStraightRO addStmt (waveView bv1 w)) }.waves w).vgprs l 4 =
+                BitVec.ofNat 32 (matStoreWgByteOff hst.wgX hst.wgY NW ld (i + 1) lay w l) := fun w l => by
+            simp only [addStmt, waves_privOf_vgprs, privOfWaveState, execStraightRO_valuOp, execBvInstr,
+              bvWriteSpanDwords_vgpr1, bvSetLaneReg_same]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              GRegSpan.v, GRegSpan.s, GRegSpan.base, GRegSpan.kind, Nat.add_zero, waveView]
+            rw [hs37_1 w, hv4_1 w l, ← BitVec.ofNat_add]
+            congr 1; simp only [matStoreWgByteOff, wmmaRowOf]; ring
+          have hIh := emitStoreMatrixElemsAux_wg_loop_wp hk ptrs u32s hPtrLen accBase tid ld
+            perStoreElems perStoreTx lay hTid hAccBase hRowPos hColPos hDivPos hColBound (k + 1) (i + 1) (by omega)
+            { hst with
+              hbm := (List.finRange NW).foldl
+                (fun curW w => matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld i lay w
+                  (fun l => accVals w l i))
+                hst.hbm }
+            _ accVals hMatch2 hColB hAcc2 hs37_2 hv4_2 hBound
+          refine .mono hIh ?_
+          intro bvF hMF
+          have hRange : (List.range (k + 2)).map (fun t => i + t) =
+              i :: (List.range (k + 1)).map (fun t => i + 1 + t) := by
+            rw [List.range_succ_eq_map, List.map_cons, List.map_map, Nat.add_zero]
+            congr 1; apply List.map_congr_left; intro t _; simp only [Function.comp_def]; omega
+          let waveStep := fun cur e =>
+            (List.finRange NW).foldl (fun curW w =>
+              matStoreWgWaveEleHbm curW (hst.ptrs tid) hst.wgX hst.wgY ld e lay w (fun l => accVals w l e)) cur
+          have hEqHbm :
+              (List.range (k + 1)).foldl (fun cur m => waveStep cur (i + 1 + m)) (waveStep hst.hbm i) =
+              (List.range (k + 2)).foldl (fun cur m => waveStep cur (i + m)) hst.hbm := by
+            have hCong := congrArg (List.foldl waveStep hst.hbm) hRange
+            simpa [List.foldl_map, List.foldl_cons, waveStep] using hCong.symm
+          dsimp only at hMF ⊢
+          rw [hEqHbm] at hMF
+          exact hMF
+
+-- ===========================================================================
+-- 5. Structural Multi-Wave Statement Refinement & Top-Level `BvWgExec`
+-- ===========================================================================
+
+private lemma hWriteSpan_eq_read {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32}
+    {hst : HWgMatrixState NW} {bv : BvWorkgroupState NW 32} (h : HWgMatrixMatchesBv hk NW ptrs u32s hst bv) :
+    ∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (bv.waves w).vgprs l r = hst.vregs w l r := h.vregs_eq
+
+private lemma setAllWavesScc_matchesBv {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32}
+    {hst : HWgMatrixState NW} {bv : BvWorkgroupState NW 32} (b : Bool)
+    (hm : HWgMatrixMatchesBv hk NW ptrs u32s hst bv) :
+    HWgMatrixMatchesBv hk NW ptrs u32s hst (setAllWavesScc bv b) :=
+  ⟨hm.hbm_eq, hm.lds_eq, hm.wgX_eq, hm.wgY_eq, hm.ptrs_eq, hm.u32s_eq,
+   hm.loopIters_eq, hm.loopLims_eq, hm.lane_eq, hm.vregs_eq, hm.ptrs_st, hm.u32s_st⟩
+
+private lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKernel)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (hwf : hk.wfForWgMatrixRefinement NW = true) :
+    ∀ {s : HStmt} (allow : Bool) {hst₀ : HWgMatrixState NW} {Q : HWgMatrixState NW → Prop},
+      s.wfWgMatRef NW hk.tensors.length hk.u32Params.length hk.smemTiles allow = true →
+      HWgMatrixExecWP hk NW s hst₀ Q →
+      ∀ (loopIters : List (Nat × Nat)) (bv₀ : BvWorkgroupState NW 32),
+        HWgMatrixMatchesBv hk NW ptrs u32s hst₀ bv₀ →
+        BvWgGStmtWP (lowerHStmtRawAux hk.arch hk.ctaThreads hk.tensors hk.u32Params hk.smemTiles loopIters s)
+          bv₀ (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ hstF.loopLims = hst₀.loopLims ∧ Q hstF) := by
+  intro s allow hst₀ Q hsWf hExec
+  have hwf' := hwf
+  simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
+    beq_iff_eq, decide_eq_true_eq] at hwf'
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hArch, hNw1⟩, hNwLe⟩, hNwPow⟩, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, _⟩, _⟩
+  induction hExec generalizing allow with
+  | skip st hq =>
+      intro _ bv₀ hMatch
+      exact .skip bv₀ ⟨st, hMatch, rfl, hq⟩
+  | syncThreads st hq =>
+      intro _ bv₀ hMatch
+      exact .barrier bv₀ ⟨st, hMatch, rfl, hq⟩
+  | mono _ hPQ ih =>
+      intro loopIters bv₀ hMatch
+      refine .mono (ih allow hsWf loopIters bv₀ hMatch) ?_
+      intro bvF ⟨hstF, hmF, hlF, hpF⟩
+      exact ⟨hstF, hmF, hlF, hPQ hstF hpF⟩
+  | seq P Q' _ _ ih1 ih2 =>
+      intro loopIters bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true] at hsWf
+      refine .seq _ _ (ih1 allow hsWf.1 loopIters bv₀ hMatch) ?_
+      intro bvMid ⟨hstMid, hmMid, hlMid, hpMid⟩
+      refine .mono (ih2 hstMid hpMid allow hsWf.2 loopIters bvMid hmMid) ?_
+      intro bvF ⟨hstF, hmF, hlF, hqF⟩
+      exact ⟨hstF, hmF, hlF.trans hlMid, hqF⟩
+  | parGrid _ ih =>
+      intro loopIters bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true] at hsWf
+      exact .ctaGrid (ih allow hsWf.2 loopIters bv₀ hMatch)
+  | tileZero dst st hq =>
+      intro _ bv₀ hMatch
+      dsimp only [lowerHStmtRawAux]
+      rw [hArch, tileRegBase_eq_phys]
+      refine .mono (bvWgGStmtWP_lift_ro (emitZeroVgprSpan_straightRO (tileRegBase dst) dst.dwords) bv₀) ?_
+      intro bvF hEqF; subst hEqF
+      have hSh := fun w => execStraightRO_preserves_shared (emitZeroVgprSpan_straightRO (tileRegBase dst) dst.dwords) (waveView bv₀ w)
+      have hBase8 := tileRegBase_ge8 dst
+      refine ⟨{ st with vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase dst) dst.dwords (fun _ _ => 0#32) },
+        ?_, rfl, hq⟩
+      exact
+        { hbm_eq := hMatch.hbm_eq
+          lds_eq := hMatch.lds_eq
+          wgX_eq := fun w => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).1]; exact hMatch.wgX_eq w
+          wgY_eq := fun w => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).1]; exact hMatch.wgY_eq w
+          ptrs_eq := fun w idx hidx => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).1]; exact hMatch.ptrs_eq w idx hidx
+          u32s_eq := fun w j hj => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).1]; exact hMatch.u32s_eq w j hj
+          loopIters_eq := fun w id hid => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).1]; exact hMatch.loopIters_eq w id hid
+          loopLims_eq := fun w id hid => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).1]; exact hMatch.loopLims_eq w id hid
+          lane_eq := fun w l => by
+            dsimp only [waves_privOf_vgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).2,
+              hWriteSpan_lt _ l (by omega : 0 < tileRegBase dst)]; exact hMatch.lane_eq w l
+          vregs_eq := fun w l r hr => by
+            dsimp only [waves_privOf_vgprs, privOfWaveState]
+            rw [(emitZeroVgprSpan_execRO dst.dwords (tileRegBase dst) (waveView bv₀ w)).2]
+            dsimp only [waveView]
+            by_cases hlt : r < tileRegBase dst
+            · rw [hWriteSpan_lt _ l hlt, hWriteSpan_lt _ l hlt, hMatch.vregs_eq w l r hr]
+            · by_cases hge : tileRegBase dst + dst.dwords ≤ r
+              · rw [hWriteSpan_ge _ l hge, hWriteSpan_ge _ l hge, hMatch.vregs_eq w l r hr]
+              · obtain ⟨d, rfl⟩ : ∃ d, r = tileRegBase dst + d := ⟨r - tileRegBase dst, by omega⟩
+                have hd : d < dst.dwords := by omega
+                rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd]
+          ptrs_st := hMatch.ptrs_st
+          u32s_st := hMatch.u32s_st }
+  | loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout st hq =>
+      intro _ bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
+        decide_eq_true_eq, Bool.or_eq_true] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hdstAcc, _⟩, _⟩, hw128⟩, hTid⟩, hLd⟩, hIter⟩, hBias⟩, hScale⟩, hRows⟩, hCols⟩, hEb⟩, hCta⟩
+      subst hw128
+      rcases hq with ⟨hBound, hq⟩
+      have hLdLt : ldParamId < 16 := Nat.lt_of_lt_of_le hLd hU32Len
+      have hLdMod : ldParamId % 16 = ldParamId := Nat.mod_eq_of_lt hLdLt
+      have hDstEq : ({ physTileReg hk.arch dst with count := GWidth.b128.dwords } : GRegSpan) =
+          GRegSpan.v (tileRegBase dst) 4 := by
+        simp [hArch, physTileReg, tileRegBase, hdstAcc, GRegSpan.v, GWidth.dwords]
+      let addrStmt := emitMatrixTileAddrSpec layout ldParamId iterId iterScale iterBias isRowByWgY
+      let loadStmt := GStmt.globalLoad (GRegSpan.v (tileRegBase dst) 4) 4 (physPtrSaddr tid) 0 .b128 tx elems
+      have hBothRO : IsStraightRO (.seq addrStmt loadStmt) = true := by
+        simp [addrStmt, loadStmt, IsStraightRO, emitMatrixTileAddrSpec_straightRO]
+      dsimp only [lowerHStmtRawAux]
+      rw [hDstEq]
+      refine .mono (bvWgGStmtWP_lift_ro hBothRO bv₀) ?_
+      intro bvF hEqF; subst hEqF
+      have hBase8 := tileRegBase_ge8 dst
+      let wg := if isRowByWgY then st.wgY else st.wgX
+      let kTile := iterScale * (st.loopIters iterId).toNat + iterBias
+      let ld := (st.u32s ldParamId).toNat
+      have hWave : ∀ w : Fin NW,
+          let bv1 := execStraightRO addrStmt (waveView bv₀ w)
+          let bv2 := execStraightRO (.seq addrStmt loadStmt) (waveView bv₀ w)
+          (∀ s, s ≤ 35 ∨ 40 ≤ s → bv2.sgprs s = (waveView bv₀ w).sgprs s) ∧
+          (∀ l : Fin 32, bv2.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv2.vgprs l r =
+            hWriteSpan (st.vregs w) (tileRegBase dst) 4 (fun l' d =>
+              st.hbm (st.ptrs tid + BitVec.ofNat 64 (matTileByteOff (NW * wg + w.val) kTile ld l' + 4 * d))) l r) := by
+        intro w
+        have hIterS : (waveView bv₀ w).sgprs (physLoopIterSgpr iterId) =
+            BitVec.ofNat 32 (st.loopIters iterId).toNat ∨ iterScale = 0 := by
+          left; simp [hMatch.loopIters_eq w iterId hIter]
+        have hBndW : 2 * ((16 * (NW * wg + w.val) + 16) * ld +
+            (16 * (if iterScale = 0 then iterBias else iterScale * (st.loopIters iterId).toNat + iterBias) + 16)) < 2 ^ 32 := by
+          by_cases hsc : iterScale = 0
+          · simpa [hsc, kTile, wg] using hBound w
+          · simpa [hsc, kTile, wg] using hBound w
+        have hAddr := emitMatrixTileAddrSpec_wg_execRO NW layout hNw1 hNwLe hNwPow hRows hCols hEb hCta
+          ldParamId iterId iterScale iterBias isRowByWgY hLdLt hIter hBias hScale w wg (st.loopIters iterId).toNat ld
+          (waveView bv₀ w)
+          (by cases isRowByWgY <;> simp [wg, hMatch.wgX_eq w, hMatch.wgY_eq w])
+          (by simp [hLdMod, ld, hMatch.u32s_eq w ldParamId hLd, hMatch.u32s_st])
+          hIterS (hMatch.lane_eq w) hBndW
+        set bv1 := execStraightRO addrStmt (waveView bv₀ w)
+        have hShAddr := execStraightRO_preserves_shared (emitMatrixTileAddrSpec_straightRO layout ldParamId iterId iterScale iterBias isRowByWgY) (waveView bv₀ w)
+        have hLoadExec : execStraightRO (.seq addrStmt loadStmt) (waveView bv₀ w) =
+            execBvInstr (.globalLoad .b128 (GRegSpan.v (tileRegBase dst) 4) 4 (physPtrSaddr tid) 0) bv1 := by
+          simp [execStraightRO_seq, loadStmt, execStraightRO, compileAtomicInstr?, bv1]
+        rw [hLoadExec]
+        dsimp only [execBvInstr, GWidth.dwords]
+        rcases bvWriteSpanDwords_vgpr_summary bv1 (tileRegBase dst) 4 _ with ⟨_, _, _, cs, _, _, cv⟩
+        have hPtrLt20 := physPtrSaddr_lt20 (Nat.lt_of_lt_of_le hTid hPtrLen)
+        have hAddrEq : ∀ l : Fin 32,
+            bvAddr64 (bv1.sgprs (physPtrSaddr tid)) (bv1.sgprs (physPtrSaddr tid + 1)) +
+              BitVec.ofNat 64 0 + (bv1.vgprs l 4).zeroExtend 64 =
+            st.ptrs tid + BitVec.ofNat 64 (matTileByteOff (NW * wg + w.val) kTile ld l) := fun l => by
+          rw [hAddr.1 (physPtrSaddr tid) (by omega), hAddr.1 (physPtrSaddr tid + 1) (by omega)]
+          dsimp only [waveView]
+          rw [hMatch.ptrs_eq w tid hTid, hMatch.ptrs_st, BitVec.add_zero, hAddr.2.2.2 l]
+          congr 2; by_cases hsc : iterScale = 0 <;> simp [kTile, hsc]
+        refine ⟨fun s hs => by rw [cs, hAddr.1 s hs], fun l => ?_, fun l r hr => ?_⟩
+        · rw [cv, hWriteSpan_lt _ l (by omega : 0 < tileRegBase dst), hAddr.2.1 l]
+          dsimp only [waveView]; exact hMatch.lane_eq w l
+        · rw [cv]
+          by_cases hlt : r < tileRegBase dst
+          · rw [hWriteSpan_lt _ l hlt, hWriteSpan_lt _ l hlt, hAddr.2.2.1 l r hr]
+            dsimp only [waveView]; exact hMatch.vregs_eq w l r hr
+          · by_cases hge : tileRegBase dst + 4 ≤ r
+            · rw [hWriteSpan_ge _ l hge, hWriteSpan_ge _ l hge, hAddr.2.2.1 l r hr]
+              dsimp only [waveView]; exact hMatch.vregs_eq w l r hr
+            · obtain ⟨d, rfl⟩ : ∃ d, r = tileRegBase dst + d := ⟨r - tileRegBase dst, by omega⟩
+              have hd : d < 4 := by omega
+              rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd, hShAddr.1]
+              dsimp only [waveView]
+              rw [hMatch.hbm_eq, hAddrEq l, BitVec.add_assoc, BitVec.ofNat_add]
+      have hFullSh := fun w => execStraightRO_preserves_shared hBothRO (waveView bv₀ w)
+      refine ⟨{ st with vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase dst) 4 (fun l d =>
+          st.hbm (st.ptrs tid + BitVec.ofNat 64 (matTileByteOff (NW * wg + w.val) kTile ld l + 4 * d))) },
+        ?_, rfl, hq⟩
+      exact
+        { hbm_eq := hMatch.hbm_eq
+          lds_eq := hMatch.lds_eq
+          wgX_eq := fun w => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(hWave w).1 2 (by omega)]; exact hMatch.wgX_eq w
+          wgY_eq := fun w => by
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(hWave w).1 3 (by omega)]; exact hMatch.wgY_eq w
+          ptrs_eq := fun w idx hidx => by
+            have hlt20 := physPtrSaddr_lt20 (Nat.lt_of_lt_of_le hidx hPtrLen)
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(hWave w).1 _ (by omega), (hWave w).1 _ (by omega)]; exact hMatch.ptrs_eq w idx hidx
+          u32s_eq := fun w j hj => by
+            have hj16 := Nat.lt_of_lt_of_le hj hU32Len
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(hWave w).1 _ (by omega)]; exact hMatch.u32s_eq w j hj
+          loopIters_eq := fun w id hid => by
+            have h40 : 40 ≤ physLoopIterSgpr id := by simp [physLoopIterSgpr]
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(hWave w).1 _ (by omega)]; exact hMatch.loopIters_eq w id hid
+          loopLims_eq := fun w id hid => by
+            have h40 : 40 ≤ physLoopLimSgpr id := by simp [physLoopLimSgpr]; omega
+            dsimp only [waves_privOf_sgprs, privOfWaveState]
+            rw [(hWave w).1 _ (by omega)]; exact hMatch.loopLims_eq w id hid
+          lane_eq := fun w l => by
+            dsimp only [waves_privOf_vgprs, privOfWaveState]
+            exact (hWave w).2.1 l
+          vregs_eq := fun w l r hr => by
+            dsimp only [waves_privOf_vgprs, privOfWaveState]
+            exact (hWave w).2.2 l r hr
+          ptrs_st := hMatch.ptrs_st
+          u32s_st := hMatch.u32s_st }
+  | stageToSmem smemId src stageIdx width st hq =>
+      intro _ bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
+        decide_eq_true_eq] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨hSrcAcc, _⟩, _⟩, hw128⟩, _⟩, hCols⟩, hEb⟩, hWs⟩, hMat⟩
+      subst hw128
+      let spec := lookupSmemTile hk.smemTiles smemId
+      let off := spec.stageOffset stageIdx
+      have hSrcRegEq : ({ physTileReg hk.arch src with count := GWidth.b128.dwords } : GRegSpan) =
+          GRegSpan.v (tileRegBase src) 4 := by
+        simp [hArch, physTileReg, tileRegBase, hSrcAcc, GRegSpan.v, GWidth.dwords]
+      dsimp only [lowerHStmtRawAux]
+      rw [if_pos hMat, hSrcRegEq]
+      let addrStmt := emitMatrixSmemWriteAddrSpec spec .b128
+      refine .seq _ _ (bvWgGStmtWP_lift_ro (emitMatrixSmemWriteAddrSpec_straightRO spec .b128) bv₀) ?_
+      intro bv1 hbv1; subst hbv1
+      have hAddrSh := fun w => execStraightRO_preserves_shared (emitMatrixSmemWriteAddrSpec_straightRO spec .b128) (waveView bv₀ w)
+      have hView1 : ∀ w : Fin NW,
+          waveView { bv₀ with waves := fun w => privOfWaveState (execStraightRO addrStmt (waveView bv₀ w)) } w =
+            execStraightRO addrStmt (waveView bv₀ w) :=
+        waveView_with_waves_eq bv₀ _ (fun w => (hAddrSh w).1) (fun w => (hAddrSh w).2.1) (fun w => (hAddrSh w).2.2)
+      have hAddrW : ∀ w : Fin NW,
+          (execStraightRO addrStmt (waveView bv₀ w)).sgprs = (bv₀.waves w).sgprs ∧
+          (∀ l : Fin 32, (execStraightRO addrStmt (waveView bv₀ w)).vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (execStraightRO addrStmt (waveView bv₀ w)).vgprs l r = st.vregs w l r) ∧
+          (∀ l : Fin 32, ((execStraightRO addrStmt (waveView bv₀ w)).vgprs l 4).toNat = 512 * w.val + matSmemWriteOff l) := by
+        intro w
+        have hr := emitMatrixSmemWriteAddrSpec_wg_execRO NW spec hNw1 hNwLe hCols hEb hWs w (waveView bv₀ w) (hMatch.lane_eq w)
+        exact ⟨hr.1, fun l => by rw [hr.2.1 l]; dsimp only [waveView]; exact hMatch.lane_eq w l,
+          fun l r h => by rw [hr.2.2.1 l r h]; dsimp only [waveView]; exact hMatch.vregs_eq w l r h, hr.2.2.2⟩
+      set bv1 := { bv₀ with waves := fun w => privOfWaveState (execStraightRO addrStmt (waveView bv₀ w)) }
+      let OwnedLds : Fin NW → Nat → Prop := fun w a => off + 512 * w.val ≤ a ∧ a < off + 512 * (w.val + 1)
+      let privOut : Fin NW → BvWavePriv 32 := bv1.waves
+      let ldsOut : Fin NW → Nat → BitVec 32 := fun w =>
+        stageToSmemLds st.lds (off + 512 * w.val) (fun l d => st.readTile w src l d)
+      have hDisj : ∀ w₁ w₂ a, w₁ ≠ w₂ → OwnedLds w₁ a → ¬ OwnedLds w₂ a := by
+        intro w₁ w₂ a hne ⟨h1a, h1b⟩ ⟨h2a, h2b⟩
+        have : w₁.val ≠ w₂.val := fun heq => hne (Fin.ext heq)
+        omega
+      have hSrcBase8 := tileRegBase_ge8 src
+      have hWriteLt512 : ∀ (l : Fin 32) (d : Nat), d < 4 → matSmemWriteOff l + 4 * d < 512 := by
+        intro l d hd
+        have := l.isLt; simp only [matSmemWriteOff]
+        have hx : (l.val % 2) ^^^ ((l.val / 2) % 2) < 2 := by
+          rcases Nat.mod_two_eq_zero_or_one l.val with h1 | h1 <;>
+            rcases Nat.mod_two_eq_zero_or_one (l.val / 2) with h2 | h2 <;> simp [h1, h2]
+        omega
+      have hCongrLds : ∀ (lds₁ lds₂ : Nat → BitVec 32) (stageOff : Nat)
+          (srcVals : Fin 32 → Nat → BitVec 32) (a : Nat), lds₁ a = lds₂ a →
+          stageToSmemLds lds₁ stageOff srcVals a = stageToSmemLds lds₂ stageOff srcVals a := by
+        intro lds₁ lds₂ stageOff srcVals a ha
+        unfold stageToSmemLds bvWriteLanesNatWidth GWidth.dwords
+        suffices h : ∀ (ds : List Nat) (m₁ m₂ : Nat → BitVec 32), m₁ a = m₂ a →
+            (ds.foldl (fun m d => bvWriteLanesNat m (fun l => stageOff + matSmemWriteOff l + 4 * d) (fun l => srcVals l d)) m₁) a =
+            (ds.foldl (fun m d => bvWriteLanesNat m (fun l => stageOff + matSmemWriteOff l + 4 * d) (fun l => srcVals l d)) m₂) a from
+          h (List.range 4) lds₁ lds₂ ha
+        intro ds m₁ m₂ hm
+        induction ds generalizing m₁ m₂ with
+        | nil => exact hm
+        | cons d rest ih =>
+            simp only [List.foldl_cons]
+            refine ih _ _ ?_
+            simp only [bvWriteLanesNat]
+            cases (List.finRange 32).find? (fun l => stageOff + matSmemWriteOff l + 4 * d == a) <;> simp [hm]
+      refine .ldsWriteAtomic bv1 OwnedLds privOut ldsOut rfl rfl hDisj ?_ ?_
+      · intro w ldsCur hAgree
+        refine .atomic { waveView bv1 w with lds := ldsCur } rfl rfl ?_
+        dsimp only [execBvInstr]
+        have hAddrLds : (fun l : Fin 32 => ((waveView bv1 w).vgprs l 4).toNat + off) =
+            fun l => off + 512 * w.val + matSmemWriteOff l := funext fun l => by
+          rw [hView1 w, (hAddrW w).2.2.2 l]; omega
+        have hValsLds : (fun l d => bvReadSpanDword { waveView bv1 w with lds := ldsCur } (GRegSpan.v (tileRegBase src) 4) l d) =
+            fun l d => st.readTile w src l d := by
+          funext l d; simp only [bvReadSpanDword, GRegSpan.v, HWgMatrixState.readTile]
+          rw [hView1 w, (hAddrW w).2.2.1 l _ (by omega)]
+        rw [show (fun l => ((waveView bv1 w).vgprs l 4).toNat + off) = fun l => off + 512 * w.val + matSmemWriteOff l from hAddrLds]
+        have hOut : ∀ a, ¬ OwnedLds w a →
+            stageToSmemLds ldsCur (off + 512 * w.val)
+              (fun l d => bvReadSpanDword { waveView bv1 w with lds := ldsCur } (GRegSpan.v (tileRegBase src) 4) l d) a = ldsCur a := by
+          intro a hna
+          exact stageToSmemLds_outside ldsCur (off + 512 * w.val) _ (by simp only [OwnedLds] at hna; omega)
+        have hBv1Lds : bv1.lds = bv₀.lds := rfl
+        refine ⟨rfl, hOut, ?_, fun a hoa => ?_⟩
+        · simp [privOut, execBvInstr, privOfWaveState, waveView]
+        · rw [hValsLds]
+          have hAgreeA : ldsCur a = bv1.lds a := hAgree a (fun w' hne => hDisj w w' a hne.symm hoa)
+          exact hCongrLds ldsCur st.lds (off + 512 * w.val) (fun l d => st.readTile w src l d) a
+            (hAgreeA.trans (congrFun (hBv1Lds.trans hMatch.lds_eq) a))
+      · intro outLds hIn hOut
+        have hMergedEq : outLds = stageToSmemWgLds NW st.lds off (fun w l d => st.readTile w src l d) := by
+          funext a
+          by_cases hOwn : ∃ w : Fin NW, OwnedLds w a
+          · rcases hOwn with ⟨w, hw⟩
+            rw [hIn w a hw]
+            unfold stageToSmemWgLds
+            suffices hW : ∀ (ws : List (Fin NW)) (c0 : Nat → BitVec 32),
+                ws.Nodup → w ∈ ws → c0 a = st.lds a →
+                ws.foldl (fun curW w' => stageToSmemLds curW (off + 512 * w'.val) (fun l d => st.readTile w' src l d)) c0 a =
+                  ldsOut w a from
+              (hW (List.finRange NW) st.lds (List.nodup_finRange NW) (List.mem_finRange w) rfl).symm
+            intro ws c0 hnd hmem hc0
+            induction ws generalizing c0 with
+            | nil => simp at hmem
+            | cons x rest ih =>
+                have ⟨hxns, hnr⟩ := List.nodup_cons.mp hnd
+                simp only [List.foldl_cons, List.mem_cons] at hmem ⊢
+                rcases hmem with rfl | hr
+                · suffices hrest : ∀ (ys : List (Fin NW)) (c1 : Nat → BitVec 32),
+                      w ∉ ys → ys.foldl (fun curW w' => stageToSmemLds curW (off + 512 * w'.val) (fun l d => st.readTile w' src l d)) c1 a = c1 a by
+                    rw [hrest rest _ hxns]
+                    exact hCongrLds c0 st.lds (off + 512 * w.val) (fun l d => st.readTile w src l d) a hc0
+                  intro ys c1 hny
+                  induction ys generalizing c1 with
+                  | nil => rfl
+                  | cons y yr ihy =>
+                      simp only [List.foldl_cons]
+                      rw [ihy _ (fun hy => hny (List.mem_cons_of_mem y hy))]
+                      have hne : y ≠ w := fun heq => hny (heq ▸ List.mem_cons_self)
+                      have hnoty := hDisj w y a hne.symm hw
+                      exact stageToSmemLds_outside _ _ _ (by simp only [OwnedLds] at hnoty; omega)
+                · have hne : x ≠ w := fun heq => hxns (heq ▸ hr)
+                  have hnotx := hDisj w x a hne.symm hw
+                  refine ih _ hnr hr ?_
+                  rw [stageToSmemLds_outside _ _ _ (by simp only [OwnedLds] at hnotx; omega), hc0]
+          · have hNo : ∀ w : Fin NW, ¬ OwnedLds w a := fun w hw => hOwn ⟨w, hw⟩
+            rw [hOut a hNo, hMatch.lds_eq]
+            unfold stageToSmemWgLds
+            suffices hU : ∀ (ws : List (Fin NW)) (c0 : Nat → BitVec 32),
+                (∀ w ∈ ws, ¬ OwnedLds w a) →
+                ws.foldl (fun curW w' => stageToSmemLds curW (off + 512 * w'.val) (fun l d => st.readTile w' src l d)) c0 a = c0 a from
+              (hU (List.finRange NW) st.lds (fun w _ => hNo w)).symm
+            intro ws c0 hnw
+            induction ws generalizing c0 with
+            | nil => rfl
+            | cons x rest ih =>
+                simp only [List.foldl_cons]
+                rw [ih _ (fun z hz => hnw z (List.mem_cons_of_mem x hz))]
+                have hnotx := hnw x List.mem_cons_self
+                exact stageToSmemLds_outside _ _ _ (by simp only [OwnedLds] at hnotx; omega)
+        refine ⟨{ st with lds := outLds }, ?_, rfl, ?_⟩
+        · exact
+            { hbm_eq := hMatch.hbm_eq
+              lds_eq := rfl
+              wgX_eq := fun w => by
+                dsimp only [privOut, bv1, waves_privOf_sgprs, privOfWaveState]
+                rw [(hAddrW w).1]; exact hMatch.wgX_eq w
+              wgY_eq := fun w => by
+                dsimp only [privOut, bv1, waves_privOf_sgprs, privOfWaveState]
+                rw [(hAddrW w).1]; exact hMatch.wgY_eq w
+              ptrs_eq := fun w idx hidx => by
+                dsimp only [privOut, bv1, waves_privOf_sgprs, privOfWaveState]
+                rw [(hAddrW w).1]; exact hMatch.ptrs_eq w idx hidx
+              u32s_eq := fun w j hj => by
+                dsimp only [privOut, bv1, waves_privOf_sgprs, privOfWaveState]
+                rw [(hAddrW w).1]; exact hMatch.u32s_eq w j hj
+              loopIters_eq := fun w id hid => by
+                dsimp only [privOut, bv1, waves_privOf_sgprs, privOfWaveState]
+                rw [(hAddrW w).1]; exact hMatch.loopIters_eq w id hid
+              loopLims_eq := fun w id hid => by
+                dsimp only [privOut, bv1, waves_privOf_sgprs, privOfWaveState]
+                rw [(hAddrW w).1]; exact hMatch.loopLims_eq w id hid
+              lane_eq := fun w l => (hAddrW w).2.1 l
+              vregs_eq := fun w l r hr => (hAddrW w).2.2.1 l r hr
+              ptrs_st := hMatch.ptrs_st
+              u32s_st := hMatch.u32s_st }
+        · simpa [spec, off, hMergedEq] using hq
+  | loadFromSmem dst smemId stageIdx width waveSel st hq =>
+      intro _ bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
+        decide_eq_true_eq] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hDstAcc, _⟩, _⟩, hw128⟩, hRows⟩, hCols⟩, hEb⟩, _hWs⟩, hMat⟩, hSelOk⟩
+      subst hw128
+      let spec := lookupSmemTile hk.smemTiles smemId
+      let off := spec.stageOffset stageIdx
+      have hFragCnt : spec.loadFragCount .b128 = 2 := by
+        simp [spec, SmemTileSpec.loadFragCount, hMat, SmemTileSpec.rowFrags,
+          SmemTileSpec.rowBytes, hCols, hEb, GWidth.dwords]
+      dsimp only [lowerHStmtRawAux]
+      rw [if_pos hMat, hFragCnt]
+      simp only [emitLoadFromSmemFrags, GWidth.dwords, Nat.zero_mul, Nat.add_zero, Nat.one_mul]
+      rw [hArch, tileRegBase_eq_phys]
+      let p0 := GStmt.seq (emitMatrixSmemFragAddrSpec spec .b128 0 waveSel)
+        (.ldsRead (GRegSpan.v (tileRegBase dst) 4) 4 off .b128 spec.swizzle spec.bankReplays)
+      let p1 := GStmt.seq (emitMatrixSmemFragAddrSpec spec .b128 1 waveSel)
+        (.ldsRead (GRegSpan.v (tileRegBase dst + 4) 4) 4 off .b128 spec.swizzle spec.bankReplays)
+      have hRO : IsStraightRO (.seq p0 p1) = true := by
+        simp [p0, p1, IsStraightRO, emitMatrixSmemFragAddrSpec_straightRO]
+      refine .mono (bvWgGStmtWP_lift_ro hRO bv₀) ?_
+      intro bvF hEqF; subst hEqF
+      have hBase8 := tileRegBase_ge8 dst
+      have hSh := fun w => execStraightRO_preserves_shared hRO (waveView bv₀ w)
+      have hWave : ∀ w : Fin NW,
+          let stF := execStraightRO (.seq p0 p1) (waveView bv₀ w)
+          stF.sgprs = (bv₀.waves w).sgprs ∧
+          (∀ l : Fin 32, stF.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r =
+            hWriteSpan (st.vregs w) (tileRegBase dst) 8 (fun l' d =>
+              if d < 4 then st.lds (off + 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff 0 l' + 4 * d)
+              else st.lds (off + 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff 1 l' + 4 * (d - 4))) l r) := by
+        intro w
+        have hF0 := emitMatrixSmemFragAddrSpec_wg_execRO NW spec hNwLe hRows hCols hEb 0 (Or.inl rfl) waveSel hSelOk w
+          (waveView bv₀ w) (hMatch.lane_eq w)
+        set bv1 := execStraightRO (emitMatrixSmemFragAddrSpec spec .b128 0 waveSel) (waveView bv₀ w)
+        have hSh0 := execStraightRO_preserves_shared (emitMatrixSmemFragAddrSpec_straightRO spec .b128 0 waveSel) (waveView bv₀ w)
+        set bv2 := execStraightRO p0 (waveView bv₀ w)
+        have hBv2Eq : bv2 = execBvInstr (.dsRead .b128 (GRegSpan.v (tileRegBase dst) 4) 4 off) bv1 := by
+          simp [bv2, p0, bv1, execStraightRO, compileAtomicInstr?]
+        let f0 : Fin 32 → Nat → BitVec 32 := fun l d => st.lds (off + 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff 0 l + 4 * d)
+        let f1 : Fin 32 → Nat → BitVec 32 := fun l d => st.lds (off + 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff 1 l + 4 * d)
+        have hBv2Summary : bv2.hbm = bv₀.hbm ∧ bv2.lds = bv₀.lds ∧ bv2.kernarg = bv₀.kernarg ∧
+            bv2.sgprs = (bv₀.waves w).sgprs ∧
+            (∀ l : Fin 32, bv2.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+            (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv2.vgprs l r = hWriteSpan (st.vregs w) (tileRegBase dst) 4 f0 l r) := by
+          rw [hBv2Eq]
+          dsimp only [execBvInstr, GWidth.dwords]
+          rcases bvWriteSpanDwords_vgpr_summary bv1 (tileRegBase dst) 4 _ with ⟨ch2, cl2, cka2, cs2, _, _, cv2⟩
+          refine ⟨ch2.trans hSh0.1, cl2.trans hSh0.2.1, cka2.trans hSh0.2.2, by rw [cs2, hF0.1]; rfl, fun l => ?_, fun l r hr => ?_⟩
+          · rw [cv2, hWriteSpan_lt _ l (by omega : 0 < tileRegBase dst), hF0.2.1 l]
+            dsimp only [waveView]; exact hMatch.lane_eq w l
+          · rw [cv2]
+            by_cases hlt : r < tileRegBase dst
+            · rw [hWriteSpan_lt _ l hlt, hWriteSpan_lt _ l hlt, hF0.2.2.1 l r hr]
+              dsimp only [waveView]; exact hMatch.vregs_eq w l r hr
+            · by_cases hge : tileRegBase dst + 4 ≤ r
+              · rw [hWriteSpan_ge _ l hge, hWriteSpan_ge _ l hge, hF0.2.2.1 l r hr]
+                dsimp only [waveView]; exact hMatch.vregs_eq w l r hr
+              · obtain ⟨d, rfl⟩ : ∃ d, r = tileRegBase dst + d := ⟨r - tileRegBase dst, by omega⟩
+                have hd : d < 4 := by omega
+                rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd]
+                have hBv1Lds : bv1.lds = st.lds := hSh0.2.1.trans hMatch.lds_eq
+                simp only [f0, hBv1Lds, hF0.2.2.2 l]
+                congr 1; omega
+        have hF1 := emitMatrixSmemFragAddrSpec_wg_execRO NW spec hNwLe hRows hCols hEb 1 (Or.inr rfl) waveSel hSelOk w
+          bv2 hBv2Summary.2.2.2.2.1
+        set bv3 := execStraightRO (emitMatrixSmemFragAddrSpec spec .b128 1 waveSel) bv2
+        have hSh1 := execStraightRO_preserves_shared (emitMatrixSmemFragAddrSpec_straightRO spec .b128 1 waveSel) bv2
+        have hBv4Eq : execStraightRO (.seq p0 p1) (waveView bv₀ w) =
+            execBvInstr (.dsRead .b128 (GRegSpan.v (tileRegBase dst + 4) 4) 4 off) bv3 := by
+          simp [execStraightRO_seq, bv2, p1, bv3, execStraightRO, compileAtomicInstr?]
+        rw [hBv4Eq]
+        dsimp only [execBvInstr, GWidth.dwords]
+        rcases bvWriteSpanDwords_vgpr_summary bv3 (tileRegBase dst + 4) 4 _ with ⟨_, _, _, cs4, _, _, cv4⟩
+        refine ⟨by rw [cs4, hF1.1, hBv2Summary.2.2.2.1], fun l => ?_, fun l r hr => ?_⟩
+        · rw [cv4, hWriteSpan_lt _ l (by omega : 0 < tileRegBase dst + 4), hF1.2.1 l, hBv2Summary.2.2.2.2.1 l]
+        · rw [cv4, ← hWriteSpan_split4 (st.vregs w) (tileRegBase dst) f0 f1]
+          by_cases hlt : r < tileRegBase dst + 4
+          · rw [hWriteSpan_lt _ l hlt, hWriteSpan_lt _ l hlt, hF1.2.2.1 l r hr, hBv2Summary.2.2.2.2.2 l r hr]
+          · by_cases hge : tileRegBase dst + 8 ≤ r
+            · rw [hWriteSpan_ge _ l (by omega : tileRegBase dst + 4 + 4 ≤ r),
+                hWriteSpan_ge _ l (by omega : tileRegBase dst + 4 + 4 ≤ r),
+                hF1.2.2.1 l r hr, hBv2Summary.2.2.2.2.2 l r hr]
+            · obtain ⟨d, rfl⟩ : ∃ d, r = tileRegBase dst + 4 + d := ⟨r - (tileRegBase dst + 4), by omega⟩
+              have hd : d < 4 := by omega
+              rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd]
+              have hBv3Lds : bv3.lds = st.lds := hSh1.2.1.trans (hBv2Summary.2.1.trans hMatch.lds_eq)
+              simp only [f1, hBv3Lds, hF1.2.2.2 l]
+              congr 1; omega
+      let stNew : HWgMatrixState NW :=
+        { st with vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase dst) 8 (fun l d =>
+            if d < 4 then st.lds (off + 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff 0 l + 4 * d)
+            else st.lds (off + 512 * evalSmemWaveSel w.val waveSel + matSmemFragOff 1 l + 4 * (d - 4))) }
+      refine ⟨stNew, ?_, rfl, ?_⟩
+      · exact
+          { hbm_eq := hMatch.hbm_eq
+            lds_eq := hMatch.lds_eq
+            wgX_eq := fun w => by
+              dsimp only [waves_privOf_sgprs, privOfWaveState]
+              rw [(hWave w).1]; exact hMatch.wgX_eq w
+            wgY_eq := fun w => by
+              dsimp only [waves_privOf_sgprs, privOfWaveState]
+              rw [(hWave w).1]; exact hMatch.wgY_eq w
+            ptrs_eq := fun w idx hidx => by
+              dsimp only [waves_privOf_sgprs, privOfWaveState]
+              rw [(hWave w).1]; exact hMatch.ptrs_eq w idx hidx
+            u32s_eq := fun w j hj => by
+              dsimp only [waves_privOf_sgprs, privOfWaveState]
+              rw [(hWave w).1]; exact hMatch.u32s_eq w j hj
+            loopIters_eq := fun w id hid => by
+              dsimp only [waves_privOf_sgprs, privOfWaveState]
+              rw [(hWave w).1]; exact hMatch.loopIters_eq w id hid
+            loopLims_eq := fun w id hid => by
+              dsimp only [waves_privOf_sgprs, privOfWaveState]
+              rw [(hWave w).1]; exact hMatch.loopLims_eq w id hid
+            lane_eq := fun w l => by
+              dsimp only [waves_privOf_vgprs, privOfWaveState]
+              exact (hWave w).2.1 l
+            vregs_eq := fun w l r hr => by
+              dsimp only [waves_privOf_vgprs, privOfWaveState]
+              exact (hWave w).2.2 l r hr
+            ptrs_st := hMatch.ptrs_st
+            u32s_st := hMatch.u32s_st }
+      · exact hq
+  | tileContract accDst srcA srcB accSrc kind st hq =>
+      intro _ bv₀ hMatch
+      cases kind with
+      | mfmaBf16 _ _ _ _ => simp [HStmt.wfWgMatRef] at hsWf
+      | wmmaBf16 m n k mn =>
+          simp only [HStmt.wfWgMatRef] at hsWf
+          rcases (show m = 16 ∧ n = 16 ∧ k = 16 ∧
+              accDst.isAccum = true ∧ accDst.id < 28 ∧
+              accSrc.isAccum = true ∧ accSrc.id < 28 ∧
+              srcA.isAccum = false ∧ srcA.id < 40 ∧
+              srcB.isAccum = false ∧ srcB.id < 40 by
+            split at hsWf <;> simp_all) with
+            ⟨rfl, rfl, rfl, hAD, _, hAS, _, hA, _, hB, _⟩
+          have hAccDstEq : physContractAcc hk.arch accDst = GRegSpan.v (tileRegBase accDst) 8 := by
+            simp [physContractAcc, hArch, tileRegBase, hAD]
+          let wStmt := GStmt.wmma (physContractAcc hk.arch accDst)
+            (GRegSpan.v (8 + 4 * (srcA.id % 40)) 8)
+            (GRegSpan.v (8 + 4 * (srcB.id % 40)) 8)
+            (physContractAcc hk.arch accSrc) 16 16 16 mn
+          dsimp only [lowerHStmtRawAux]
+          refine .mono (bvWgGStmtWP_lift_ro (s := wStmt) rfl bv₀) ?_
+          intro bvF hEqF; subst hEqF
+          have hSh := fun w => execStraightRO_preserves_shared (s := wStmt) rfl (waveView bv₀ w)
+          have hBase8 := tileRegBase_ge8 accDst
+          have hBaseSrc8 := tileRegBase_ge8 accSrc
+          have hWave : ∀ w : Fin NW,
+              let stF := execStraightRO wStmt (waveView bv₀ w)
+              stF.sgprs = (bv₀.waves w).sgprs ∧
+              (∀ l : Fin 32, stF.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+              (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → stF.vgprs l r =
+                hWriteSpan (st.vregs w) (tileRegBase accDst) 8 (wmmaTileStep (st.vregs w) srcA srcB accSrc) l r) := by
+            intro w
+            simp only [wStmt, execStraightRO, compileAtomicInstr?, execBvInstr, execWmma16x16x16Bf16,
+              ↓reduceDIte, cast_eq, hAccDstEq]
+            rcases bvWriteSpanDwords_vgpr_summary (waveView bv₀ w) (tileRegBase accDst) 8 _ with
+              ⟨_, _, _, cs, _, _, cv⟩
+            have hSpanEq : hWriteSpan (waveView bv₀ w).vgprs (tileRegBase accDst) 8
+                (fun (l : Fin 32) (ele : Nat) =>
+                  let row := wmmaRowOf l ele
+                  let col := wmmaColOf l
+                  let aRow : Fin 16 → BitVec 16 :=
+                    fun k => wmmaExtractBf16 (fun l r => (waveView bv₀ w).vgprs l r) row (8 + 4 * (srcA.id % 40)) k.val
+                  let bCol : Fin 16 → BitVec 16 :=
+                    fun k => wmmaExtractBf16 (fun l r => (waveView bv₀ w).vgprs l r) col (8 + 4 * (srcB.id % 40)) k.val
+                  let acc := bvReadSpanDword (waveView bv₀ w) (physContractAcc hk.arch accSrc) l ele
+                  wmmaDot16Bf16F32 aRow bCol acc) =
+                hWriteSpan (waveView bv₀ w).vgprs (tileRegBase accDst) 8
+                  (wmmaTileStep (st.vregs w) srcA srcB accSrc) := by
+              apply hWriteSpan_congr
+              intro l ele _
+              simp only [wmmaTileStep]
+              have ha : (fun k : Fin 16 => wmmaExtractBf16 (fun l r => (waveView bv₀ w).vgprs l r) (wmmaRowOf l ele) (8 + 4 * (srcA.id % 40)) k.val) =
+                  (fun k : Fin 16 => wmmaExtractBf16 (st.vregs w) (wmmaRowOf l ele) (8 + 4 * (srcA.id % 40)) k.val) := by
+                funext k
+                have hrow : wmmaRowOf l ele < 32 := by simp [wmmaRowOf]; have := l.isLt; omega
+                simp only [wmmaExtractBf16, hrow, ↓reduceDIte, waveView]
+                rw [hMatch.vregs_eq w ⟨wmmaRowOf l ele, hrow⟩ _ (by omega)]
+              have hb : (fun k : Fin 16 => wmmaExtractBf16 (fun l r => (waveView bv₀ w).vgprs l r) (wmmaColOf l) (8 + 4 * (srcB.id % 40)) k.val) =
+                  (fun k : Fin 16 => wmmaExtractBf16 (st.vregs w) (wmmaColOf l) (8 + 4 * (srcB.id % 40)) k.val) := by
+                funext k
+                have hcol : wmmaColOf l < 32 := by
+                  simp [wmmaColOf]; exact Nat.lt_trans (Nat.mod_lt _ (by decide : 0 < 16)) (by decide)
+                simp only [wmmaExtractBf16, hcol, ↓reduceDIte, waveView]
+                rw [hMatch.vregs_eq w ⟨wmmaColOf l, hcol⟩ _ (by omega)]
+              have hAccEq : bvReadSpanDword (waveView bv₀ w) (physContractAcc hk.arch accSrc) l ele =
+                  st.vregs w l (tileRegBase accSrc + ele) := by
+                have hPhys : physContractAcc hk.arch accSrc = GRegSpan.v (tileRegBase accSrc) 8 := by
+                  simp [physContractAcc, hArch, tileRegBase, hAS]
+                simp only [hPhys, bvReadSpanDword, GRegSpan.v, waveView]
+                exact hMatch.vregs_eq w l _ (by omega)
+              rw [ha, hb, hAccEq]
+            refine ⟨cs, fun l => ?_, fun l r hr => ?_⟩
+            · rw [cv, hWriteSpan_lt _ l (by omega : 0 < tileRegBase accDst)]
+              dsimp only [waveView]; exact hMatch.lane_eq w l
+            · dsimp only [GRegSpan.v, GRegSpan.base] at cv ⊢
+              rw [cv, hSpanEq]
+              by_cases hlt : r < tileRegBase accDst
+              · rw [hWriteSpan_lt _ l hlt, hWriteSpan_lt _ l hlt]
+                dsimp only [waveView]; exact hMatch.vregs_eq w l r hr
+              · by_cases hge : tileRegBase accDst + 8 ≤ r
+                · rw [hWriteSpan_ge _ l hge, hWriteSpan_ge _ l hge]
+                  dsimp only [waveView]; exact hMatch.vregs_eq w l r hr
+                · obtain ⟨d, rfl⟩ : ∃ d, r = tileRegBase accDst + d := ⟨r - tileRegBase accDst, by omega⟩
+                  have hd : d < 8 := by omega
+                  rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd]
+          let stNew : HWgMatrixState NW :=
+            { st with vregs := fun w => hWriteSpan (st.vregs w) (tileRegBase accDst) 8 (wmmaTileStep (st.vregs w) srcA srcB accSrc) }
+          refine ⟨stNew, ?_, rfl, hq⟩
+          exact
+            { hbm_eq := hMatch.hbm_eq
+              lds_eq := hMatch.lds_eq
+              wgX_eq := fun w => by
+                dsimp only [waves_privOf_sgprs, privOfWaveState]
+                rw [(hWave w).1]; exact hMatch.wgX_eq w
+              wgY_eq := fun w => by
+                dsimp only [waves_privOf_sgprs, privOfWaveState]
+                rw [(hWave w).1]; exact hMatch.wgY_eq w
+              ptrs_eq := fun w idx hidx => by
+                dsimp only [waves_privOf_sgprs, privOfWaveState]
+                rw [(hWave w).1]; exact hMatch.ptrs_eq w idx hidx
+              u32s_eq := fun w j hj => by
+                dsimp only [waves_privOf_sgprs, privOfWaveState]
+                rw [(hWave w).1]; exact hMatch.u32s_eq w j hj
+              loopIters_eq := fun w id hid => by
+                dsimp only [waves_privOf_sgprs, privOfWaveState]
+                rw [(hWave w).1]; exact hMatch.loopIters_eq w id hid
+              loopLims_eq := fun w id hid => by
+                dsimp only [waves_privOf_sgprs, privOfWaveState]
+                rw [(hWave w).1]; exact hMatch.loopLims_eq w id hid
+              lane_eq := fun w l => by
+                dsimp only [waves_privOf_vgprs, privOfWaveState]
+                exact (hWave w).2.1 l
+              vregs_eq := fun w l r hr => by
+                dsimp only [waves_privOf_vgprs, privOfWaveState]
+                exact (hWave w).2.2 l r hr
+              ptrs_st := hMatch.ptrs_st
+              u32s_st := hMatch.u32s_st }
+  | storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width layout st hq =>
+      intro _ bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hAcc, _⟩, hTid⟩, hLd⟩, hRows⟩, hCols⟩, hEb⟩, hFs⟩, hCta⟩,
+        hDivPos⟩, hDivPow⟩, hDivLe⟩, hWrowPos⟩, hWrowLe⟩, hWcolPos⟩, hWcolLe⟩, hWrowPow⟩, hWcolPow⟩, _⟩, _⟩, _⟩
+      rcases hq with ⟨hColB, hBound, hq⟩
+      have hLdLt : ldParamId < 16 := Nat.lt_of_lt_of_le hLd hU32Len
+      have hLdMod : ldParamId % 16 = ldParamId := Nat.mod_eq_of_lt hLdLt
+      let ld := (st.u32s ldParamId).toNat
+      have hAccRegEq : (physTileReg hk.arch srcAcc).base = tileRegBase srcAcc := by
+        rw [← tileRegBase_eq_phys, hArch]
+      dsimp only [lowerHStmtRawAux]
+      rw [hAccRegEq, hFs]
+      let addrStmt := emitMatrixStoreAddrSpec layout ldParamId
+      have hAddrRO := emitMatrixStoreAddrSpec_straightRO layout ldParamId
+      refine .seq _ _ (bvWgGStmtWP_lift_ro hAddrRO bv₀) ?_
+      intro bv1 hEq1; subst hEq1
+      have hSh := fun w => execStraightRO_preserves_shared hAddrRO (waveView bv₀ w)
+      have hView1 : ∀ w : Fin NW,
+          waveView { bv₀ with waves := fun w => privOfWaveState (execStraightRO addrStmt (waveView bv₀ w)) } w =
+            execStraightRO addrStmt (waveView bv₀ w) :=
+        waveView_with_waves_eq bv₀ _ (fun w => (hSh w).1) (fun w => (hSh w).2.1) (fun w => (hSh w).2.2)
+      have hAddrW : ∀ w : Fin NW,
+          (∀ s, s ≤ 35 ∨ 40 ≤ s → (execStraightRO addrStmt (waveView bv₀ w)).sgprs s = (bv₀.waves w).sgprs s) ∧
+          (execStraightRO addrStmt (waveView bv₀ w)).sgprs 37 = BitVec.ofNat 32 (8 * ld) ∧
+          (∀ l : Fin 32, (execStraightRO addrStmt (waveView bv₀ w)).vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) ∧
+          (∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (execStraightRO addrStmt (waveView bv₀ w)).vgprs l r = st.vregs w l r) ∧
+          (∀ l : Fin 32, (execStraightRO addrStmt (waveView bv₀ w)).vgprs l 4 = BitVec.ofNat 32 (matStoreWgByteOff st.wgX st.wgY NW ld 0 layout w l)) := by
+        intro w
+        have hr := emitMatrixStoreAddrSpec_wg_execRO NW layout hNw1 hNwLe hNwPow hRows hCols hEb hFs hCta
+          hDivPos hDivPow hDivLe hWrowPos hWrowLe hWrowPow hWcolPos hWcolLe hWcolPow
+          ldParamId st.wgX st.wgY ld hLdLt w (waveView bv₀ w)
+          (hMatch.wgX_eq w) (hMatch.wgY_eq w)
+          (by simp [hLdMod, ld, hMatch.u32s_eq w ldParamId hLd, hMatch.u32s_st])
+          (hMatch.lane_eq w)
+        exact ⟨hr.1, hr.2.1, fun l => by rw [hr.2.2.1 l]; dsimp only [waveView]; exact hMatch.lane_eq w l,
+          fun l r h => by rw [hr.2.2.2.1 l r h]; dsimp only [waveView]; exact hMatch.vregs_eq w l r h, hr.2.2.2.2⟩
+      set bv1 := { bv₀ with waves := fun w => privOfWaveState (execStraightRO addrStmt (waveView bv₀ w)) }
+      have hMatch1 : HWgMatrixMatchesBv hk NW ptrs u32s st bv1 :=
+        { hbm_eq := hMatch.hbm_eq
+          lds_eq := hMatch.lds_eq
+          wgX_eq := fun w => by
+            dsimp only [bv1, waves_privOf_sgprs, privOfWaveState]
+            rw [(hAddrW w).1 2 (by omega)]; exact hMatch.wgX_eq w
+          wgY_eq := fun w => by
+            dsimp only [bv1, waves_privOf_sgprs, privOfWaveState]
+            rw [(hAddrW w).1 3 (by omega)]; exact hMatch.wgY_eq w
+          ptrs_eq := fun w idx hidx => by
+            have hlt20 := physPtrSaddr_lt20 (Nat.lt_of_lt_of_le hidx hPtrLen)
+            dsimp only [bv1, waves_privOf_sgprs, privOfWaveState]
+            rw [(hAddrW w).1 _ (by omega), (hAddrW w).1 _ (by omega)]; exact hMatch.ptrs_eq w idx hidx
+          u32s_eq := fun w j hj => by
+            have hj16 := Nat.lt_of_lt_of_le hj hU32Len
+            dsimp only [bv1, waves_privOf_sgprs, privOfWaveState]
+            rw [(hAddrW w).1 _ (by omega)]; exact hMatch.u32s_eq w j hj
+          loopIters_eq := fun w id hid => by
+            have h40 : 40 ≤ physLoopIterSgpr id := by simp [physLoopIterSgpr]
+            dsimp only [bv1, waves_privOf_sgprs, privOfWaveState]
+            rw [(hAddrW w).1 _ (by omega)]; exact hMatch.loopIters_eq w id hid
+          loopLims_eq := fun w id hid => by
+            have h40 : 40 ≤ physLoopLimSgpr id := by simp [physLoopLimSgpr]; omega
+            dsimp only [bv1, waves_privOf_sgprs, privOfWaveState]
+            rw [(hAddrW w).1 _ (by omega)]; exact hMatch.loopLims_eq w id hid
+          lane_eq := fun w l => (hAddrW w).2.2.1 l
+          vregs_eq := fun w l r hr => (hAddrW w).2.2.2.1 l r hr
+          ptrs_st := hMatch.ptrs_st
+          u32s_st := hMatch.u32s_st }
+      have hBase8 := tileRegBase_ge8 srcAcc
+      refine .mono
+        (emitStoreMatrixElemsAux_wg_loop_wp hk ptrs u32s hPtrLen (tileRegBase srcAcc) tid ld
+          perStoreElems perStoreTx layout hTid hBase8 hWrowPos hWcolPos hDivPos (fun _ _ _ => trivial)
+          8 0 (le_refl _) st bv1 (fun w l ele => st.readTile w srcAcc l ele) hMatch1 hColB
+          (fun w l e _ _ => (hAddrW w).2.2.2.1 l _ (by omega))
+          (fun w => (hAddrW w).2.1) (fun w l => (hAddrW w).2.2.2.2 l) hBound) ?_
+      intro bvF hMF
+      refine ⟨_, hMF, rfl, ?_⟩
+      simpa [matStoreWgHbm] using hq
+  | @pipelinedLoop Inv Mid n tag iterId halfTrips prolog s0 s1 epilog st₀ Q
+      hIter0 hLimN hNlt hPr hInvIter hS0 hS1 hInvEnd hEp ihPr ih0 ih1 ihEp =>
+      intro loopIters bv₀ hMatch
+      simp only [HStmt.wfWgMatRef, Bool.and_eq_true, decide_eq_true_eq] at hsWf
+      rcases hsWf with ⟨⟨⟨⟨⟨⟨_, hIterLt⟩, _⟩, hWfPr⟩, hWf0⟩, hWf1⟩, hWfEp⟩
+      dsimp only [lowerHStmtRawAux]
+      let BvInv (i : Nat) (bv : BvWorkgroupState NW 32) : Prop :=
+        ∃ hst : HWgMatrixState NW, HWgMatrixMatchesBv hk NW ptrs u32s hst bv ∧ hst.loopLims = st₀.loopLims ∧ Inv i hst
+      let BvMid (i : Nat) (bv : BvWorkgroupState NW 32) : Prop :=
+        ∃ hst : HWgMatrixState NW, HWgMatrixMatchesBv hk NW ptrs u32s hst bv ∧ hst.loopLims = st₀.loopLims ∧ Mid i hst
+      refine BvWgGStmtWP.pingPong BvInv BvMid n
+        (ihPr false hWfPr loopIters bv₀ hMatch) ?_ ?_ ?_ ?_ ?_
+      · intro i hi bv ⟨hst, hm, hl, hInv⟩ w
+        rw [hm.loopIters_eq w iterId hIterLt, hInvIter i hi hst hInv,
+          hm.loopLims_eq w iterId hIterLt, hl, hLimN,
+          bv32_ofNat_lt_eq i n (lt_trans hi hNlt) hNlt]
+        exact hi
+      · intro i hi bv ⟨hst, hm, hl, hInv⟩
+        refine .mono (ih0 i hi hst hInv false hWf0 (loopIters ++ [(physLoopIterSgpr iterId, hk.ctaThreads)])
+          (setAllWavesScc bv true) (setAllWavesScc_matchesBv true hm)) ?_
+        intro bvM ⟨hstM, hmM, hlM, hMid⟩
+        exact ⟨hstM, hmM, hlM.trans hl, hMid⟩
+      · intro i hi bv bvM _ ⟨hstM, hmM, hlM, hMid⟩
+        refine .mono (ih1 i hi hstM hMid false hWf1 (loopIters ++ [(physLoopIterSgpr iterId, hk.ctaThreads)])
+          bvM hmM) ?_
+        intro bvN ⟨hstN, hmN, hlN, hInvNext⟩
+        let hstNext : HWgMatrixState NW :=
+          { hstN with loopIters := bvSetIdx hstN.loopIters (iterId % 18) (hstN.loopIters iterId + 1#32) }
+        refine ⟨hstNext, ?_, hlN.trans hlM, hInvNext⟩
+        exact
+          { hbm_eq := hmN.hbm_eq
+            lds_eq := hmN.lds_eq
+            wgX_eq := fun w => by
+              simp only [bumpAllWavesIter, execBvInstr,
+                bvSetIdx_of_ne _ _ (show (2 : Nat) ≠ physLoopIterSgpr iterId by simp [physLoopIterSgpr]; omega)]
+              exact hmN.wgX_eq w
+            wgY_eq := fun w => by
+              simp only [bumpAllWavesIter, execBvInstr,
+                bvSetIdx_of_ne _ _ (show (3 : Nat) ≠ physLoopIterSgpr iterId by simp [physLoopIterSgpr]; omega)]
+              exact hmN.wgY_eq w
+            ptrs_eq := fun w idx hidx => by
+              have hp35 : physPtrSaddr idx + 1 < 40 := by simp [physPtrSaddr]; omega
+              simp only [bumpAllWavesIter, execBvInstr,
+                bvSetIdx_of_ne _ _ (show physPtrSaddr idx ≠ physLoopIterSgpr iterId by simp [physLoopIterSgpr]; omega),
+                bvSetIdx_of_ne _ _ (show physPtrSaddr idx + 1 ≠ physLoopIterSgpr iterId by simp [physLoopIterSgpr]; omega)]
+              exact hmN.ptrs_eq w idx hidx
+            u32s_eq := fun w j hj => by
+              have hj35 : 20 + j < 40 := by omega
+              simp only [bumpAllWavesIter, execBvInstr,
+                bvSetIdx_of_ne _ _ (show 20 + j ≠ physLoopIterSgpr iterId by simp [physLoopIterSgpr]; omega)]
+              exact hmN.u32s_eq w j hj
+            loopIters_eq := fun w id hid => by
+              simp only [bumpAllWavesIter, execBvInstr]
+              by_cases heq : id = iterId
+              · subst heq
+                simp only [bvSetIdx_same, hstNext, Nat.mod_eq_of_lt hid]
+                rw [hmN.loopIters_eq w id hid]
+              · have hne : physLoopIterSgpr id ≠ physLoopIterSgpr iterId := by
+                  simp [physLoopIterSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIterLt]; omega
+                have hneMod : id ≠ iterId % 18 := by rw [Nat.mod_eq_of_lt hIterLt]; exact heq
+                simp only [bvSetIdx_of_ne _ _ hne, hstNext, bvSetIdx_of_ne _ _ hneMod]
+                exact hmN.loopIters_eq w id hid
+            loopLims_eq := fun w id hid => by
+              simp only [bumpAllWavesIter, execBvInstr,
+                bvSetIdx_of_ne _ _ (show physLoopLimSgpr id ≠ physLoopIterSgpr iterId by simp [physLoopLimSgpr, physLoopIterSgpr]; omega)]
+              exact hmN.loopLims_eq w id hid
+            lane_eq := hmN.lane_eq
+            vregs_eq := hmN.vregs_eq
+            ptrs_st := hmN.ptrs_st
+            u32s_st := hmN.u32s_st }
+      · intro bv ⟨hstN, hmN, hlN, hInvN⟩ w
+        rw [hmN.loopIters_eq w iterId hIterLt, hInvEnd hstN hInvN,
+          hmN.loopLims_eq w iterId hIterLt, hlN, hLimN,
+          bv32_ofNat_lt_eq n n hNlt hNlt]
+        omega
+      · intro bvN ⟨hstN, hmN, hlN, hInvN⟩
+        refine .mono (ihEp hstN hInvN false hWfEp loopIters (setAllWavesScc bvN false)
+          (setAllWavesScc_matchesBv false hmN)) ?_
+        intro bvF ⟨hstF, hmF, hlF, hqF⟩
+        exact ⟨hstF, hmF, hlF.trans hlN, hqF⟩
+
+/-- **Automated Schedule-Universal Multi-Wave Matrix Compiler Refinement (`BvWgExec`)**:
+Given ONLY a high-level `HWgMatrixExecWP hk NW hk.body initHst Q` proof in `StrongIR`, automatically
+proves that compiled ELF64 machine execution (`BvWgExec (compileKernel (lowerHKernel hk))`) satisfies
+`Q` across ALL `NW!` workgroup interleavings and wave schedules! -/
+theorem lowerHKernel_wgMatrix_refines_bvWgExec_wp {NW : Nat} (hk : HKernel) (vk : VerifiedKernel)
+    (hVk : vk.kernel = lowerHKernel hk)
+    (hwf : hk.wfForWgMatrixRefinement NW = true)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches hk ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    {Q : HWgMatrixState NW → Prop}
+    (hExecWP : HWgMatrixExecWP hk NW hk.body
+      { hbm := hbmInit
+        lds := fun _ => 0#32
+        wgX := wgX
+        wgY := wgY
+        ptrs := ptrs
+        u32s := u32s
+        loopIters := fun _ => 0#32
+        loopLims := collectPipelinedLoopLims hk.u32Params u32s hk.body (fun _ => 0#32)
+        vregs := fun _ _ _ => 0#32 } Q) :
+    ∃ stF : BvWorkgroupState NW 32,
+      BvWgExec vk.compiled
+        (abiInitBvWorkgroupState NW 32 vk.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      ∃ hstF : HWgMatrixState NW,
+        stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧
+        (∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (stF.waves w).vgprs l r = hstF.vregs w l r) ∧
+        Q hstF := by
+  have hwf' := hwf
+  simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
+    beq_iff_eq, decide_eq_true_eq] at hwf'
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩
+  let initBv := abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
+    (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
+  have hAbiWP := abi_init_wgMatrix_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+  have hRawWP : BvWgGStmtWP (lowerHKernelRaw hk) initBv
+      (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ Q hstF) := by
+    refine .seq _ _ hAbiWP fun bv1 hm1 => .mono
+      (lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP hk ptrs u32s hwf true hBodyWf hExecWP [] bv1 hm1) ?_
+    intro bvF ⟨hstF, hmF, _, hqF⟩
+    exact ⟨hstF, hmF, hqF⟩
+  have hSyncedWP : BvWgGStmtWP (insertAutoSync hk.arch (lowerHKernelRaw hk)) initBv
+      (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ Q hstF) :=
+    insertAutoSync_preserves_bvWgExec hk.arch hRawWP
+  have hWg := bvWgGStmtWP_implies_bvWgExec (lowerHKernel hk) initBv hSyncedWP
+  rcases hWg with ⟨stF, hExecWg, hstF, hmF, hqF⟩
+  have hComp : vk.compiled = compileKernel (lowerHKernel hk) := by
+    simp only [VerifiedKernel.compiled, hVk]
+  have hAbiEq : vk.kernel.abi = buildAbiConfig hk := by
+    simp [hVk, lowerHKernel]
+  have hExecFinal : BvWgExec vk.compiled
+      (abiInitBvWorkgroupState NW 32 vk.kernel.abi hbmInit kernarg
+        (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF := by
+    simpa [hComp, hAbiEq] using hExecWg
+  exact ⟨stF, hExecFinal, hstF, hmF.hbm_eq, hmF.lds_eq, hmF.vregs_eq, hqF⟩
+
+end OpLean.High

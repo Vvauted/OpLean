@@ -36,6 +36,7 @@ import OpLean.High.Lowering
 import OpLean.High.Examples
 import OpLean.High.LowerToHopper
 import OpLean.High.VerticalSoundness
+import OpLean.High.MultiWaveGemmDefs
 import OpLeanTool.AmdgpuCoEmitter
 import OpLeanTool
 
@@ -1802,6 +1803,8 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       ("fused_residual_rmsnorm", fusedResidualRmsNormVerified, cdna3IsaPath, dec),
       ("double_buf_swizzled_gemm", doubleBufSwizzledGemmVerified, cdna3IsaPath, dec),
       ("dual_path_reduce_rdna3", dualPathReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("multi_wave_wmma_gemm64_rdna3", multiWaveWmmaGemm64Rdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multiwave_fma_reduce_rdna3", multiWaveFmaReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
@@ -1836,7 +1839,9 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
   IO.FS.withTempDir fun tmpDir => do
     let highTargets : List (String × HKernel) := [
       ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3HK),
-      ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3HK)
+      ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3HK),
+      ("multi_wave_wmma_gemm64_rdna3", multiWaveWmmaGemm64Rdna3HK),
+      ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3HK)
     ]
     for (slug, hk) in highTargets do
       let ptxPath := tmpDir / s!"{slug}_hopper.ptx"
@@ -1889,7 +1894,7 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
 
     -- Parameterized non-16x16x2B SMEM/matrix layout lowering check (8x32x2B xorSwizzle -> 4 frags/row)
     let smem8x32 : OpLean.High.SmemTileSpec :=
-      OpLean.High.SmemTileSpec.mk 0 "lds_8x32" 8 32 2 2 (.xorSwizzle 4 4) 0
+      OpLean.High.SmemTileSpec.mk 0 "lds_8x32" 8 32 2 2 (.xorSwizzle 4 4) 0 1
     assertTrue (smem8x32.usesMatrixFragLayout .b128) "8x32x2B .b128 usesMatrixFragLayout=true"
     assertEq (smem8x32.loadFragCount .b128) 4 "8x32x2B .b128 loadFragCount=4"
     let hStmt8x32 :=
@@ -1904,6 +1909,17 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
 
     let rcDiagOk ← OpLeanTool.cliMain ["diagnose-high", "double_buf_wmma_gemm_rdna3", "--json"] (some repoRoot)
     assertEq rcDiagOk 0 "CLI diagnose-high double_buf_wmma_gemm_rdna3 clean"
+    for slug in ["multi_wave_wmma_gemm64_rdna3", "multi_wave_wmma_gemm128_rdna3"] do
+      let mwCo := tmpDir / s!"cli_{slug}.co"
+      let rcMwCo ← OpLeanTool.cliMain ["emit-high-co", slug, "--out", mwCo.toString] (some repoRoot)
+      assertEq rcMwCo 0 s!"CLI emit-high-co {slug}"
+      assertTrue (← mwCo.pathExists) s!"CLI emit-high-co wrote {slug}.co"
+      let mwPtx := tmpDir / s!"cli_{slug}.ptx"
+      let rcMwPtx ← OpLeanTool.cliMain ["emit-high-ptx", slug, "--out", mwPtx.toString] (some repoRoot)
+      assertEq rcMwPtx 0 s!"CLI emit-high-ptx {slug}"
+      assertTrue (← mwPtx.pathExists) s!"CLI emit-high-ptx wrote {slug}.ptx"
+      let rcMwDiag ← OpLeanTool.cliMain ["diagnose-high", slug, "--json"] (some repoRoot)
+      assertEq rcMwDiag 0 s!"CLI diagnose-high {slug} clean"
     let rcDiagBad ← OpLeanTool.cliMain ["diagnose-high", "oversized_lds_gemm", "--json"] (some repoRoot)
     assertEq rcDiagBad 1 "CLI diagnose-high oversized_lds_gemm detects error"
 
@@ -1912,6 +1928,10 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       "checkProgramEncodeBool doubleBufWmmaGemmRdna3"
     assertTrue (OpLean.High.checkProgramEncodeBool predicatedTailReduceRdna3Verified.compiled)
       "checkProgramEncodeBool predicatedTailReduceRdna3"
+    assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm64Rdna3Verified.compiled)
+      "checkProgramEncodeBool multiWaveWmmaGemm64Rdna3"
+    assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm128Rdna3Verified.compiled)
+      "checkProgramEncodeBool multiWaveWmmaGemm128Rdna3"
     let cliCo1Bytes ← IO.FS.readBinFile cliCo1
     let layCo1 := OpLean.AMDGPU.computeElfCoLayout doubleBufWmmaGemmRdna3Verified.compiled.name 0 0
     assertEq (cliCo1Bytes.extract 0 4).toList [0x7F, 69, 76, 70] "ELF64 magic in emitted cli_wmma.co"

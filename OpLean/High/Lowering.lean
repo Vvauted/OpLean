@@ -249,12 +249,11 @@ def emitStoreMatrixElemsAux (accBase sAddr sStride elems tx : Nat) : Nat → Nat
                  (emitStoreMatrixElemsAux accBase sAddr sStride elems tx (i + 1) n))
 
 /-- Emits the scalar + vector byte-address setup in `v[4]` for a parameterized matrix HBM tile
-specified by `layout : MatrixTileSpec` (defaulting to a `16×16` BF16 row-major tile). -/
+specified by `layout : MatrixTileSpec` (supporting single-wave `16×16` and cooperative `ctaTileWaves > 1`). -/
 def emitMatrixTileAddrSpec (layout : MatrixTileSpec)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) : GStmt :=
   let wgSgpr := if isRowByWgY then 3 else 2
   let ldSgpr := 20 + ldParamId % 16
-  let sRow := .seq (.letScalar 36 (.shl layout.rowShift) wgSgpr 0) (.letScalar 36 .mul 36 ldSgpr)
   let sKCol :=
     if iterScale == 0 then
       .letScalar 37 (.movk ((iterBias * layout.cols) % 65536)) 0 0
@@ -264,16 +263,91 @@ def emitMatrixTileAddrSpec (layout : MatrixTileSpec)
       (.seq (.letScalar 37 .add 37 38)
             (.letScalar 37 (.shl layout.colShift) 37 0)))
   let sByte := .seq (.letScalar 36 .add 36 37) (.letScalar 36 (.shl layout.elemByteShift) 36 0)
-  let vByte :=
-    .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm layout.chunkShift, .reg (GRegSpan.v 0 1)] 0)
-    (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
-    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm layout.elemByteShift, .reg (GRegSpan.v 4 1)] 0)
-    (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm (layout.chunksPerRow - 1)] 0)
-    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
-    (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm layout.chunkByteShift, .reg (GRegSpan.v 5 1)] 0)
-    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
-          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))
-  .seq sRow (.seq sKCol (.seq sByte vByte))
+  if layout.ctaTileWaves ≤ 1 then
+    let sRow := .seq (.letScalar 36 (.shl layout.rowShift) wgSgpr 0) (.letScalar 36 .mul 36 ldSgpr)
+    let vByte :=
+      .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm layout.chunkShift, .reg (GRegSpan.v 0 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm layout.elemByteShift, .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm (layout.chunksPerRow - 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm layout.chunkByteShift, .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+            (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))
+    .seq sRow (.seq sKCol (.seq sByte vByte))
+  else
+    let sRow :=
+      .seq (.letScalar 36 (.shl (Nat.log2 layout.ctaTileWaves + layout.rowShift)) wgSgpr 0)
+           (.letScalar 36 .mul 36 ldSgpr)
+    let vByte :=
+      .seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm layout.rowShift, .reg (GRegSpan.v 7 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm layout.chunkShift, .reg (GRegSpan.v 6 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm layout.elemByteShift, .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm (layout.chunksPerRow - 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm layout.chunkByteShift, .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+            (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))))))
+    .seq sRow (.seq sKCol (.seq sByte vByte))
+
+/-- Emits scalar + vector byte-address setup in `v[4]` and row stride in `s[37]` for `storeMatrixTile`. -/
+def emitMatrixStoreAddrSpec (layout : MatrixTileSpec) (ldParamId : Nat) : GStmt :=
+  let ldSgpr := 20 + ldParamId % 16
+  let sStep := .letScalar 37 (.shl layout.fragStrideShift) ldSgpr 0
+  if layout.ctaTileWaves ≤ 1 then
+    let sBase :=
+      .seq (.letScalar 36 (.shl layout.rowShift) 3 0)
+      (.seq (.letScalar 36 .mul 36 ldSgpr)
+      (.seq (.letScalar 37 (.shl layout.colShift) 2 0)
+      (.seq (.letScalar 36 .add 36 37)
+            (.letScalar 36 (.shl layout.elemByteShift) 36 0))))
+    let vInit :=
+      .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm layout.colShift, .reg (GRegSpan.v 0 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm (layout.cols - 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm layout.elemByteShift, .reg (GRegSpan.v 4 1)] 0)
+            (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0))))))
+    .seq sBase (.seq vInit sStep)
+  else
+    let ctaShift := Nat.log2 layout.ctaTileWaves
+    let sBase :=
+      .seq (.letScalar 36 (.shl (ctaShift + layout.rowShift)) 3 0)
+      (.seq (.letScalar 36 .mul 36 ldSgpr)
+      (.seq (.letScalar 37 (.shl (ctaShift + layout.colShift)) 2 0)
+      (.seq (.letScalar 36 .add 36 37)
+            (.letScalar 36 (.shl layout.elemByteShift) 36 0))))
+    let addSubRow :=
+      if layout.subTileRow == 0 then .skip
+      else .valuOp (GRegSpan.v 6 1) .add [.imm layout.subTileRow, .reg (GRegSpan.v 6 1)] 0
+    let addSubCol :=
+      if layout.subTileCol == 0 then .skip
+      else .valuOp (GRegSpan.v 7 1) .add [.imm layout.subTileCol, .reg (GRegSpan.v 7 1)] 0
+    let vInit :=
+      .seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 6 1) .shr [.imm (Nat.log2 layout.waveRowDiv), .reg (GRegSpan.v 7 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 6 1) .shl [.imm (Nat.log2 layout.waveRowsPerWave), .reg (GRegSpan.v 6 1)] 0)
+      (.seq addSubRow
+      (.seq (.valuOp (GRegSpan.v 6 1) .shl [.imm layout.rowShift, .reg (GRegSpan.v 6 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm layout.colShift, .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm (layout.waveRowDiv - 1), .reg (GRegSpan.v 7 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm (Nat.log2 layout.waveColsPerWave), .reg (GRegSpan.v 7 1)] 0)
+      (.seq addSubCol
+      (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm layout.colShift, .reg (GRegSpan.v 7 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.imm (layout.cols - 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm layout.elemByteShift, .reg (GRegSpan.v 4 1)] 0)
+            (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))))))))))))
+    .seq sBase (.seq vInit sStep)
 
 /-- Canonical `16×16` BF16 instantiation of `emitMatrixTileAddrSpec`. -/
 @[reducible] def emitMatrixTileAddr (ldParamId iterId iterScale iterBias : Nat)
@@ -281,21 +355,36 @@ def emitMatrixTileAddrSpec (layout : MatrixTileSpec)
   emitMatrixTileAddrSpec {} ldParamId iterId iterScale iterBias isRowByWgY
 
 /-- Emits XOR-swizzled matrix LDS write offset into `v[4]` directly from `SmemTileSpec` geometry
-and fragment `width` (for `16×16×2B` `.b128`: `(l/2)*32 + ((l%2) ^^^ ((l/2)%2))*16`). -/
+and fragment `width` (adding `512 * waveId` when `spec.waveSlices > 1`). -/
 def emitMatrixSmemWriteAddrSpec (spec : SmemTileSpec) (width : GWidth) : GStmt :=
   let fragShift := spec.rowFragShift width
   let fragMask := max 1 (spec.rowFrags width - 1)
   let chunkShift := GWidth.byteShift width
   let rowShift := spec.rowByteShift
-  .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm fragShift, .reg (GRegSpan.v 0 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
-  (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragMask] 0)
-  (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 6 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
-        (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+  if spec.waveSlices ≤ 1 then
+    .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm fragShift, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragMask] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+  else
+    .seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shr [.imm fragShift, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragMask] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 9, .reg (GRegSpan.v 7 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0))))))))))))
 
 /-- Canonical `16×16` BF16 `.b128` instantiation of `emitMatrixSmemWriteAddrSpec`. -/
 @[reducible] def emitMatrixSmemWriteAddr : GStmt :=
@@ -303,22 +392,77 @@ def emitMatrixSmemWriteAddrSpec (spec : SmemTileSpec) (width : GWidth) : GStmt :
     { id := 0, name := "lds", rows := 16, cols := 16, elemBytes := 2, swizzle := .xorSwizzle 4 4 } .b128
 
 /-- Emits XOR-swizzled matrix fragment read offset into `v[4]` directly from `SmemTileSpec`
-geometry, fragment `width`, and fragment index `fragIdx`. -/
-def emitMatrixSmemFragAddrSpec (spec : SmemTileSpec) (width : GWidth) (fragIdx : Nat) : GStmt :=
+geometry, fragment `width`, fragment index `fragIdx`, and optional cooperative `waveSel`. -/
+def emitMatrixSmemFragAddrSpec (spec : SmemTileSpec) (width : GWidth) (fragIdx : Nat)
+    (waveSel : SmemWaveSel := .single) : GStmt :=
   let rowMask := spec.rows - 1
   let rowShift := spec.rowByteShift
   let chunkShift := GWidth.byteShift width
   let fragMask := max 1 (spec.rowFrags width - 1)
-  .seq (.valuOp (GRegSpan.v 4 1) .mov [.imm rowMask] 0)
-  (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 4 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
-  (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
-  (.seq (if fragIdx == 0 then .skip
-         else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragIdx] 0)
-                   (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
-  (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
-  (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
-        (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)))))))
+  match waveSel with
+  | .single =>
+      .seq (.valuOp (GRegSpan.v 4 1) .mov [.imm rowMask] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 4 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
+      (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+      (.seq (if fragIdx == 0 then .skip
+             else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragIdx] 0)
+                       (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
+      (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
+      (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
+            (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)))))))
+  | .waveRow colShift stride bias =>
+      let laneFrag :=
+        .seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .mov [.imm rowMask] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+        (.seq (if fragIdx == 0 then .skip
+               else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragIdx] 0)
+                         (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
+        (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+      let s1 :=
+        if colShift == 0 then .skip
+        else .valuOp (GRegSpan.v 7 1) .shr [.imm colShift, .reg (GRegSpan.v 7 1)] 0
+      let s2 :=
+        if stride == 1 then .skip
+        else .valuOp (GRegSpan.v 7 1) .mulLo [.imm stride, .reg (GRegSpan.v 7 1)] 0
+      let s3 :=
+        if bias == 0 then .skip
+        else .valuOp (GRegSpan.v 7 1) .add [.imm bias, .reg (GRegSpan.v 7 1)] 0
+      .seq laneFrag
+        (.seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+        (.seq s1 (.seq s2 (.seq s3
+        (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 9, .reg (GRegSpan.v 7 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0))))))
+  | .waveCol colMask stride bias =>
+      let laneFrag :=
+        .seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .mov [.imm rowMask] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .and_ [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm fragMask] 0)
+        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
+        (.seq (if fragIdx == 0 then .skip
+               else .seq (.valuOp (GRegSpan.v 6 1) .mov [.imm fragIdx] 0)
+                         (.valuOp (GRegSpan.v 5 1) .xor [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 5 1)] 0))
+        (.seq (.valuOp (GRegSpan.v 5 1) .shl [.imm chunkShift, .reg (GRegSpan.v 5 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm rowShift, .reg (GRegSpan.v 4 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0))))))))
+      let s2 :=
+        if stride == 1 then .skip
+        else .valuOp (GRegSpan.v 7 1) .mulLo [.imm stride, .reg (GRegSpan.v 7 1)] 0
+      let s3 :=
+        if bias == 0 then .skip
+        else .valuOp (GRegSpan.v 7 1) .add [.imm bias, .reg (GRegSpan.v 7 1)] 0
+      .seq laneFrag
+        (.seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+        (.seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm colMask, .reg (GRegSpan.v 7 1)] 0)
+        (.seq s2 (.seq s3
+        (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm 9, .reg (GRegSpan.v 7 1)] 0)
+              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 7 1), .reg (GRegSpan.v 4 1)] 0))))))
 
 /-- Canonical `16×16` BF16 `.b128` instantiation of `emitMatrixSmemFragAddrSpec`. -/
 @[reducible] def emitMatrixSmemFragAddr (halfBit : Nat) : GStmt :=
@@ -326,18 +470,18 @@ def emitMatrixSmemFragAddrSpec (spec : SmemTileSpec) (width : GWidth) (fragIdx :
     { id := 0, name := "lds", rows := 16, cols := 16, elemBytes := 2, swizzle := .xorSwizzle 4 4 } .b128 halfBit
 
 /-- Emits sequential SMEM matrix fragment reads (`n` fragments starting at `i`) driven by `spec` and `width`. -/
-def emitLoadFromSmemFrags (dstBase off : Nat) (width : GWidth) (spec : SmemTileSpec) :
-    Nat → Nat → GStmt
+def emitLoadFromSmemFrags (dstBase off : Nat) (width : GWidth) (spec : SmemTileSpec)
+    (waveSel : SmemWaveSel := .single) : Nat → Nat → GStmt
   | _, 0 => .skip
   | i, 1 =>
-      .seq (emitMatrixSmemFragAddrSpec spec width i)
+      .seq (emitMatrixSmemFragAddrSpec spec width i waveSel)
            (.ldsRead (GRegSpan.v (dstBase + i * width.dwords) width.dwords) 4 off width
              spec.swizzle spec.bankReplays)
   | i, n + 1 =>
-      .seq (.seq (emitMatrixSmemFragAddrSpec spec width i)
+      .seq (.seq (emitMatrixSmemFragAddrSpec spec width i waveSel)
                  (.ldsRead (GRegSpan.v (dstBase + i * width.dwords) width.dwords) 4 off width
                    spec.swizzle spec.bankReplays))
-           (emitLoadFromSmemFrags dstBase off width spec (i + 1) n)
+           (emitLoadFromSmemFrags dstBase off width spec waveSel (i + 1) n)
 
 /-- Emits `padVal` into single-VGPR `dst` cleanly respecting `isValidValuSrcBool (.imm k)` (`k ≤ 64`). -/
 def emitLoadImm (dstV : Nat) (val sTmp : Nat) : GStmt :=
@@ -465,24 +609,8 @@ def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLa
       .seq addrCalc (.globalLoad dstReg 4 (physPtrSaddr tid) 0 width tx elems)
   | .storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx _ layout =>
       let accReg := physTileReg arch srcAcc
-      let ldSgpr := 20 + ldParamId % 16
-      let sBase :=
-        .seq (.letScalar 36 (.shl layout.rowShift) 3 0)
-        (.seq (.letScalar 36 .mul 36 ldSgpr)
-        (.seq (.letScalar 37 (.shl layout.colShift) 2 0)
-        (.seq (.letScalar 36 .add 36 37)
-              (.letScalar 36 (.shl layout.elemByteShift) 36 0))))
-      let vInit :=
-        .seq (.valuOp (GRegSpan.v 4 1) .shr [.imm layout.colShift, .reg (GRegSpan.v 0 1)] 0)
-        (.seq (.valuOp (GRegSpan.v 4 1) .mulLo [.reg (GRegSpan.s ldSgpr 1), .reg (GRegSpan.v 4 1)] 0)
-        (.seq (.valuOp (GRegSpan.v 5 1) .mov [.imm (layout.cols - 1)] 0)
-        (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 5 1)] 0)
-        (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 4 1), .reg (GRegSpan.v 5 1)] 0)
-        (.seq (.valuOp (GRegSpan.v 4 1) .shl [.imm layout.elemByteShift, .reg (GRegSpan.v 4 1)] 0)
-              (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0))))))
-      let sStep := .letScalar 37 (.shl layout.fragStrideShift) ldSgpr 0
-      .seq sBase (.seq vInit (.seq sStep
-        (emitStoreMatrixElemsAux accReg.base (physPtrSaddr tid) 37 perStoreElems perStoreTx 0 layout.fragStores)))
+      .seq (emitMatrixStoreAddrSpec layout ldParamId)
+        (emitStoreMatrixElemsAux accReg.base (physPtrSaddr tid) 37 perStoreElems perStoreTx 0 layout.fragStores)
   | .loadTileTail dst tid lenParamId blockSize padVal =>
       lowerTileTailLoad arch ctaThreads tensors loopIters dst tid lenParamId blockSize padVal
   | .storeTileTail src tid lenParamId blockSize =>
@@ -497,11 +625,11 @@ def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLa
           (.ldsWrite 4 srcReg (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays)
       else
         .ldsWrite 3 srcReg (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays
-  | .loadFromSmem dst smemId stageIdx width =>
+  | .loadFromSmem dst smemId stageIdx width waveSel =>
       let spec := lookupSmemTile smems smemId
       let dstBase := (physTileReg arch dst).base
       if spec.usesMatrixFragLayout width then
-        emitLoadFromSmemFrags dstBase (spec.stageOffset stageIdx) width spec 0 (spec.loadFragCount width)
+        emitLoadFromSmemFrags dstBase (spec.stageOffset stageIdx) width spec waveSel 0 (spec.loadFragCount width)
       else
         let dstReg := { physTileReg arch dst with count := width.dwords }
         .ldsRead dstReg 3 (spec.stageOffset stageIdx) width spec.swizzle spec.bankReplays
@@ -750,24 +878,45 @@ private theorem emitMatrixTileAddrSpec_zero_io_flops (env : String → Nat)
   unfold emitMatrixTileAddrSpec
   rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 37 (physLoopIterSgpr iterId) iterScale)
     with ⟨a1, a2, a3, a4, a5, a6⟩
-  by_cases hsc : (iterScale == 0) = true <;>
-    simp [hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+  by_cases hmw : layout.ctaTileWaves ≤ 1 <;> by_cases hsc : (iterScale == 0) = true <;>
+    simp [hmw, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+
+private theorem emitMatrixStoreAddrSpec_zero_io_flops (env : String → Nat)
+    (layout : MatrixTileSpec) (ldParamId : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitMatrixStoreAddrSpec layout ldParamId)) HardwareCost.zero := by
+  unfold emitMatrixStoreAddrSpec
+  by_cases hmw : layout.ctaTileWaves ≤ 1
+  · simp [hmw, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  · by_cases hsr : (layout.subTileRow == 0) = true <;> by_cases hsc : (layout.subTileCol == 0) = true <;>
+      simp [hmw, hsr, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
 
 private theorem emitMatrixSmemWriteAddrSpec_zero_io_flops (env : String → Nat)
     (spec : SmemTileSpec) (width : GWidth) :
     IoFlopsBarrierEq (stmtCost env (emitMatrixSmemWriteAddrSpec spec width)) HardwareCost.zero := by
-  simp [emitMatrixSmemWriteAddrSpec, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  by_cases hws : spec.waveSlices ≤ 1 <;>
+    simp [emitMatrixSmemWriteAddrSpec, hws, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
 
 private theorem emitMatrixSmemFragAddrSpec_zero_io_flops (env : String → Nat)
-    (spec : SmemTileSpec) (width : GWidth) (hb : Nat) :
-    IoFlopsBarrierEq (stmtCost env (emitMatrixSmemFragAddrSpec spec width hb)) HardwareCost.zero := by
-  by_cases h0 : (hb == 0) = true <;>
-    simp [emitMatrixSmemFragAddrSpec, h0, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+    (spec : SmemTileSpec) (width : GWidth) (hb : Nat) (waveSel : SmemWaveSel := .single) :
+    IoFlopsBarrierEq (stmtCost env (emitMatrixSmemFragAddrSpec spec width hb waveSel)) HardwareCost.zero := by
+  cases waveSel with
+  | single =>
+      by_cases h0 : (hb == 0) = true <;>
+        simp [emitMatrixSmemFragAddrSpec, h0, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  | waveRow colShift stride bias =>
+      by_cases h0 : (hb == 0) = true <;> by_cases hcs : (colShift == 0) = true <;>
+        by_cases hst : (stride == 1) = true <;> by_cases hbi : (bias == 0) = true <;>
+        simp [emitMatrixSmemFragAddrSpec, h0, hcs, hst, hbi, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  | waveCol colMask stride bias =>
+      by_cases h0 : (hb == 0) = true <;> by_cases hst : (stride == 1) = true <;>
+        by_cases hbi : (bias == 0) = true <;>
+        simp [emitMatrixSmemFragAddrSpec, h0, hst, hbi, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
 
 private theorem emitLoadFromSmemFrags_cost_eq (env : String → Nat)
-    (dstBase off : Nat) (width : GWidth) (spec : SmemTileSpec) (i n : Nat) (hn : 0 < n) :
+    (dstBase off : Nat) (width : GWidth) (spec : SmemTileSpec) (waveSel : SmemWaveSel)
+    (i n : Nat) (hn : 0 < n) :
     IoFlopsBarrierEq
-      (stmtCost env (emitLoadFromSmemFrags dstBase off width spec i n))
+      (stmtCost env (emitLoadFromSmemFrags dstBase off width spec waveSel i n))
       { HardwareCost.zero with
         smemExtraReplays := spec.bankReplays * n
         span := n * (1 + spec.bankReplays) } := by
@@ -776,12 +925,12 @@ private theorem emitLoadFromSmemFrags_cost_eq (env : String → Nat)
   | succ k ih =>
       cases k with
       | zero =>
-          rcases io_zero_unpack (emitMatrixSmemFragAddrSpec_zero_io_flops env spec width i)
+          rcases io_zero_unpack (emitMatrixSmemFragAddrSpec_zero_io_flops env spec width i waveSel)
             with ⟨a1, a2, a3, a4, a5, a6⟩
           simp [emitLoadFromSmemFrags, stmtCost, IoFlopsBarrierEq, HardwareCost.seq,
             HardwareCost.zero, a1, a2, a3, a4, a5, a6]
       | succ k' =>
-          rcases io_zero_unpack (emitMatrixSmemFragAddrSpec_zero_io_flops env spec width i)
+          rcases io_zero_unpack (emitMatrixSmemFragAddrSpec_zero_io_flops env spec width i waveSel)
             with ⟨a1, a2, a3, a4, a5, a6⟩
           rcases ih (i + 1) (by omega) with ⟨b1, b2, b3, b4, b5, b6⟩
           simp only [emitLoadFromSmemFrags, stmtCost, IoFlopsBarrierEq, HardwareCost.seq,
@@ -935,10 +1084,12 @@ theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : S
       simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
             a1, a2, a3, a4, a5, a6]
   | storeMatrixTile srcAcc tid ldParamId perStoreElems perStoreTx width layout =>
+      rcases io_zero_unpack (emitMatrixStoreAddrSpec_zero_io_flops env layout ldParamId)
+        with ⟨a1, a2, a3, a4, a5, a6⟩
       rcases emitStoreMatrixElemsAux_cost_eq env (physTileReg arch srcAcc).base (physPtrSaddr tid) 37
         perStoreElems perStoreTx 0 layout.fragStores with ⟨c1, c2, c3, c4, c5, c6⟩
       simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
-            HardwareCost.zero, c1, c2, c3, c4, c5, c6]
+            a1, a2, a3, a4, a5, a6, c1, c2, c3, c4, c5, c6]
   | loadTileTail dst tid lenParamId blockSize padVal =>
       simpa [lowerHStmtRawAux, hStmtCost] using
         lowerTileTailLoad_cost_eq arch ctaThreads env tensors loopIters dst tid lenParamId blockSize padVal
@@ -955,7 +1106,7 @@ theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : S
           with ⟨a1, a2, a3, a4, a5, a6⟩
         simp [h16, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, a1, a2, a3, a4, a5, a6]
       · simp [h16, IoFlopsBarrierEq, stmtCost]
-  | loadFromSmem dst smemId stageIdx width =>
+  | loadFromSmem dst smemId stageIdx width waveSel =>
       dsimp only [lowerHStmtRawAux, hStmtCost]
       by_cases h16 : (lookupSmemTile smems smemId).usesMatrixFragLayout width = true
       · have hPos : 0 < (lookupSmemTile smems smemId).loadFragCount width := by
@@ -969,7 +1120,7 @@ theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : S
         simpa [h16, IoFlopsBarrierEq] using
           emitLoadFromSmemFrags_cost_eq env (physTileReg arch dst).base
             ((lookupSmemTile smems smemId).stageOffset stageIdx) width
-            (lookupSmemTile smems smemId) 0 ((lookupSmemTile smems smemId).loadFragCount width) hPos
+            (lookupSmemTile smems smemId) waveSel 0 ((lookupSmemTile smems smemId).loadFragCount width) hPos
       · simp [h16, IoFlopsBarrierEq, stmtCost]
   | tileMap _ _ _ _ | syncThreads =>
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
