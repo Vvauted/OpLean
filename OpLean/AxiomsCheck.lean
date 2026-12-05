@@ -398,3 +398,5 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.multiWaveWmmaGemm128FastRdna3_wg_refines_hbm
 #print axioms OpLean.High.multiWaveWmmaGemm128FastRdna3_elfCo_vertical_sound
 #print axioms OpLean.High.multiWaveWmmaGemm128FastRdna3_hopper_safe
+#print axioms OpLean.High.wmmaBlockDotBv_nat
+#print axioms OpLean.High.multiWaveWmmaGemm128FastRdna3_wg_refines_hbm_bv

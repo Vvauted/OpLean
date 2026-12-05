@@ -78,6 +78,7 @@ public import OpLean.High.StrongIR
 public import OpLean.High.Lowering
 public import OpLean.High.Refinement
 public import OpLean.High.MatrixRefinement
+public import OpLean.High.MatrixAuto
 public import OpLean.High.Tactic
 public import OpLean.High.LowerToHopper
 public import OpLean.High.Examples
@@ -85,6 +86,8 @@ public import OpLean.High.VerticalSoundness
 public import OpLean.High.MultiWaveMatrixRefinement
 public import OpLean.High.MultiWaveGemmDefs
 public import OpLean.High.MultiWaveGemm
+public import OpLean.High.MultiWaveGemm64Cert
+public import OpLean.High.MultiWaveGemm128Cert
 public import OpLean.High.MultiWaveGemmCert
 public import OpLean.High.MultiWaveGemmFastDefs
 public import OpLean.High.MultiWaveGemmFast

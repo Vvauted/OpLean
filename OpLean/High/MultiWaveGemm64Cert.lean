@@ -1,0 +1,33 @@
+/-
+Copyright (c) 2026 OpLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+module
+
+public import OpLean.High.MultiWaveGemmDefs
+
+/-!
+# Multi-Wave RDNA3 64×64×16 WMMA GEMM ELF64 `.co` Encoding Certificate (`OpLean.High.MultiWaveGemm64Cert`)
+
+Decidable whole-program RDNA3 ISA encoding verification (`checkProgramEncodeBool`) and complete
+vertical ELF64 `.co` certificate (`VerticalElfCoCert`) for `multiWaveWmmaGemm64Rdna3Verified`.
+-/
+
+@[expose] public section
+
+namespace OpLean.High
+
+open OpLean.Lang
+
+set_option maxHeartbeats 8000000 in
+set_option maxRecDepth 16384 in
+theorem multiWaveWmmaGemm64Rdna3_encode_ok :
+    checkProgramEncodeBool multiWaveWmmaGemm64Rdna3Verified.compiled = true := by decide
+
+theorem multiWaveWmmaGemm64Rdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCert multiWaveWmmaGemm64Rdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound multiWaveWmmaGemm64Rdna3Verified noteBytes
+    multiWaveWmmaGemm64Rdna3_encode_ok (by decide) (Or.inl rfl)
+
+end OpLean.High
