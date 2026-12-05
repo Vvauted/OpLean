@@ -886,14 +886,17 @@ bool verifyStrongIrWmmaGemmRdna3Case(hipFunction_t fn,
                                      std::uint32_t m,
                                      std::uint32_t n,
                                      std::uint32_t k,
-                                     bool runBench) {
-  if (m == 0 || n == 0 || m % tile != 0 || n % tile != 0 ||
-      k < 16 || k % 16 != 0 || ((k / 16u) % 2u) != 1u) {
+                                     bool runBench,
+                                     bool fastMode = false) {
+  const bool invalidK = fastMode
+      ? (k < 32u || (k % 32u) != 0u)
+      : (k < 16u || (k % 16u) != 0u || ((k / 16u) % 2u) != 1u);
+  if (m == 0 || n == 0 || m % tile != 0 || n % tile != 0 || invalidK) {
     std::cerr << "[FAIL] " << label << " invalid dimensions M=" << m
               << " N=" << n << " K=" << k << " tile=" << tile << "\n";
     return false;
   }
-  const std::uint32_t kh = (k / 16u - 1u) / 2u;
+  const std::uint32_t kh = fastMode ? (k / 32u - 1u) : ((k / 16u - 1u) / 2u);
   const std::size_t aElems = static_cast<std::size_t>(m) * k;
   const std::size_t bElems = static_cast<std::size_t>(n) * k;
   const std::size_t cElems = static_cast<std::size_t>(m) * n;
@@ -1050,14 +1053,23 @@ bool verifyStrongIrWmmaGemmRdna3Case(hipFunction_t fn,
 bool verifyStrongIrWmmaGemmRdna3(const std::string& coPath,
                                  const char* symName,
                                  std::uint32_t tile,
-                                 std::uint32_t threadsPerWg) {
+                                 std::uint32_t threadsPerWg,
+                                 bool fastMode = false) {
   hipModule_t mod = nullptr;
   hipFunction_t fn = loadKernelFunction(coPath, symName, &mod);
   bool ok = true;
-  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 128u, 128u, 48u, false);
-  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 256u, 256u, 80u, false);
-  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 2048u, 2048u, 1040u, true);
-  ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 4096u, 4096u, 2064u, true);
+  if (fastMode) {
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 128u, 128u, 32u, false, true);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 256u, 256u, 64u, false, true);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 2048u, 2048u, 1024u, true, true);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 4096u, 4096u, 2048u, true, true);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 4096u, 4096u, 4096u, true, true);
+  } else {
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 128u, 128u, 48u, false, false);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 256u, 256u, 80u, false, false);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 2048u, 2048u, 1040u, true, false);
+    ok &= verifyStrongIrWmmaGemmRdna3Case(fn, symName, tile, threadsPerWg, 4096u, 4096u, 2064u, true, false);
+  }
   HIP_CHECK(hipModuleUnload(mod));
   return ok;
 }
@@ -1271,7 +1283,7 @@ void printUsage(const char* argv0) {
   std::cerr << "Usage:\n"
             << "  " << argv0 << " [--device <id>] --all-dir <dir>\n"
             << "  " << argv0
-            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3|tiled_wmma_gemm_rdna3|industrial_wmma_gemm_rdna3|swizzled_transpose_64_rdna3|fused_fma_reduce_rdna3|double_buf_wmma_gemm_rdna3|multi_wave_wmma_gemm64_rdna3|multi_wave_wmma_gemm128_rdna3> --co <path>\n";
+            << " [--device <id>] --kernel <all_reduce_rdna3|swizzled_transpose_rdna3|wmma_gemm_rdna3|tiled_wmma_gemm_rdna3|industrial_wmma_gemm_rdna3|swizzled_transpose_64_rdna3|fused_fma_reduce_rdna3|double_buf_wmma_gemm_rdna3|multi_wave_wmma_gemm64_rdna3|multi_wave_wmma_gemm128_rdna3|multi_wave_wmma_gemm128_fast_rdna3> --co <path>\n";
 }
 
 }  // namespace
@@ -1387,6 +1399,8 @@ int main(int argc, char** argv) {
     ok = verifyStrongIrWmmaGemmRdna3(coPath, "multi_wave_wmma_gemm64_rdna3", 64u, 128u);
   } else if (kernelName == "multi_wave_wmma_gemm128_rdna3") {
     ok = verifyStrongIrWmmaGemmRdna3(coPath, "multi_wave_wmma_gemm128_rdna3", 128u, 256u);
+  } else if (kernelName == "multi_wave_wmma_gemm128_fast_rdna3") {
+    ok = verifyStrongIrWmmaGemmRdna3(coPath, "multi_wave_wmma_gemm128_fast_rdna3", 128u, 256u, true);
   } else {
     std::cerr << "[run_verified_co] Unsupported kernel: " << kernelName << "\n";
     printUsage(argv[0]);

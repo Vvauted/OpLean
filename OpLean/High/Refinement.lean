@@ -1517,7 +1517,8 @@ def HKernel.wfForRefinement (hk : HKernel) (NW W : Nat) : Bool :=
   (match hk.body with
    | .parGrid _ _ _ (.pipelinedLoop _ _ _ _ _ _ _) | .pipelinedLoop _ _ _ _ _ _ _ => false
    | _ => true) &&
-  hk.body.wfRef stg hk.tensors.length hk.u32Params.length
+  hk.body.wfRef stg hk.tensors.length hk.u32Params.length &&
+  hk.hoistMatrixAddrs.isNone
 
 lemma bv32_ofNat_shl (a k : Nat) :
     BitVec.ofNat 32 a <<< k = BitVec.ofNat 32 (a * 2 ^ k) := by
@@ -1836,7 +1837,8 @@ lemma abi_init_wave_prologue {W : Nat} (hk : HKernel)
   intro initBv initHst
   have hwf' := hwf
   simp only [HKernel.wfForRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, hPtrLen⟩, hU32Len⟩, hSmem⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, hPtrLen⟩, hU32Len⟩, hSmem⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, hNoHoist⟩
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hNoHoist
   let ptrList := (List.range hk.tensors.length).map (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
   let u32List := (List.range hk.u32Params.length).map
     (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
@@ -1846,8 +1848,9 @@ lemma abi_init_wave_prologue {W : Nat} (hk : HKernel)
       GStmt.sLoad (20 + x.2 % 16) 1 0 (8 * hk.tensors.length + 4 * x.2)) = u32List :=
     zipIdx_map_range hk.u32Params (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
   have hPrologueEq : emitAbiLoadPrologue hk =
-      ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip).seq (GStmt.skip.seq GStmt.skip) := by
-    simp only [emitAbiLoadPrologue, hPtrMap, hU32Map, hSmem, ↓reduceIte,
+      ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip).seq (GStmt.skip.seq (GStmt.skip.seq GStmt.skip)) := by
+    simp only [emitAbiLoadPrologue, hPtrMap, hU32Map, hSmem, ↓reduceIte, hNoHo,
+      Option.isSome_none, Bool.false_eq_true, Bool.or_false,
       collectPipelinedLoopInit_eq_skip_of_wfRef hk.u32Params (Nat.log2 (1 * W))
         hk.tensors.length hk.u32Params.length hk.body hBodyWf]
   rw [hPrologueEq]
@@ -1871,7 +1874,9 @@ lemma abi_init_wave_prologue {W : Nat} (hk : HKernel)
   intro st₁ hst₁
   refine .seq _ _ (.skip st₁ rfl) ?_
   intro st₂ hst₂
-  subst hst₂ hst₁
+  refine .seq _ _ (.skip st₂ rfl) ?_
+  intro st₃ hst₃
+  subst hst₃ hst₂ hst₁
   apply BvGStmtWP.skip _
   simp only [List.foldl_append]
   have hpRes := prologue_ptr_loop ptrs kernarg hk.tensors.length hPtrLen wgX hka.1 initBv
@@ -3895,7 +3900,7 @@ private lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
       bv₀ (HWaveMatchesBv hk hk.ctaThreads ptrs u32s hstF) := by
   have hwf' := hwf
   simp only [HKernel.wfForRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Nat.one_mul] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hWpos, _⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, hPow2⟩, hStgEq⟩, hElem4⟩, hStgLt⟩, _⟩, _⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hWpos, _⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, hPow2⟩, hStgEq⟩, hElem4⟩, hStgLt⟩, _⟩, _⟩, _⟩
   have hCtaPos : 0 < hk.ctaThreads := hWpos
   have hPow2Cta : isPow2Bool hk.ctaThreads = true := hPow2
   have hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads := hStgEq
@@ -4084,15 +4089,18 @@ theorem lowerHKernel_refines_bvCfgExec (hk : HKernel) (vk : VerifiedKernel)
       (∀ l : Fin hk.ctaThreads, ∀ r : Nat, r < 40 → stF.vgprs l (8 + 4 * r) = hstF.tregs l r) := by
   have hwf' := hwf
   simp only [HKernel.wfForRefinement, Bool.and_eq_true, Nat.one_mul] at hwf'
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hwf'.2
   let initHst : HWaveState hk.ctaThreads :=
     { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, ptrs := ptrs, u32s := u32s,
       tregs := fun _ _ => 0#32 }
   let initBv := abiInitBvWaveState hk.ctaThreads (buildAbiConfig hk) hbmInit kernarg
     (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
   have hAbiWP := abi_init_wave_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
-  have hRawWP : BvGStmtWP (lowerHKernelRaw hk) initBv (HWaveMatchesBv hk hk.ctaThreads ptrs u32s hstF) :=
-    .seq _ _ hAbiWP (fun bv1 hm1 =>
-      lowerHStmtRawAux_refines_bvGStmtWP hk ptrs u32s hwf hwf'.2 hExec hBound bv1 hm1)
+  have hRawWP : BvGStmtWP (lowerHKernelRaw hk) initBv (HWaveMatchesBv hk hk.ctaThreads ptrs u32s hstF) := by
+    unfold lowerHKernelRaw
+    rw [hNoHo]
+    exact .seq _ _ hAbiWP (fun bv1 hm1 =>
+      lowerHStmtRawAux_refines_bvGStmtWP hk ptrs u32s hwf hwf'.1.2 hExec hBound bv1 hm1)
   have hSyncedWP : BvGStmtWP (insertAutoSync hk.arch (lowerHKernelRaw hk)) initBv
       (HWaveMatchesBv hk hk.ctaThreads ptrs u32s hstF) :=
     insertAutoSync_preserves_bvExec hk.arch hRawWP
@@ -4218,7 +4226,8 @@ private lemma abi_init_wg_prologue {NW W : Nat} (hk : HKernel)
   intro initBv initHst
   have hwf' := hwf
   simp only [HKernel.wfForRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, hPtrLen⟩, hU32Len⟩, hSmem⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, hPtrLen⟩, hU32Len⟩, hSmem⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, hNoHoist⟩
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hNoHoist
   have hEnableX : (buildAbiConfig hk).enableWgIdX = true := rfl
   let ptrList := (List.range hk.tensors.length).map (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
   let u32List := (List.range hk.u32Params.length).map
@@ -4229,8 +4238,9 @@ private lemma abi_init_wg_prologue {NW W : Nat} (hk : HKernel)
       GStmt.sLoad (20 + x.2 % 16) 1 0 (8 * hk.tensors.length + 4 * x.2)) = u32List :=
     zipIdx_map_range hk.u32Params (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
   have hPrologueEq : emitAbiLoadPrologue hk =
-      ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip).seq (GStmt.skip.seq GStmt.skip) := by
-    simp only [emitAbiLoadPrologue, hPtrMap, hU32Map, hSmem, ↓reduceIte,
+      ((ptrList ++ u32List).foldl GStmt.seq GStmt.skip).seq (GStmt.skip.seq (GStmt.skip.seq GStmt.skip)) := by
+    simp only [emitAbiLoadPrologue, hPtrMap, hU32Map, hSmem, ↓reduceIte, hNoHo,
+      Option.isSome_none, Bool.false_eq_true, Bool.or_false,
       collectPipelinedLoopInit_eq_skip_of_wfRef hk.u32Params (Nat.log2 (NW * W))
         hk.tensors.length hk.u32Params.length hk.body hBodyWf]
   rw [hPrologueEq]
@@ -4253,7 +4263,9 @@ private lemma abi_init_wg_prologue {NW W : Nat} (hk : HKernel)
   intro st₁ hst₁
   refine .seq _ _ (.skip st₁ rfl) ?_
   intro st₂ hst₂
-  subst hst₂ hst₁
+  refine .seq _ _ (.skip st₂ rfl) ?_
+  intro st₃ hst₃
+  subst hst₃ hst₂ hst₁
   apply BvWgGStmtWP.skip _
   have hWavePro : ∀ w : Fin NW,
       let w0 := waveView initBv w
@@ -5042,7 +5054,7 @@ private lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
       bv₀ (fun bvF => ∃ hstF, HWgMatchesBv hk NW W ptrs u32s hstF bvF ∧ hstF.wgX = hst₀.wgX ∧ Q hstF) := by
   have hwf' := hwf
   simp only [HKernel.wfForRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hWpos, hNWpos⟩, hPtrLen⟩, hU32Len⟩, _⟩, hCtaEq⟩, hPow2⟩, hStgEq⟩, hElem4⟩, hStgLt⟩, _⟩, _⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hWpos, hNWpos⟩, hPtrLen⟩, hU32Len⟩, _⟩, hCtaEq⟩, hPow2⟩, hStgEq⟩, hElem4⟩, hStgLt⟩, _⟩, _⟩, _⟩
   have hCtaPos : 0 < hk.ctaThreads := by rw [hCtaEq]; exact Nat.mul_pos hNWpos hWpos
   have hStgEqCta : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads) := by rw [hCtaEq]; exact hStgEq
   have hStgLtCta : Nat.log2 hk.ctaThreads < 16 := by rw [hCtaEq]; exact hStgLt
@@ -5342,6 +5354,7 @@ theorem lowerHKernel_refines_bvWgExec {NW W : Nat} (hk : HKernel) (vk : Verified
       ∃ hstF : HWgState NW W, HWgMatchesBv hk NW W ptrs u32s hstF stF ∧ Q hstF := by
   have hwf' := hwf
   simp only [HKernel.wfForRefinement, Bool.and_eq_true] at hwf'
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hwf'.2
   let initHst : HWgState NW W :=
     { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, ptrs := ptrs, u32s := u32s,
       tregs := fun _ _ _ => 0#32 }
@@ -5349,9 +5362,11 @@ theorem lowerHKernel_refines_bvWgExec {NW W : Nat} (hk : HKernel) (vk : Verified
     (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
   have hAbiWP := abi_init_wg_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
   have hRawWP : BvWgGStmtWP (lowerHKernelRaw hk) initBv
-      (fun bvF => ∃ hstF, HWgMatchesBv hk NW W ptrs u32s hstF bvF ∧ hstF.wgX = initHst.wgX ∧ Q hstF) :=
-    .seq _ _ hAbiWP (fun bv1 hm1 =>
-      lowerHStmtRawAux_refines_bvWgGStmtWP hk ptrs u32s hwf hwf'.2 hBound hExec bv1 hm1)
+      (fun bvF => ∃ hstF, HWgMatchesBv hk NW W ptrs u32s hstF bvF ∧ hstF.wgX = initHst.wgX ∧ Q hstF) := by
+    unfold lowerHKernelRaw
+    rw [hNoHo]
+    exact .seq _ _ hAbiWP (fun bv1 hm1 =>
+      lowerHStmtRawAux_refines_bvWgGStmtWP hk ptrs u32s hwf hwf'.1.2 hBound hExec bv1 hm1)
   have hSyncedWP : BvWgGStmtWP (insertAutoSync hk.arch (lowerHKernelRaw hk)) initBv
       (fun bvF => ∃ hstF, HWgMatchesBv hk NW W ptrs u32s hstF bvF ∧ hstF.wgX = initHst.wgX ∧ Q hstF) :=
     insertAutoSync_preserves_bvWgExec hk.arch hRawWP

@@ -258,6 +258,26 @@ def HStmt.hasCollectiveLds : HStmt → Bool
   | .condBranch _ _ t e => t.hasCollectiveLds || e.hasCollectiveLds
   | _ => false
 
+def HStmt.hasStoreMatrixTile : HStmt → Bool
+  | .storeMatrixTile .. => true
+  | .seq a b => a.hasStoreMatrixTile || b.hasStoreMatrixTile
+  | .parGrid _ _ _ b => b.hasStoreMatrixTile
+  | .forLoop _ _ _ b => b.hasStoreMatrixTile
+  | .pipelinedLoop _ _ _ p s0 s1 e =>
+      p.hasStoreMatrixTile || s0.hasStoreMatrixTile || s1.hasStoreMatrixTile || e.hasStoreMatrixTile
+  | .condBranch _ _ t e => t.hasStoreMatrixTile || e.hasStoreMatrixTile
+  | _ => false
+
+/-- Optional loop-invariant matrix address hoisting configuration into `v[1..7]`. -/
+structure MatrixAddrHoistSpec where
+  ctaTileWaves : Nat := 8
+  ldParamId : Nat := 0
+  waveRowColShift : Nat := 1
+  waveRowStride : Nat := 2
+  waveColMask : Nat := 1
+  waveColStride : Nat := 4
+  deriving Repr, DecidableEq, Inhabited
+
 /-- Fold a list of grid-axis expressions into total workgroup count. -/
 def gridCtaCount (dims : List GDimExpr) : GDimExpr :=
   match dims with
@@ -275,6 +295,7 @@ structure HKernel where
   smemTiles : List SmemTileSpec := []
   minWaves : Nat := 1
   blockDim : Nat × Nat × Nat := (64, 1, 1)
+  hoistMatrixAddrs : Option MatrixAddrHoistSpec := none
   body : HStmt
   deriving Repr, DecidableEq, Inhabited
 

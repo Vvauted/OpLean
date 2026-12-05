@@ -37,6 +37,7 @@ import OpLean.High.Examples
 import OpLean.High.LowerToHopper
 import OpLean.High.VerticalSoundness
 import OpLean.High.MultiWaveGemmDefs
+import OpLean.High.MultiWaveGemmFastDefs
 import OpLeanTool.AmdgpuCoEmitter
 import OpLeanTool
 
@@ -1805,6 +1806,7 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       ("dual_path_reduce_rdna3", dualPathReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multi_wave_wmma_gemm64_rdna3", multiWaveWmmaGemm64Rdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("multi_wave_wmma_gemm128_fast_rdna3", multiWaveWmmaGemm128FastRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multiwave_fma_reduce_rdna3", multiWaveFmaReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
@@ -1841,7 +1843,8 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3HK),
       ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3HK),
       ("multi_wave_wmma_gemm64_rdna3", multiWaveWmmaGemm64Rdna3HK),
-      ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3HK)
+      ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3HK),
+      ("multi_wave_wmma_gemm128_fast_rdna3", multiWaveWmmaGemm128FastRdna3HK)
     ]
     for (slug, hk) in highTargets do
       let ptxPath := tmpDir / s!"{slug}_hopper.ptx"
@@ -1909,7 +1912,7 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
 
     let rcDiagOk ← OpLeanTool.cliMain ["diagnose-high", "double_buf_wmma_gemm_rdna3", "--json"] (some repoRoot)
     assertEq rcDiagOk 0 "CLI diagnose-high double_buf_wmma_gemm_rdna3 clean"
-    for slug in ["multi_wave_wmma_gemm64_rdna3", "multi_wave_wmma_gemm128_rdna3"] do
+    for slug in ["multi_wave_wmma_gemm64_rdna3", "multi_wave_wmma_gemm128_rdna3", "multi_wave_wmma_gemm128_fast_rdna3"] do
       let mwCo := tmpDir / s!"cli_{slug}.co"
       let rcMwCo ← OpLeanTool.cliMain ["emit-high-co", slug, "--out", mwCo.toString] (some repoRoot)
       assertEq rcMwCo 0 s!"CLI emit-high-co {slug}"
@@ -1932,6 +1935,8 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       "checkProgramEncodeBool multiWaveWmmaGemm64Rdna3"
     assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm128Rdna3Verified.compiled)
       "checkProgramEncodeBool multiWaveWmmaGemm128Rdna3"
+    assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3Verified.compiled)
+      "checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3"
     let cliCo1Bytes ← IO.FS.readBinFile cliCo1
     let layCo1 := OpLean.AMDGPU.computeElfCoLayout doubleBufWmmaGemmRdna3Verified.compiled.name 0 0
     assertEq (cliCo1Bytes.extract 0 4).toList [0x7F, 69, 76, 70] "ELF64 magic in emitted cli_wmma.co"

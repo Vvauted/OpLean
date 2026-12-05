@@ -86,3 +86,6 @@ public import OpLean.High.MultiWaveMatrixRefinement
 public import OpLean.High.MultiWaveGemmDefs
 public import OpLean.High.MultiWaveGemm
 public import OpLean.High.MultiWaveGemmCert
+public import OpLean.High.MultiWaveGemmFastDefs
+public import OpLean.High.MultiWaveGemmFast
+public import OpLean.High.MultiWaveGemmFastCert

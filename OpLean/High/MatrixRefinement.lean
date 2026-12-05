@@ -492,7 +492,8 @@ def HKernel.wfForMatrixRefinement (hk : HKernel) : Bool :=
   (match hk.body with
    | .parGrid _ dims waves _ => waves == 1 && dims.length ≥ 2
    | _ => false) &&
-  hk.body.wfMatRef hk.tensors.length hk.u32Params.length hk.smemTiles true
+  hk.body.wfMatRef hk.tensors.length hk.u32Params.length hk.smemTiles true &&
+  hk.hoistMatrixAddrs.isNone
 
 /-- Computes post-prologue initial loop limits from `collectPipelinedLoopInit`. -/
 def evalPipelinedLoopLim (u32Params : List String) (u32s : Nat → BitVec 32) (trips : GDimExpr) :
@@ -956,7 +957,8 @@ lemma abi_init_matrix_prologue (hk : HKernel)
   intro initBv initHst
   have hwf' := hwf
   simp only [HKernel.wfForMatrixRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, hEnX⟩, hEnY⟩, _⟩, hBodyWf⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, hEnX⟩, hEnY⟩, _⟩, hBodyWf⟩, hNoHoist⟩
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hNoHoist
   let ptrList := (List.range hk.tensors.length).map (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
   let u32List := (List.range hk.u32Params.length).map
     (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
@@ -985,7 +987,8 @@ lemma abi_init_matrix_prologue (hk : HKernel)
       rcases hu with ⟨j, _, rfl⟩; exact ⟨_, _, rfl, rfl⟩
   have hFoldWp := abi_fold_atomic_wp (ptrList ++ u32List) initBv hAllAtomic .skip initBv (.skip initBv rfl)
   dsimp only [emitAbiLoadPrologue]
-  rw [hPtrMap, hU32Map]
+  rw [hPtrMap, hU32Map, hNoHo]
+  simp only [Option.isSome_none, Bool.or_false]
   refine .seq _ _ hFoldWp ?_
   intro st₁ hst₁
   subst hst₁
@@ -1035,10 +1038,11 @@ lemma abi_init_matrix_prologue (hk : HKernel)
     rw [hs2]; exact hStU_ge40 _ (by simp [physLoopIterSgpr])
   have hL0_2 : ∀ id, id < 18 → st₂.sgprs (physLoopLimSgpr id) = (fun _ => 0#32) id := fun id _ => by
     rw [hs2]; exact hStU_ge40 _ (by simp [physLoopLimSgpr]; omega)
-  refine .mono
+  refine .seq _ _
     (collectPipelinedLoopInit_bvWP_exact hk.u32Params u32s hk.tensors.length hk.smemTiles hU32Len
       hk.body true hBodyWf st₂ (fun _ => 0#32) hU32_2 hI0_2 hL0_2) ?_
   intro stF ⟨hbF, hlF, _, hvF, hs40F, hIF, hLF⟩
+  refine .skip stF ?_
   refine
     { hbm_eq := hbF.trans hb2
       lds_eq := hlF.trans hl2
@@ -1893,7 +1897,7 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
   intro s allow hst₀ Q hsWf hExec
   have hwf' := hwf
   simp only [HKernel.wfForMatrixRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨hArch, hCta⟩, hBlock⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, _⟩, _⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hArch, hCta⟩, hBlock⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, _⟩, _⟩, _⟩
   induction hExec generalizing allow with
   | skip st hq =>
       intro _ bv₀ hMatch
@@ -2604,12 +2608,15 @@ theorem lowerHKernel_matrix_refines_bvCfgExec_wp (hk : HKernel) (vk : VerifiedKe
         Q hstF := by
   have hwf' := hwf
   simp only [HKernel.wfForMatrixRefinement, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨_, hCta⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hCta⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, hNoHoist⟩
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hNoHoist
   let initBv := abiInitBvWaveState 32 (buildAbiConfig hk) hbmInit kernarg
     (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
   have hAbiWP := abi_init_matrix_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
   have hRawWP : BvGStmtWP (lowerHKernelRaw hk) initBv
       (fun bvF => ∃ hstF, HMatrixMatchesBv hk ptrs u32s hstF bvF ∧ Q hstF) := by
+    unfold lowerHKernelRaw
+    rw [hNoHo]
     refine .seq _ _ hAbiWP fun bv1 hm1 => .mono
       (lowerHStmtRawAux_matrix_refines_bvGStmtWP hk ptrs u32s hwf true hBodyWf hExecWP [] bv1 hm1) ?_
     intro bvF ⟨hstF, hmF, _, hqF⟩
