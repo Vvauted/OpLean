@@ -26,6 +26,7 @@ public import OpLean.AMDGPU.Cdna3DecodeCore
 public import OpLean.AMDGPU.Rdna3DecodeCore
 public import OpLean.AMDGPU.EncodeSound
 public import OpLean.AMDGPU.ElfDescriptorSound
+public import OpLean.AMDGPU.ElfCoSound
 public import OpLean.AMDGPU.Scoreboard
 public import OpLean.AMDGPU.Cdna3
 public import OpLean.AMDGPU.Cdna3IsaSpec
@@ -80,3 +81,4 @@ public import OpLean.High.MatrixRefinement
 public import OpLean.High.Tactic
 public import OpLean.High.LowerToHopper
 public import OpLean.High.Examples
+public import OpLean.High.VerticalSoundness

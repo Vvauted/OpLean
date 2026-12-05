@@ -8,6 +8,7 @@ import Std.Data.HashMap
 import OpLean.AMDGPU.Rdna3DecodeCore
 import OpLean.AMDGPU.EncodeSound
 import OpLean.AMDGPU.ElfDescriptorSound
+import OpLean.AMDGPU.ElfCoSound
 import OpLean.Lang.CompileCore
 import OpLeanTool.AmdgpuCoDecoder
 
@@ -426,49 +427,8 @@ def encodeProgramWithVerifiedEncoder (prog : Cdna3Program) :
         throw s!"Verified CDNA3 encoder could not lower program `{prog.name}`"
 
 -- ---------------------------------------------------------------------------
--- AMDHSA ELF64 `.co` Linker
+-- AMDHSA ELF64 `.co` Linker (delegated to formally verified `ElfCoSound`)
 -- ---------------------------------------------------------------------------
-
-private structure ElfStrTab where
-  bytes : ByteArray := ByteArray.mk #[0]
-
-private def ElfStrTab.intern (st : ElfStrTab) (s : String) : Nat × ElfStrTab :=
-  let off := st.bytes.size
-  let next := (st.bytes ++ s.toUTF8).push 0
-  (off, { bytes := next })
-
-private def pushShdr64 (bs : ByteArray) (nameIdx shType shFlags shAddr shOff shSize
-    shLink shInfo shAlign shEntsize : Nat) : ByteArray :=
-  let bs := pushU32LE bs nameIdx
-  let bs := pushU32LE bs shType
-  let bs := pushU64LE bs shFlags
-  let bs := pushU64LE bs shAddr
-  let bs := pushU64LE bs shOff
-  let bs := pushU64LE bs shSize
-  let bs := pushU32LE bs shLink
-  let bs := pushU32LE bs shInfo
-  let bs := pushU64LE bs shAlign
-  pushU64LE bs shEntsize
-
-private def pushSym64 (bs : ByteArray) (stName stInfo stOther stShndx stValue stSize : Nat) :
-    ByteArray :=
-  let bs := pushU32LE bs stName
-  let bs := pushU8 bs stInfo
-  let bs := pushU8 bs stOther
-  let bs := pushU16LE bs stShndx
-  let bs := pushU64LE bs stValue
-  pushU64LE bs stSize
-
-private def pushPhdr64 (bs : ByteArray) (pType pFlags pOffset pVaddr pPaddr pFilesz pMemsz pAlign : Nat) :
-    ByteArray :=
-  let bs := pushU32LE bs pType
-  let bs := pushU32LE bs pFlags
-  let bs := pushU64LE bs pOffset
-  let bs := pushU64LE bs pVaddr
-  let bs := pushU64LE bs pPaddr
-  let bs := pushU64LE bs pFilesz
-  let bs := pushU64LE bs pMemsz
-  pushU64LE bs pAlign
 
 private def encodeKernArgMeta (arg : GKernArg) : MsgPackVal :=
   match arg.kind with
@@ -551,146 +511,8 @@ def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
   noteBytes := alignByteArray (noteBytes ++ noteName) 4
   noteBytes := alignByteArray (noteBytes ++ metaDesc) 4
 
-  -- Dynamic string & hash tables so HSA/ROCclr dynamic loader resolves `<prog.name>.kd`
-  let mut dynstr : ElfStrTab := {}
-  let (dynKdSymName, d1) := dynstr.intern s!"{prog.name}.kd"
-  let (dynFnSymName, d2) := d1.intern prog.name
-  dynstr := d2
-
-  let mut hashBytes := ByteArray.empty
-  for w in #[1, 3, 1, 0, 2, 0] do
-    hashBytes := pushU32LE hashBytes w
-
-  -- Page-aligned ELF64 segment & section layout starting after 64B Ehdr + 6*56B Phdrs
-  let phoff : Nat := 64
-  let phnum : Nat := 6
-  let noteOff : Nat := 512
-  let dynsymOff : Nat := ((noteOff + noteBytes.size + 7) / 8) * 8
-  let dynsymSize : Nat := 3 * 24
-  let hashOff : Nat := dynsymOff + dynsymSize
-  let dynstrOff : Nat := hashOff + hashBytes.size
-  let rodataOff : Nat := ((dynstrOff + dynstr.bytes.size + 63) / 64) * 64
-  let kdSize : Nat := 64
-  let rodataEnd : Nat := rodataOff + kdSize
-  let textOff : Nat := ((rodataEnd + 4095) / 4096) * 4096
-  let dynOff : Nat := ((textOff + textBytes.size + 4095) / 4096) * 4096
-
-  let rodataVaddr : Nat := rodataOff
-  let textVaddr : Nat := textOff
-  let dynVaddr : Nat := dynOff
-  let kdDelta : Int := Int.ofNat textVaddr - Int.ofNat rodataVaddr
-
-  let mut dynsym := ByteArray.empty
-  dynsym := pushSym64 dynsym 0 0 0 0 0 0
-  dynsym := pushSym64 dynsym dynKdSymName 0x11 0 5 rodataVaddr 64
-  dynsym := pushSym64 dynsym dynFnSymName 0x12 0 6 textVaddr textBytes.size
-
-  let pushDyn (bs : ByteArray) (tag val : Nat) : ByteArray :=
-    pushU64LE (pushU64LE bs tag) val
-  let mut dynBytes := ByteArray.empty
-  dynBytes := pushDyn dynBytes 6 dynsymOff          -- DT_SYMTAB
-  dynBytes := pushDyn dynBytes 11 24                -- DT_SYMENT
-  dynBytes := pushDyn dynBytes 5 dynstrOff          -- DT_STRTAB
-  dynBytes := pushDyn dynBytes 10 dynstr.bytes.size -- DT_STRSZ
-  dynBytes := pushDyn dynBytes 4 hashOff            -- DT_HASH
-  dynBytes := pushDyn dynBytes 0 0                  -- DT_NULL
-
-  -- Verified 64-byte amdhsa_kernel_descriptor_t
-  let kdBytes := packKernelDescriptor prog kdDelta
-
-  -- Build .strtab & .symtab (LOCAL symbols first, GLOBAL symbols after; sec indices: .rodata=5, .text=6)
-  let mut strtab : ElfStrTab := {}
-  let mut symtab := ByteArray.empty
-  symtab := pushSym64 symtab 0 0 0 0 0 0
-  for (lbl, blkOff) in encProg.blockOffsets do
-    let (lblIdx, stN) := strtab.intern lbl
-    strtab := stN
-    symtab := pushSym64 symtab lblIdx 0x00 0 6 (textVaddr + blkOff) 0
-  let symLocalCount : Nat := 1 + encProg.blockOffsets.size
-  let (kdSymName, st1) := strtab.intern s!"{prog.name}.kd"
-  strtab := st1
-  symtab := pushSym64 symtab kdSymName 0x11 0 5 rodataVaddr 64
-  let (fnSymName, st2) := strtab.intern prog.name
-  strtab := st2
-  symtab := pushSym64 symtab fnSymName 0x12 0 6 textVaddr textBytes.size
-
-  -- Build .shstrtab
-  let mut shstrtab : ElfStrTab := {}
-  let (shNmNote, sh1) := shstrtab.intern ".note"
-  let (shNmDynsym, sh2) := sh1.intern ".dynsym"
-  let (shNmHash, sh3) := sh2.intern ".hash"
-  let (shNmDynstr, sh4) := sh3.intern ".dynstr"
-  let (shNmRodata, sh5) := sh4.intern ".rodata"
-  let (shNmText, sh6) := sh5.intern ".text"
-  let (shNmDynamic, sh7) := sh6.intern ".dynamic"
-  let (shNmSymtab, sh8) := sh7.intern ".symtab"
-  let (shNmStrtab, sh9) := sh8.intern ".strtab"
-  let (shNmShstrtab, sh10) := sh9.intern ".shstrtab"
-  shstrtab := sh10
-
-  let symtabOff : Nat := ((dynOff + dynBytes.size + 7) / 8) * 8
-  let strtabOff := symtabOff + symtab.size
-  let shstrtabOff := strtabOff + strtab.bytes.size
-  let shoff := ((shstrtabOff + shstrtab.bytes.size + 7) / 8) * 8
-
-  -- Construct ELF64 header (AMDGPU COv5: EI_OSABI=64, EI_ABIVERSION=3, ET_DYN)
-  let mut out := ByteArray.empty
-  out := out ++ ByteArray.mk #[0x7F, 69, 76, 70, 2, 1, 1, 64, 3, 0, 0, 0, 0, 0, 0, 0]
-  out := pushU16LE out 3              -- e_type = ET_DYN
-  out := pushU16LE out emAmdgpu       -- e_machine = 224
-  out := pushU32LE out 1              -- e_version
-  out := pushU64LE out 0              -- e_entry
-  out := pushU64LE out phoff          -- e_phoff
-  out := pushU64LE out shoff          -- e_shoff
-  out := pushU32LE out eFlagsVal      -- e_flags = gfx1100 (0x41) or gfx942 + xnack_any + sramecc_any (0x54c)
-  out := pushU16LE out 64             -- e_ehsize
-  out := pushU16LE out 56             -- e_phentsize
-  out := pushU16LE out phnum          -- e_phnum
-  out := pushU16LE out 64             -- e_shentsize
-  out := pushU16LE out 11             -- e_shnum
-  out := pushU16LE out 10             -- e_shstrndx
-
-  -- Program headers: PHDR, LOAD(R: hdr+.note+dyntables+.rodata), LOAD(R|X: .text), LOAD(R|W: .dynamic), DYNAMIC, NOTE
-  out := pushPhdr64 out 6 4 64 64 64 (phnum * 56) (phnum * 56) 8
-  out := pushPhdr64 out 1 4 0 0 0 rodataEnd rodataEnd 0x1000
-  out := pushPhdr64 out 1 5 textOff textVaddr textVaddr textBytes.size textBytes.size 0x1000
-  out := pushPhdr64 out 1 6 dynOff dynVaddr dynVaddr dynBytes.size dynBytes.size 0x1000
-  out := pushPhdr64 out 2 6 dynOff dynVaddr dynVaddr dynBytes.size dynBytes.size 8
-  out := pushPhdr64 out 4 4 noteOff noteOff noteOff noteBytes.size noteBytes.size 4
-
-  out := pushZeros out (noteOff - out.size)
-  out := out ++ noteBytes
-  out := pushZeros out (dynsymOff - out.size)
-  out := out ++ dynsym
-  out := pushZeros out (hashOff - out.size)
-  out := out ++ hashBytes
-  out := pushZeros out (dynstrOff - out.size)
-  out := out ++ dynstr.bytes
-  out := pushZeros out (rodataOff - out.size)
-  out := out ++ kdBytes
-  out := pushZeros out (textOff - out.size)
-  out := out ++ textBytes
-  out := pushZeros out (dynOff - out.size)
-  out := out ++ dynBytes
-  out := pushZeros out (symtabOff - out.size)
-  out := out ++ symtab
-  out := out ++ strtab.bytes
-  out := out ++ shstrtab.bytes
-  out := pushZeros out (shoff - out.size)
-
-  -- Section headers: 0=NULL, 1=.note, 2=.dynsym, 3=.hash, 4=.dynstr, 5=.rodata, 6=.text, 7=.dynamic, 8=.symtab, 9=.strtab, 10=.shstrtab
-  out := pushShdr64 out 0 0 0 0 0 0 0 0 0 0
-  out := pushShdr64 out shNmNote 7 2 noteOff noteOff noteBytes.size 0 0 4 0
-  out := pushShdr64 out shNmDynsym 11 2 dynsymOff dynsymOff dynsym.size 4 1 8 24
-  out := pushShdr64 out shNmHash 5 2 hashOff hashOff hashBytes.size 2 0 4 4
-  out := pushShdr64 out shNmDynstr 3 2 dynstrOff dynstrOff dynstr.bytes.size 0 0 1 0
-  out := pushShdr64 out shNmRodata 1 2 rodataVaddr rodataOff kdBytes.size 0 0 64 0
-  out := pushShdr64 out shNmText 1 6 textVaddr textOff textBytes.size 0 0 256 0
-  out := pushShdr64 out shNmDynamic 6 3 dynVaddr dynOff dynBytes.size 4 0 8 16
-  out := pushShdr64 out shNmSymtab 2 0 0 symtabOff symtab.size 9 symLocalCount 8 24
-  out := pushShdr64 out shNmStrtab 3 0 0 strtabOff strtab.bytes.size 0 0 1 0
-  out := pushShdr64 out shNmShstrtab 3 0 0 shstrtabOff shstrtab.bytes.size 0 0 1 0
-
+  -- Assemble complete ELF64 `.co` via formally verified pure `OpLean.AMDGPU.assembleAmdgpuCoBytes`
+  let (out, _) := assembleAmdgpuCoBytes prog noteBytes encProg.textBytes encProg.blockOffsets.toList
   return (out, encProg)
 
 structure CoEmitReport where

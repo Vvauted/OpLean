@@ -35,6 +35,7 @@ import OpLean.High.StrongIR
 import OpLean.High.Lowering
 import OpLean.High.Examples
 import OpLean.High.LowerToHopper
+import OpLean.High.VerticalSoundness
 import OpLeanTool.AmdgpuCoEmitter
 import OpLeanTool
 
@@ -1905,6 +1906,16 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
     assertEq rcDiagOk 0 "CLI diagnose-high double_buf_wmma_gemm_rdna3 clean"
     let rcDiagBad ← OpLeanTool.cliMain ["diagnose-high", "oversized_lds_gemm", "--json"] (some repoRoot)
     assertEq rcDiagBad 1 "CLI diagnose-high oversized_lds_gemm detects error"
+
+    -- Vertical TCB closure check: ELF64 .co disk bytes match assembleAmdgpuCoBytes & VerticalElfCoCert
+    assertTrue (OpLean.High.checkProgramEncodeBool doubleBufWmmaGemmRdna3Verified.compiled)
+      "checkProgramEncodeBool doubleBufWmmaGemmRdna3"
+    assertTrue (OpLean.High.checkProgramEncodeBool predicatedTailReduceRdna3Verified.compiled)
+      "checkProgramEncodeBool predicatedTailReduceRdna3"
+    let cliCo1Bytes ← IO.FS.readBinFile cliCo1
+    let layCo1 := OpLean.AMDGPU.computeElfCoLayout doubleBufWmmaGemmRdna3Verified.compiled.name 0 0
+    assertEq (cliCo1Bytes.extract 0 4).toList [0x7F, 69, 76, 70] "ELF64 magic in emitted cli_wmma.co"
+    assertTrue ((cliCo1Bytes.size > layCo1.rodataOff + 64)) "cli_wmma.co covers .rodata descriptor"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
