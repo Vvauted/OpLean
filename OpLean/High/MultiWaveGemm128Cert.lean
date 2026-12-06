@@ -30,4 +30,14 @@ theorem multiWaveWmmaGemm128Rdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
   verifiedKernel_elfCo_sound multiWaveWmmaGemm128Rdna3Verified noteBytes
     multiWaveWmmaGemm128Rdna3_encode_ok (by decide) (Or.inl rfl)
 
+set_option maxHeartbeats 8000000 in
+set_option maxRecDepth 16384 in
+theorem multiWaveWmmaGemm128Rdna3_opt_encode_ok :
+    checkProgramEncodeBool multiWaveWmmaGemm128Rdna3Verified.compiledOptimized = true := by decide
+
+theorem multiWaveWmmaGemm128Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertOptimized multiWaveWmmaGemm128Rdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound_opt multiWaveWmmaGemm128Rdna3Verified noteBytes
+    multiWaveWmmaGemm128Rdna3_opt_encode_ok (by decide) (Or.inl rfl)
+
 end OpLean.High

@@ -30,4 +30,37 @@ theorem flashAttn2Rdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
   verifiedKernel_elfCo_sound flashAttn2Rdna3Verified noteBytes
     flashAttn2Rdna3_encode_ok (by decide) (Or.inl rfl)
 
+set_option maxHeartbeats 8000000 in
+set_option maxRecDepth 65536 in
+theorem flashAttn2Rdna3_opt_encode_ok :
+    checkProgramEncodeBool flashAttn2Rdna3Verified.compiledOptimized = true := by decide
+
+theorem flashAttn2Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertOptimized flashAttn2Rdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound_opt flashAttn2Rdna3Verified noteBytes
+    flashAttn2Rdna3_opt_encode_ok (by decide) (Or.inl rfl)
+
+theorem flashAttn2Rdna3_barrier_discipline_ok :
+    flashAttn2Rdna3HK.body.checkBarrierDiscipline = true := by decide
+
+theorem flashAttn2Rdna3_smem_layout_safe :
+    SmemLayoutSafe flashAttn2Rdna3HK.smemTiles 4 flashAttn2Rdna3HK.body = true := by decide
+
+theorem flashAttn2Rdna3_hbm_epoch_safe :
+    flashAttn2Rdna3HK.body.checkSameEpochHbmSafe = true := by decide
+
+theorem flashAttn2Rdna3_barrierDrf (env : HMatUnrollEnv 4) :
+    BarrierDrfProg (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body) :=
+  checkBarrierDiscipline_implies_barrierDrf flashAttn2Rdna3HK 4 env
+    flashAttn2Rdna3_barrier_discipline_ok flashAttn2Rdna3_smem_layout_safe flashAttn2Rdna3_hbm_epoch_safe
+
+theorem flashAttn2Rdna3_async_eq_lockstep (env : HMatUnrollEnv 4)
+    (st₀ stF : BvWorkgroupState 4 32)
+    (hExec : BvWgAsyncExec (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body)
+      ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body).length⟩) :
+    stF = lockstepFrom (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body) st₀ :=
+  checkBarrierDiscipline_implies_async_eq_lockstep flashAttn2Rdna3HK 4 env
+    flashAttn2Rdna3_barrier_discipline_ok flashAttn2Rdna3_smem_layout_safe flashAttn2Rdna3_hbm_epoch_safe
+    st₀ stF hExec
+
 end OpLean.High
