@@ -22,6 +22,13 @@ import OpLean.High.LowerToHopper
 import OpLean.High.MultiWaveGemmDefs
 import OpLean.High.MultiWaveGemmFastDefs
 import OpLean.High.FlashAttentionRdna3Defs
+import OpLean.High.MultiWaveGemmReluDefs
+import OpLean.High.GemmAblationDefs
+import OpLean.High.SuiteNormReduce
+import OpLean.High.SuiteMatrixEpilogueDefs
+import OpLean.High.SuiteTailCond
+import OpLean.High.SuiteMultiWave
+import OpLean.High.MultiWaveGemmScaleDefs
 
 namespace OpLeanTool
 
@@ -48,7 +55,53 @@ private def highKernelCatalog :
   , ("multi_wave_wmma_gemm128_fast_rdna3", OpLean.High.multiWaveWmmaGemm128FastRdna3HK,
       some OpLean.High.multiWaveWmmaGemm128FastRdna3Verified)
   , ("flash_attn2_rdna3", OpLean.High.flashAttn2Rdna3HK,
-      some OpLean.High.flashAttn2Rdna3Verified) ]
+      some OpLean.High.flashAttn2Rdna3Verified)
+  , ("multi_wave_wmma_gemm128_relu_rdna3", OpLean.High.multiWaveWmmaGemm128ReluRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128ReluRdna3Verified)
+  , ("gemm128_ablation_2x4_unhoisted", OpLean.High.gemm128Ablation2x4UnhoistedHK,
+      some OpLean.High.gemm128Ablation2x4UnhoistedVerified)
+  , ("gemm128_ablation_2x4_hoisted_1deep", OpLean.High.gemm128Ablation2x4Hoisted1DeepHK,
+      some OpLean.High.gemm128Ablation2x4Hoisted1DeepVerified)
+  , ("exp_sum_norm32_fp32_rdna3", OpLean.High.Suite.expSumNorm32Fp32Rdna3HK, some OpLean.High.Suite.expSumNorm32Fp32Rdna3Verified)
+  , ("exp_sum_norm64_wg2_fp32_rdna3", OpLean.High.Suite.expSumNorm64Wg2Fp32Rdna3HK, some OpLean.High.Suite.expSumNorm64Wg2Fp32Rdna3Verified)
+  , ("exp_sum_norm128_wg4_fp32_rdna3", OpLean.High.Suite.expSumNorm128Wg4Fp32Rdna3HK, some OpLean.High.Suite.expSumNorm128Wg4Fp32Rdna3Verified)
+  , ("rms_var_norm64_wg2_fp32_rdna3", OpLean.High.Suite.rmsVarNorm64Wg2Fp32Rdna3HK, some OpLean.High.Suite.rmsVarNorm64Wg2Fp32Rdna3Verified)
+  , ("rms_var_norm128_wg4_fp32_rdna3", OpLean.High.Suite.rmsVarNorm128Wg4Fp32Rdna3HK, some OpLean.High.Suite.rmsVarNorm128Wg4Fp32Rdna3Verified)
+  , ("layer_norm_core64_wg2_fp32_rdna3", OpLean.High.Suite.layerNormCore64Wg2Fp32Rdna3HK, some OpLean.High.Suite.layerNormCore64Wg2Fp32Rdna3Verified)
+  , ("residual_rms_var_norm64_wg2_fp32_rdna3", OpLean.High.Suite.residualRmsVarNorm64Wg2Fp32Rdna3HK, some OpLean.High.Suite.residualRmsVarNorm64Wg2Fp32Rdna3Verified)
+  , ("l2_energy_norm256_wg8_fp32_rdna3", OpLean.High.Suite.l2EnergyNorm256Wg8Fp32Rdna3HK, some OpLean.High.Suite.l2EnergyNorm256Wg8Fp32Rdna3Verified)
+  , ("tail_vec_add_u32_rdna3", OpLean.High.Suite.tailVecAddU32Rdna3HK, some OpLean.High.Suite.tailVecAddU32Rdna3Verified)
+  , ("tail_fma_axpy_fp32_rdna3", OpLean.High.Suite.tailFmaAxpyFp32Rdna3HK, some OpLean.High.Suite.tailFmaAxpyFp32Rdna3Verified)
+  , ("tail_bias_relu_fp32_rdna3", OpLean.High.Suite.tailBiasReluFp32Rdna3HK, some OpLean.High.Suite.tailBiasReluFp32Rdna3Verified)
+  , ("tail_dot_reduce_u32_rdna3", OpLean.High.Suite.tailDotReduceU32Rdna3HK, some OpLean.High.Suite.tailDotReduceU32Rdna3Verified)
+  , ("cond_add_or_mul_u32_rdna3", OpLean.High.Suite.condAddOrMulU32Rdna3HK, some OpLean.High.Suite.condAddOrMulU32Rdna3Verified)
+  , ("cond_fadd_or_fsub_fp32_rdna3", OpLean.High.Suite.condFaddOrFsubFp32Rdna3HK, some OpLean.High.Suite.condFaddOrFsubFp32Rdna3Verified)
+  , ("cond_fma_or_fmul_fp32_rdna3", OpLean.High.Suite.condFmaOrFmulFp32Rdna3HK, some OpLean.High.Suite.condFmaOrFmulFp32Rdna3Verified)
+  , ("cond_relu_or_pass_fp32_rdna3", OpLean.High.Suite.condReluOrPassFp32Rdna3HK, some OpLean.High.Suite.condReluOrPassFp32Rdna3Verified)
+  , ("wg2_wave_add_u32_rdna3", OpLean.High.Suite.wg2WaveAddU32Rdna3HK, some OpLean.High.Suite.wg2WaveAddU32Rdna3Verified)
+  , ("wg4_wave_bias_relu_fp32_rdna3", OpLean.High.Suite.wg4WaveBiasReluFp32Rdna3HK, some OpLean.High.Suite.wg4WaveBiasReluFp32Rdna3Verified)
+  , ("wg8_wave_axpy_fp32_rdna3", OpLean.High.Suite.wg8WaveAxpyFp32Rdna3HK, some OpLean.High.Suite.wg8WaveAxpyFp32Rdna3Verified)
+  , ("wg2_wave_sum_reduce_u32_rdna3", OpLean.High.Suite.wg2WaveSumReduceU32Rdna3HK, some OpLean.High.Suite.wg2WaveSumReduceU32Rdna3Verified)
+  , ("wg4_wave_dot_reduce_u32_rdna3", OpLean.High.Suite.wg4WaveDotReduceU32Rdna3HK, some OpLean.High.Suite.wg4WaveDotReduceU32Rdna3Verified)
+  , ("wg4_wave_cond_reduce_u32_rdna3", OpLean.High.Suite.wg4WaveCondReduceU32Rdna3HK, some OpLean.High.Suite.wg4WaveCondReduceU32Rdna3Verified)
+  , ("wg8_wave_sum_reduce_u32_rdna3", OpLean.High.Suite.wg8WaveSumReduceU32Rdna3HK, some OpLean.High.Suite.wg8WaveSumReduceU32Rdna3Verified)
+  , ("wg8_wave_cond_dot_or_sum_fp32_rdna3", OpLean.High.Suite.wg8WaveCondDotOrSumFp32Rdna3HK, some OpLean.High.Suite.wg8WaveCondDotOrSumFp32Rdna3Verified)
+  , ("multi_wave_wmma_gemm128_scale_rdna3", OpLean.High.multiWaveWmmaGemm128ScaleRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128ScaleRdna3Verified)
+  , ("multi_wave_wmma_gemm128_bias_add_rdna3", OpLean.High.multiWaveWmmaGemm128BiasAddRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128BiasAddRdna3Verified)
+  , ("multi_wave_wmma_gemm128_scale_relu_rdna3", OpLean.High.multiWaveWmmaGemm128ScaleReluRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128ScaleReluRdna3Verified)
+  , ("multi_wave_wmma_gemm128_affine_rdna3", OpLean.High.multiWaveWmmaGemm128AffineRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128AffineRdna3Verified)
+  , ("multi_wave_wmma_gemm128_affine_relu_rdna3", OpLean.High.multiWaveWmmaGemm128AffineReluRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128AffineReluRdna3Verified)
+  , ("multi_wave_wmma_gemm128_exp2_rdna3", OpLean.High.multiWaveWmmaGemm128Exp2Rdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128Exp2Rdna3Verified)
+  , ("multi_wave_wmma_gemm128_square_rdna3", OpLean.High.multiWaveWmmaGemm128SquareRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128SquareRdna3Verified)
+  , ("multi_wave_wmma_gemm128_clamp_low_rdna3", OpLean.High.multiWaveWmmaGemm128ClampLowRdna3HK,
+      some OpLean.High.multiWaveWmmaGemm128ClampLowRdna3Verified) ]
 
 private def findHighKernel? (name : String) :
     Option (String × OpLean.High.HKernel × Option OpLean.Lang.VerifiedKernel) :=
