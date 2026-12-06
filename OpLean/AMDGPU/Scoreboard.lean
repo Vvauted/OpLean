@@ -112,9 +112,9 @@ private lemma check_doubleBufTail (k n : ℕ) :
       unfold cdna3DoubleBufTail
       rcases Nat.mod_two_eq_zero_or_one k with hk | hk
       · simp [cdna3Bank, hk, cdna3Bank0, cdna3AccumRegs, checkScoreboardAux, stepSafe, stepRegSafe,
-          stepLdsSafe, stepNext, anyRegPending, regPendingIn]
+          stepLdsSafe, stepNext, waitLgkmQueue, ldsReadRegPending, anyRegPending, regPendingIn]
       · simp [cdna3Bank, hk, cdna3Bank1, cdna3AccumRegs, checkScoreboardAux, stepSafe, stepRegSafe,
-          stepLdsSafe, stepNext, anyRegPending, regPendingIn]
+          stepLdsSafe, stepNext, waitLgkmQueue, ldsReadRegPending, anyRegPending, regPendingIn]
   | succ m ih =>
       unfold cdna3DoubleBufTail
       let st0 : ScoreboardState :=
@@ -135,9 +135,9 @@ private lemma check_doubleBufTail (k n : ℕ) :
               lgkmQueue := [] } := by
           rcases Nat.mod_two_eq_zero_or_one k with hk | hk
           · have hk1 : (k + 1) % 2 = 1 := by omega
-            simp [st0, cdna3DoubleBufStep, cdna3Bank, hk, hk1, stepNext]
+            simp [st0, cdna3DoubleBufStep, cdna3Bank, hk, hk1, stepNext, waitLgkmQueue]
           · have hk1 : (k + 1) % 2 = 0 := by omega
-            simp [st0, cdna3DoubleBufStep, cdna3Bank, hk, hk1, stepNext]
+            simp [st0, cdna3DoubleBufStep, cdna3Bank, hk, hk1, stepNext, waitLgkmQueue]
         rw [hfold]
         exact ih (k + 1)
 

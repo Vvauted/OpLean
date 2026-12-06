@@ -143,11 +143,11 @@ namespace TiledMfmaGemm
 
 /-- Ping-pong even invariant: global tile loads `v[6]` (newest) and `v[4]` are in flight (`vmcnt = 2`). -/
 def ppInv0 : AbsScoreboard :=
-  { vm := ⟨[⟨[6], false, false⟩, ⟨[4], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  { vm := ⟨[⟨[6], false, false, []⟩, ⟨[4], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
 
 /-- Ping-pong odd invariant: global tile loads `v[10]` (newest) and `v[8]` are in flight (`vmcnt = 2`). -/
 def ppInv1 : AbsScoreboard :=
-  { vm := ⟨[⟨[10], false, false⟩, ⟨[8], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  { vm := ⟨[⟨[10], false, false, []⟩, ⟨[8], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
 
 /-- Complete cyclic ping-pong `CfgSafe` synchronization proof: `roof_sync` steps grid entry,
 `roof_sync_pingpong` certifies prolog prefetch and both overlapped `wait_vm 2` / LDS / `mfma` phases. -/

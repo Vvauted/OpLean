@@ -41,26 +41,38 @@ private lemma absAnyRegPending_cons (r : ℕ) (rs : List ℕ) (a : AbsScoreboard
       · rfl
       · simp_all [List.any_cons]
 
+private lemma absLdsReadRegPending_nil (a : AbsScoreboard) :
+    absLdsReadRegPending [] a = false := rfl
+
+private lemma absLdsReadRegPending_scalar {r : ℕ} (hrGe : 2000 ≤ r) (a : AbsScoreboard) :
+    absLdsReadRegPending [r] a = false := by
+  unfold absLdsReadRegPending
+  have hflt : ([r].filter (· < 2000)) = [] := by
+    simp only [List.filter_cons, List.filter_nil]
+    have hf : decide (r < 2000) = false := decide_eq_false (by omega)
+    simp [hf]
+  simp [hflt]
+
 private lemma absStepSafe_nop (a : AbsScoreboard) :
     absStepSafe a (.valuOrMfma [] []) = true := by
-  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, absAnyRegPending_nil]
+  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, absAnyRegPending_nil, absLdsReadRegPending_nil]
 
 private lemma absStepSafe_scalarRead (r : ℕ) (a : AbsScoreboard)
     (hr : absAnyRegPending [r] a = false) :
     absStepSafe a (.valuOrMfma [r] []) = true := by
-  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, hr, absAnyRegPending_nil]
+  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, hr, absAnyRegPending_nil, absLdsReadRegPending_nil]
 
 private lemma absStepSafe_scalarRead2 (r₁ r₂ : ℕ) (a : AbsScoreboard)
     (h1 : absAnyRegPending [r₁] a = false) (h2 : absAnyRegPending [r₂] a = false) :
     absStepSafe a (.valuOrMfma [r₁, r₂] []) = true := by
   have h12 : absAnyRegPending [r₁, r₂] a = false :=
     absAnyRegPending_cons r₁ [r₂] a h1 h2
-  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, h12, absAnyRegPending_nil]
+  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, h12, absAnyRegPending_nil, absLdsReadRegPending_nil]
 
 private lemma absStepSafe_scalarRw1 (r : ℕ) (a : AbsScoreboard)
-    (hr : absAnyRegPending [r] a = false) :
+    (hr : absAnyRegPending [r] a = false) (hrGe : 2000 ≤ r) :
     absStepSafe a (.valuOrMfma [r] [r]) = true := by
-  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, hr]
+  simp [absStepSafe, absStepRegSafe, absStepLdsSafe, hr, absLdsReadRegPending_scalar hrGe]
 
 private lemma absStepNext_valu (rs ws : List ℕ) (a : AbsScoreboard) :
     absStepNext a (.valuOrMfma rs ws) = a := rfl
@@ -354,7 +366,7 @@ theorem compileStmtAux_sync_inv (arch : String) {pre post : AbsScoreboard} {s : 
             refine checkBlock_of_parts hcfgLatch hinvLatch ?_ ?_
             · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                          absBlockSafe, Bool.and_eq_true]
-              exact ⟨absStepSafe_scalarRw1 _ invLoop hIter, absStepSafe_nop _, trivial⟩
+              exact ⟨absStepSafe_scalarRw1 _ invLoop hIter (by omega), absStepSafe_nop _, trivial⟩
             · simp only [Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                          absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
               exact checkEdgeSuccs_singleton hinvHdr (absLe_refl invLoop)
@@ -448,7 +460,7 @@ theorem compileStmtAux_sync_inv (arch : String) {pre post : AbsScoreboard} {s : 
                   refine checkBlock_of_parts hcfgLatch hinvLatch ?_ ?_
                   · simp only [latchBlk, Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                                absBlockSafe, Bool.and_eq_true]
-                    exact ⟨absStepSafe_scalarRw1 _ inv0 hIter0, absStepSafe_nop _, trivial⟩
+                    exact ⟨absStepSafe_scalarRw1 _ inv0 hIter0 (by omega), absStepSafe_nop _, trivial⟩
                   · simp only [latchBlk, Cdna3Block.toBasicBlockFor, List.map_cons, List.map_nil, Cdna3Instr.toSbOpFor,
                                absRunBlock, List.foldl_cons, List.foldl_nil, absStepNext_valu]
                     exact checkEdgeSuccs_singleton hinvHdr (absLe_refl inv0)

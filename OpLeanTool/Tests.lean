@@ -1059,8 +1059,9 @@ private def testPatchCoBinaryOptimizerLiveLean (repoRoot : System.FilePath) : IO
     assertTrue res.leanChecked "patch-co leanChecked"
     assertTrue res.zeroTcbBinaryCertified "patch-co zeroTcbBinaryCertified"
     assertEq res.origByteSize res.patchedByteSize "patch-co preserves exact ELF byte size"
-    assertEq res.patchCount 8 "all_reduce.co 8 waitcnt patches applied"
-    assertEq res.relaxedCount 8 "all_reduce.co 8 relaxations"
+    -- Under non-FIFO SMEM hazard checking (`waitLgkmQueue`), 1 of 8 waitcnt relaxations is rejected:
+    assertEq res.patchCount 7 "all_reduce.co 7 waitcnt patches applied"
+    assertEq res.relaxedCount 7 "all_reduce.co 7 relaxations"
     let certTxt ← IO.FS.readFile certOut
     assertTrue (certTxt.contains "checkPatchedBinarySbTrieSafe_sound") "uses Zero-TCB checkPatchedBinarySbTrieSafe_sound"
 
@@ -1980,6 +1981,10 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       "checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3"
     assertTrue (OpLean.High.checkProgramEncodeBool flashAttn2Rdna3Verified.compiled)
       "checkProgramEncodeBool flashAttn2Rdna3"
+    assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3Verified.compiledOptimized)
+      "checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3Optimized"
+    assertTrue (OpLean.High.checkProgramEncodeBool flashAttn2Rdna3Verified.compiledOptimized)
+      "checkProgramEncodeBool flashAttn2Rdna3Optimized"
     let cliCo1Bytes ← IO.FS.readBinFile cliCo1
     let layCo1 := OpLean.AMDGPU.computeElfCoLayout doubleBufWmmaGemmRdna3Verified.compiled.name 0 0
     assertEq (cliCo1Bytes.extract 0 4).toList [0x7F, 69, 76, 70] "ELF64 magic in emitted cli_wmma.co"

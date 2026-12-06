@@ -197,19 +197,19 @@ namespace TiledWmmaGemmRdna3
 /-- Ping-pong even invariant: both even (`v[8:11]`, `v[12:15]`) and odd (`v[16:19]`, `v[20:23]`)
 global `b128` tile prefetches are in flight (`vmcnt = 4`), newest-first in `vm`. -/
 def ppInv0 : AbsScoreboard :=
-  { vm := ⟨[⟨[20, 21, 22, 23], false, false⟩,
-            ⟨[16, 17, 18, 19], false, false⟩,
-            ⟨[12, 13, 14, 15], false, false⟩,
-            ⟨[8, 9, 10, 11], false, false⟩], emptyAbsSlot⟩
+  { vm := ⟨[⟨[20, 21, 22, 23], false, false, []⟩,
+            ⟨[16, 17, 18, 19], false, false, []⟩,
+            ⟨[12, 13, 14, 15], false, false, []⟩,
+            ⟨[8, 9, 10, 11], false, false, []⟩], emptyAbsSlot⟩
     lgkm := emptyAbsQueue }
 
 /-- Ping-pong mid-loop invariant after `phase0`: `v[16:23]` (older) plus newly prefetched even tile
 `v[8:15]` (newest) are in flight (`vmcnt = 4`). -/
 def ppInv1 : AbsScoreboard :=
-  { vm := ⟨[⟨[12, 13, 14, 15], false, false⟩,
-            ⟨[8, 9, 10, 11], false, false⟩,
-            ⟨[20, 21, 22, 23], false, false⟩,
-            ⟨[16, 17, 18, 19], false, false⟩], emptyAbsSlot⟩
+  { vm := ⟨[⟨[12, 13, 14, 15], false, false, []⟩,
+            ⟨[8, 9, 10, 11], false, false, []⟩,
+            ⟨[20, 21, 22, 23], false, false, []⟩,
+            ⟨[16, 17, 18, 19], false, false, []⟩], emptyAbsSlot⟩
     lgkm := emptyAbsQueue }
 
 /-- Sound AMDGPU CFG scoreboard safety across double-buffered `ping_pong` K-loop and `wait_vs 0`. -/

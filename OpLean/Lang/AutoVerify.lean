@@ -89,46 +89,36 @@ def sbOpAllRegs : SbOp → List Nat
 
 /-- Finds minimal wait statement (largest remaining queue depth `k`) making `absStepSafe` true. -/
 def minimalWaitForOp (sb : AbsScoreboard) (op : SbOp) : GStmt × AbsScoreboard :=
-  let needSmemDrain : Bool := absLgkmSgprPending (sbOpAllRegs op) sb
-  let opSafe (s : AbsScoreboard) : Bool :=
-    absStepSafe s op &&
-    (!needSmemDrain || !absSmemPending s) &&
-    match op with
-    | .issueVm _ writeRegs _ => writeRegs.isEmpty || !absLdsWritePending s
-    | _ => true
-  if opSafe sb then
+  if absStepSafe sb op then
     (.skip, sb)
   else
     let vmLen := sb.vm.front.length
     let lgLen := sb.lgkm.front.length
     let vsLen := sb.vs.front.length
     match maxSafeKeep vsLen (fun k =>
-      let sb' := { sb with vs := absWaitQueue k sb.vs }
-      opSafe sb') with
+      absStepSafe { sb with vs := absWaitQueue k sb.vs } op) with
     | some k =>
         (.waitVs k, { sb with vs := absWaitQueue k sb.vs })
     | none =>
         match maxSafeKeep vmLen (fun k =>
-          let sb' := { sb with vm := absWaitQueue k sb.vm }
-          opSafe sb') with
+          absStepSafe { sb with vm := absWaitQueue k sb.vm } op) with
         | some k =>
             (.waitVm k, { sb with vm := absWaitQueue k sb.vm })
         | none =>
             match maxSafeKeep lgLen (fun k =>
-              let sb' := { sb with lgkm := absWaitQueue k sb.lgkm }
-              opSafe sb') with
+              absStepSafe { sb with lgkm := absWaitLgkmQueue k sb.lgkm } op) with
             | some k =>
-                (.waitLgkm k, { sb with lgkm := absWaitQueue k sb.lgkm })
+                (.waitLgkm k, { sb with lgkm := absWaitLgkmQueue k sb.lgkm })
             | none =>
                 let tryBoth := (List.range (vmLen + 1)).reverse.findSome? fun vk =>
                   let sb1 := { sb with vm := absWaitQueue vk sb.vm }
                   (maxSafeKeep lgLen (fun lk =>
-                    opSafe { sb1 with lgkm := absWaitQueue lk sb.lgkm })).map fun lk =>
+                    absStepSafe { sb1 with lgkm := absWaitLgkmQueue lk sb.lgkm } op)).map fun lk =>
                       (vk, lk)
                 match tryBoth with
                 | some (vk, lk) =>
                     (.waitBoth vk lk,
-                      { sb with vm := absWaitQueue vk sb.vm, lgkm := absWaitQueue lk sb.lgkm })
+                      { sb with vm := absWaitQueue vk sb.vm, lgkm := absWaitLgkmQueue lk sb.lgkm })
                 | none =>
                     let waitStmt : GStmt :=
                       if vsLen > 0 then .seq (.waitBoth 0 0) (.waitVs 0)
@@ -167,7 +157,9 @@ def pingPongBackEdgeWait (inv0Next inv0' : AbsScoreboard) : GStmt :=
   else
     match maxSafeKeep inv0Next.vm.front.length (fun vk =>
       absLe { inv0Next with vm := absWaitQueue vk inv0Next.vm, lgkm := emptyAbsQueue } inv0') with
-    | some vk => if inv0Next.lgkm.front.isEmpty then .waitVm vk else .waitBoth vk 0
+    | some vk =>
+        if inv0Next.lgkm.front.isEmpty && inv0Next.lgkm.overflow.writtenRegs.isEmpty &&
+           !inv0Next.lgkm.overflow.writesLds then .waitVm vk else .waitBoth vk 0
     | none => (drainAllWait inv0Next).1
 
 /-- Automatically inserts minimal `waitVm`/`waitLgkm`/`waitBoth`/`waitVs` statements across

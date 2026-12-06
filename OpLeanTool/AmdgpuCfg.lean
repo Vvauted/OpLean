@@ -955,16 +955,16 @@ private def absQueueJoinBounded (maxDepth : Nat) (a b : AbsQueue) : AbsQueue := 
 private def absStateStepNextBounded (a : AbsScoreboard) (op : SbOp) : AbsScoreboard :=
   match op with
   | .issueVm _ writeRegs wHbm =>
-      { a with vm := absQueuePushBounded maxVmDepth ⟨writeRegs, false, wHbm⟩ a.vm }
+      { a with vm := absQueuePushBounded maxVmDepth ⟨writeRegs, false, wHbm, []⟩ a.vm }
   | .issueVmLds _ =>
-      { a with vm := absQueuePushBounded maxVmDepth ⟨[], true, false⟩ a.vm }
+      { a with vm := absQueuePushBounded maxVmDepth ⟨[], true, false, []⟩ a.vm }
   | .issueVs _ =>
-      { a with vs := absQueuePushBounded maxVmDepth ⟨[], false, true⟩ a.vs }
-  | .issueLgkm _ writeRegs _ wLds =>
-      { a with lgkm := absQueuePushBounded maxLgkmDepth ⟨writeRegs, wLds, false⟩ a.lgkm }
+      { a with vs := absQueuePushBounded maxVmDepth ⟨[], false, true, []⟩ a.vs }
+  | .issueLgkm readRegs writeRegs _ wLds =>
+      { a with lgkm := absQueuePushBounded maxLgkmDepth ⟨writeRegs, wLds, false, if wLds then readRegs else []⟩ a.lgkm }
   | .valuOrMfma _ _ => a
   | .waitcnt vm lgkm =>
-      { a with vm := absWaitQueue vm a.vm, lgkm := absWaitQueue lgkm a.lgkm }
+      { a with vm := absWaitQueue vm a.vm, lgkm := absWaitLgkmQueue lgkm a.lgkm }
   | .waitVscnt vsc =>
       { a with vs := absWaitQueue vsc a.vs }
   | .sBarrier => a
@@ -988,9 +988,10 @@ private def absStateNonVmPendingRegs (a : AbsScoreboard) : List Nat :=
 
 private def slotToLean (s : AbsPendingOp) : String :=
   let regs := "[" ++ String.intercalate ", " (s.writtenRegs.map toString) ++ "]"
+  let rregs := "[" ++ String.intercalate ", " (s.ldsReadRegs.map toString) ++ "]"
   let wl := if s.writesLds then "true" else "false"
   let wh := if s.writesHbm then "true" else "false"
-  s!"⟨{regs}, {wl}, {wh}⟩"
+  s!"⟨{regs}, {wl}, {wh}, {rregs}⟩"
 
 private def queueToLean (q : AbsQueue) : String :=
   if q.front.isEmpty && q.overflow == emptyAbsSlot then "emptyAbsQueue"
@@ -1014,14 +1015,14 @@ private def maskSlotToLean (s : MaskSlot) : String :=
   else
     let wl := if s.writesLds then "true" else "false"
     let wh := if s.writesHbm then "true" else "false"
-    s!"(MaskSlot.mk {natMaskToLean s.regMask} {wl} {wh})"
+    s!"(MaskSlot.mk {natMaskToLean s.regMask} {wl} {wh} {natMaskToLean s.ldsReadMask})"
 
 private def maskQueueToLeanWithSlots (slotRef : MaskSlot → String) (q : MaskQueue) : String :=
   if q == emptyMaskQueue then "emptyMaskQueue"
   else
     let fr := "[" ++ String.intercalate ", " (q.front.map slotRef) ++ "]"
     let lp := if q.ldsPending then "true" else "false"
-    s!"(MaskQueue.mk {fr} {slotRef q.overflow} {natMaskToLean q.unionMask} {lp})"
+    s!"(MaskQueue.mk {fr} {slotRef q.overflow} {natMaskToLean q.unionMask} {lp} {natMaskToLean q.ldsReadUnionMask})"
 
 def maskScoreboardToLean (m : MaskScoreboard) : String :=
   if m == emptyMask then "emptyMask"
@@ -2113,7 +2114,7 @@ private def formatDedupedMaskInvLines (inv : Array AbsScoreboard) : Array String
         let (ovRef, sm2, sd2) := internSlot q.overflow sm sd
         let frStr := formatMonoTree frRefs "mslots0" "mslotsc" "mslotsCat"
         let lp := if q.ldsPending then "true" else "false"
-        let qLit := s!"MaskQueue.mk {frStr} {ovRef} {natMaskToLean q.unionMask} {lp}"
+        let qLit := s!"MaskQueue.mk {frStr} {ovRef} {natMaskToLean q.unionMask} {lp} {natMaskToLean q.ldsReadUnionMask}"
         match qm.get? qLit with
         | some qnm => return (qnm, sm2, sd2, qm, qd)
         | none =>

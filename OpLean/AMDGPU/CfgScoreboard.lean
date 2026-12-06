@@ -61,14 +61,15 @@ lemma reverse_drop_sub_eq_take_reverse {α : Type} (q : List α) (k : ℕ) :
 def slotConcretizes (p : PendingOp) (a : AbsPendingOp) : Prop :=
   (∀ r, p.writtenRegs.any (· == r) = true → slotHasReg r a = true) ∧
   (p.writesLds = true → a.writesLds = true) ∧
-  (p.writesHbm = true → a.writesHbm = true)
+  (p.writesHbm = true → a.writesHbm = true) ∧
+  (∀ r, p.ldsReadRegs.any (· == r) = true → slotHasLdsReadReg r a = true)
 
 lemma slotLe_sound {a b : AbsPendingOp} (hle : slotLe a b = true)
     {p : PendingOp} (hp : slotConcretizes p a) : slotConcretizes p b := by
   unfold slotLe at hle
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hle
-  rcases hle with ⟨⟨hregs, hlds⟩, hhbm⟩
-  refine ⟨?_, ?_, ?_⟩
+  rcases hle with ⟨⟨⟨hregs, hlds⟩, hhbm⟩, hrregs⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · intro r hr
     have ha := hp.1 r hr
     unfold slotHasReg at ha
@@ -83,10 +84,18 @@ lemma slotLe_sound {a b : AbsPendingOp} (hle : slotLe a b = true)
     · rw [ha] at hal; cases hal
     · exact hb
   · intro hph
-    have hah := hp.2.2 hph
+    have hah := hp.2.2.1 hph
     rcases hhbm with ha | hb
     · rw [ha] at hah; cases hah
     · exact hb
+  · intro r hr
+    have ha := hp.2.2.2 r hr
+    unfold slotHasLdsReadReg at ha
+    rw [List.any_eq_true] at ha
+    obtain ⟨w, hwmem, hweq⟩ := ha
+    have hball : slotHasLdsReadReg w b = true := (List.all_eq_true.mp hrregs) w hwmem
+    have hweq' : w = r := by simpa using hweq
+    simpa [hweq'] using hball
 
 def queueConcretizes (qOldestFirst : List PendingOp) (aq : AbsQueue) : Prop :=
   ∀ (i : ℕ) (p : PendingOp), qOldestFirst.reverse[i]? = some p →
@@ -134,7 +143,7 @@ theorem absQueueLe_sound {a b : AbsQueue} (hle : absQueueLe a b = true)
   intro i p hi
   exact slotLe_sound (absQueueLeAux_sound a.front b.front a.overflow b.overflow hle i) (hc i p hi)
 
-lemma slotHasReg_nil (r : ℕ) (b1 b2 : Bool) : slotHasReg r ⟨[], b1, b2⟩ = false := rfl
+lemma slotHasReg_nil (r : ℕ) (b1 b2 : Bool) (rr : List ℕ := []) : slotHasReg r ⟨[], b1, b2, rr⟩ = false := rfl
 
 lemma absRegPending_sound {r : ℕ} {q : List PendingOp} {aq : AbsQueue}
     (hpend : regPendingIn r q = true) (hc : queueConcretizes q aq) :
@@ -195,10 +204,10 @@ lemma absLdsPending_sound {q : List PendingOp} {aq : AbsQueue}
       simp [hany]
 
 lemma absPushQueue_sound {q : List PendingOp} {aq : AbsQueue}
-    (hc : queueConcretizes q aq) (wRegs : List ℕ) (wLds wHbm : Bool) :
+    (hc : queueConcretizes q aq) (wRegs : List ℕ) (wLds wHbm : Bool) (rRegs : List ℕ := []) :
     queueConcretizes
-      (q ++ [{ writtenRegs := wRegs, writesLds := wLds, writesHbm := wHbm }])
-      (absPushQueue ⟨wRegs, wLds, wHbm⟩ aq) := by
+      (q ++ [{ writtenRegs := wRegs, writesLds := wLds, writesHbm := wHbm, ldsReadRegs := rRegs }])
+      (absPushQueue ⟨wRegs, wLds, wHbm, rRegs⟩ aq) := by
   intro i p hi
   rw [List.reverse_append] at hi
   simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append] at hi
@@ -206,7 +215,7 @@ lemma absPushQueue_sound {q : List PendingOp} {aq : AbsQueue}
   | zero =>
       simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
       subst hi
-      exact ⟨fun _ hr => hr, fun hl => hl, fun hh => hh⟩
+      exact ⟨fun _ hr => hr, fun hl => hl, fun hh => hh, fun _ hr => hr⟩
   | succ k =>
       simp only [List.getElem?_cons_succ] at hi
       exact hc k p hi
@@ -230,8 +239,65 @@ theorem absWaitQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
     exact hcon
   · exact hc i p hi
 
-/-! ## Abstract Scoreboard Domain and Step/Block Soundness (Core defs in `ScoreboardCore`) -/
+private lemma queueHasSmem_implies_absQueueHasSmem {q : List PendingOp} {aq : AbsQueue}
+    (hc : queueConcretizes q aq) (hq : queueHasSmem q = true) :
+    absQueueHasSmem aq = true := by
+  unfold queueHasSmem pendingHasSmem at hq
+  rw [List.any_eq_true] at hq
+  obtain ⟨op, hopMem, hopSmem⟩ := hq
+  rw [List.any_eq_true] at hopSmem
+  obtain ⟨r, hrMem, hrGe⟩ := hopSmem
+  have hopRev : op ∈ q.reverse := List.mem_reverse.mpr hopMem
+  obtain ⟨i, hiLt, hiEq⟩ := List.mem_iff_getElem.mp hopRev
+  have hiOpt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hiLt, hiEq]
+  have hopR : op.writtenRegs.any (· == r) = true := List.any_eq_true.mpr ⟨r, hrMem, by simp⟩
+  have hs := (hc i op hiOpt).1 r hopR
+  unfold absQueueHasSmem absSlotHasSmem
+  rw [Bool.or_eq_true]
+  cases hget : aq.front[i]? with
+  | none =>
+      rw [hget, Option.getD_none] at hs
+      unfold slotHasReg at hs
+      rw [List.any_eq_true] at hs
+      obtain ⟨r', hr'Mem, hr'Eq⟩ := hs
+      have hrr' : r' = r := by simpa using hr'Eq
+      subst hrr'
+      exact Or.inr (List.any_eq_true.mpr ⟨r', hr'Mem, hrGe⟩)
+  | some s =>
+      rw [hget, Option.getD_some] at hs
+      unfold slotHasReg at hs
+      rw [List.any_eq_true] at hs
+      obtain ⟨r', hr'Mem, hr'Eq⟩ := hs
+      have hrr' : r' = r := by simpa using hr'Eq
+      subst hrr'
+      exact Or.inl (List.any_eq_true.mpr ⟨s, List.mem_of_getElem? hget, List.any_eq_true.mpr ⟨r', hr'Mem, hrGe⟩⟩)
 
+private lemma queueConcretizes_waitDrop {q : List PendingOp} {aq : AbsQueue} (k : ℕ)
+    (hc : queueConcretizes q aq) :
+    queueConcretizes (q.drop (q.length - k)) aq := by
+  intro i p hi
+  rw [reverse_drop_sub_eq_take_reverse, List.getElem?_take] at hi
+  split_ifs at hi with hik
+  exact hc i p hi
+
+theorem absWaitLgkmQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
+    (hc : queueConcretizes q aq) :
+    queueConcretizes (waitLgkmQueue k q) (absWaitLgkmQueue k aq) := by
+  unfold waitLgkmQueue absWaitLgkmQueue
+  by_cases hk0 : k = 0
+  · subst hk0
+    simp [queueConcretizes_empty]
+  · have hkeq : (k == 0) = false := beq_false_of_ne hk0
+    simp only [hkeq, Bool.false_eq_true, ↓reduceIte]
+    by_cases hq : queueHasSmem q = true
+    · have ha := queueHasSmem_implies_absQueueHasSmem hc hq
+      simp only [hq, ha, ↓reduceIte]
+      exact hc
+    · have hqf : queueHasSmem q = false := Bool.eq_false_iff.mpr hq
+      simp only [hqf, Bool.false_eq_true, ↓reduceIte]
+      split
+      · exact queueConcretizes_waitDrop k hc
+      · exact absWaitQueue_sound k hc
 def absConcretizes (st : ScoreboardState) (a : AbsScoreboard) : Prop :=
   queueConcretizes st.vmQueue a.vm ∧
   queueConcretizes st.lgkmQueue a.lgkm ∧
@@ -405,25 +471,100 @@ theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
   | waitVscnt _ => rfl
   | sBarrier => rfl
 
+lemma absLdsReadRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : AbsScoreboard}
+    (hpend : ldsReadRegPending regs st = true) (hc : absConcretizes st a) :
+    absLdsReadRegPending regs a = true := by
+  unfold ldsReadRegPending at hpend
+  rw [List.any_eq_true] at hpend
+  obtain ⟨r, hrMem, hrCond⟩ := hpend
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hrCond
+  rcases hrCond with ⟨hrLt, hlg⟩
+  rw [List.any_eq_true] at hlg
+  obtain ⟨op, hopmem, hopr⟩ := hlg
+  have hoprev : op ∈ st.lgkmQueue.reverse := List.mem_reverse.mpr hopmem
+  obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
+  have hiopt : st.lgkmQueue.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
+  have hs := (hc.2.1 i op hiopt).2.2.2 r hopr
+  have hrV : r ∈ regs.filter (· < 2000) := List.mem_filter.mpr ⟨hrMem, by simpa using hrLt⟩
+  unfold absLdsReadRegPending
+  dsimp only
+  have hneV : (regs.filter (· < 2000)).isEmpty = false := by
+    rw [List.isEmpty_eq_false_iff]
+    exact List.ne_nil_of_mem hrV
+  rw [hneV]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases hget : a.lgkm.front[i]? with
+  | none =>
+      rw [hget, Option.getD_none] at hs
+      have hneOv : a.lgkm.overflow.ldsReadRegs ≠ [] := by
+        intro hnil
+        unfold slotHasLdsReadReg at hs
+        rw [hnil] at hs
+        cases hs
+      have hneB : a.lgkm.overflow.ldsReadRegs.isEmpty = false := List.isEmpty_eq_false_iff.mpr hneOv
+      have hrAny : (regs.filter (· < 2000)).any (fun r => a.lgkm.front.any (slotHasLdsReadReg r) || slotHasLdsReadReg r a.lgkm.overflow) = true :=
+        List.any_eq_true.mpr ⟨r, hrV, by simp [hs]⟩
+      split
+      · next hemp => simp [hneB] at hemp
+      · exact hrAny
+  | some ap =>
+      rw [hget, Option.getD_some] at hs
+      have hneFr : a.lgkm.front ≠ [] := by
+        intro hnil
+        rw [hnil] at hget
+        cases hget
+      have hneB : a.lgkm.front.isEmpty = false := List.isEmpty_eq_false_iff.mpr hneFr
+      have hfrAny : a.lgkm.front.any (slotHasLdsReadReg r) = true :=
+        List.any_eq_true.mpr ⟨ap, List.mem_of_getElem? hget, hs⟩
+      have hrAny : (regs.filter (· < 2000)).any (fun r => a.lgkm.front.any (slotHasLdsReadReg r) || slotHasLdsReadReg r a.lgkm.overflow) = true :=
+        List.any_eq_true.mpr ⟨r, hrV, by simp [hfrAny]⟩
+      split
+      · next hemp => simp [hneB] at hemp
+      · exact hrAny
+
+
 theorem absStepLdsSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : SbOp}
     (hc : absConcretizes st a) (hs : absStepLdsSafe a op = true) :
     stepLdsSafe st op = true := by
   cases op with
-  | issueVm _ _ _ => rfl
-  | issueVmLds _ => rfl
-  | issueVs _ => rfl
-  | issueLgkm _ _ rLds _ =>
+  | issueVm _ w _ =>
       unfold absStepLdsSafe at hs
       unfold stepLdsSafe
-      cases rLds
-      · rfl
-      · simp only [Bool.true_and] at hs ⊢
-        by_contra hbad
-        have hbad' : ldsWritePending st = true := by simpa using hbad
-        have h1 := absLdsWritePending_sound hbad' hc
+      dsimp only at hs ⊢
+      by_contra hbad
+      have hbad' : ldsReadRegPending w st = true := by simpa using hbad
+      have h1 := absLdsReadRegPending_sound hbad' hc
+      rw [h1] at hs
+      cases hs
+  | issueVmLds _ => rfl
+  | issueVs _ => rfl
+  | issueLgkm _ w rLds _ =>
+      unfold absStepLdsSafe at hs
+      unfold stepLdsSafe
+      simp only [Bool.and_eq_true] at hs ⊢
+      refine ⟨?_, ?_⟩
+      · cases rLds
+        · rfl
+        · simp only [Bool.true_and] at hs ⊢
+          by_contra hbad
+          have hbad' : ldsWritePending st = true := by simpa using hbad
+          have h1 := absLdsWritePending_sound hbad' hc
+          rw [h1] at hs
+          cases hs.1
+      · by_contra hbad
+        have hbad' : ldsReadRegPending w st = true := by simpa using hbad
+        have h1 := absLdsReadRegPending_sound hbad' hc
         rw [h1] at hs
-        cases hs
-  | valuOrMfma _ _ => rfl
+        cases hs.2
+  | valuOrMfma _ w =>
+      unfold absStepLdsSafe at hs
+      unfold stepLdsSafe
+      dsimp only at hs ⊢
+      by_contra hbad
+      have hbad' : ldsReadRegPending w st = true := by simpa using hbad
+      have h1 := absLdsReadRegPending_sound hbad' hc
+      rw [h1] at hs
+      cases hs
   | waitcnt _ _ => rfl
   | waitVscnt _ => rfl
   | sBarrier =>
@@ -455,10 +596,10 @@ theorem absStepNext_sound {a : AbsScoreboard} {st : ScoreboardState} (op : SbOp)
   | issueVs r =>
       exact ⟨hc.1, hc.2.1, absPushQueue_sound hc.2.2 [] false true⟩
   | issueLgkm r w rLds wLds =>
-      exact ⟨hc.1, absPushQueue_sound hc.2.1 w wLds false, hc.2.2⟩
+      exact ⟨hc.1, absPushQueue_sound hc.2.1 w wLds false (if wLds then r else []), hc.2.2⟩
   | valuOrMfma r w => exact hc
   | waitcnt vm lgkm =>
-      exact ⟨absWaitQueue_sound vm hc.1, absWaitQueue_sound lgkm hc.2.1, hc.2.2⟩
+      exact ⟨absWaitQueue_sound vm hc.1, absWaitLgkmQueue_sound lgkm hc.2.1, hc.2.2⟩
   | waitVscnt vsc =>
       exact ⟨hc.1, hc.2.1, absWaitQueue_sound vsc hc.2.2⟩
   | sBarrier => exact hc
@@ -653,8 +794,8 @@ def cdna3DoubleBufCfg : SbCfg :=
 
 def cdna3DoubleBufInv : List AbsScoreboard :=
   [ emptyAbs
-  , { vm := ⟨[⟨[0, 1, 2, 3], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
-  , { vm := ⟨[⟨[0, 1, 2, 3], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  , { vm := ⟨[⟨[0, 1, 2, 3], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  , { vm := ⟨[⟨[0, 1, 2, 3], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
   ]
 
 /-- Machine-checked loop-invariant proof that the cyclic 3-block CDNA3 double-buffered CFG is
@@ -686,8 +827,8 @@ def cdna3DmaPingPongCfg : SbCfg :=
 
 def cdna3DmaPingPongInv : List AbsScoreboard :=
   [ emptyAbs
-  , { vm := ⟨[⟨[], true, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
-  , { vm := ⟨[⟨[], true, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  , { vm := ⟨[⟨[], true, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  , { vm := ⟨[⟨[], true, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
   ]
 
 /-- Cyclic ping-pong `buffer_load ... lds` DMA overlap CFG proved register RAW/WAW hazard-free
@@ -731,10 +872,176 @@ theorem cdna3_cfg_waitcnt_relax_certified :
   constructor
   · exact checkCfgInvariant_sound
       (inv := [ emptyAbs
-              , { vm := ⟨[⟨[0, 1, 2, 3], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
-              , { vm := ⟨[⟨[0, 1, 2, 3], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+              , { vm := ⟨[⟨[0, 1, 2, 3], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+              , { vm := ⟨[⟨[0, 1, 2, 3], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
               ])
       (by decide)
   · exact cdna3_cfg_doublebuf_loop_safe
+
+
+/-! ## Real-Silicon Non-FIFO RDNA3 Hazard Rejections Certified inside `CfgSafe` -/
+
+/-- Minimal reproduction of RDNA3 real-silicon Hazard #1: issuing `global_load_b128` into staging
+VGPR `v10` immediately after `ds_write_b128` (whose LGKM read of `v10` has not drained) without an
+intervening `s_waitcnt lgkmcnt(0)` causes a staging-VGPR WAR race. -/
+def rdna3DsWriteGlobalLoadWarCfg : SbCfg :=
+  [ { ops := [.issueLgkm [10] [] false true, .issueVm [12] [10] false], succs := [] } ]
+
+/-- Replacing the missing drain with `s_waitcnt lgkmcnt(0)` eliminates the staging-VGPR WAR hazard. -/
+def rdna3DsWriteGlobalLoadFixedCfg : SbCfg :=
+  [ { ops := [.issueLgkm [10] [] false true, .waitcnt 63 0, .issueVm [12] [10] false], succs := [] } ]
+
+theorem dsWrite_globalLoad_war_rejected : ¬ CfgSafe rdna3DsWriteGlobalLoadWarCfg := by
+  intro hsafe
+  obtain ⟨st', htr⟩ :=
+    hsafe 0 ⟨[], [], []⟩
+      { ops := [.issueLgkm [10] [] false true, .issueVm [12] [10] false], succs := [] }
+      CfgReachable.entry rfl
+  cases htr with
+  | cons _ hrest =>
+      cases hrest with
+      | cons h2 _ =>
+          simp [stepSafe, stepLdsSafe, stepNext, ldsReadRegPending] at h2
+
+theorem dsWrite_globalLoad_fixed_safe : CfgSafe rdna3DsWriteGlobalLoadFixedCfg :=
+  checkCfgInvariant_sound (inv := [emptyAbs]) (by decide)
+
+/-- Generalized Hazard #1 across instruction classes: overwriting `ds_write` data VGPR `v10`
+with a `v_mov`/VALU instruction (`valuOrMfma`) before `lgkmcnt(0)` is rejected. -/
+def rdna3DsWriteValuWarCfg : SbCfg :=
+  [ { ops := [.issueLgkm [10] [] false true, .valuOrMfma [1] [10]], succs := [] } ]
+
+/-- Overwriting `ds_write` data VGPR `v10` with an LDS read (`ds_load_b128` into `v10`) before
+`lgkmcnt(0)` is rejected. -/
+def rdna3DsWriteDsLoadWarCfg : SbCfg :=
+  [ { ops := [.issueLgkm [10] [] false true, .issueLgkm [1] [10] false false], succs := [] } ]
+
+/-- Writing a *disjoint* VGPR `v11` via `global_load_b128` while `ds_write` of `v10` is pending
+is provably free of WAR hazards and passes `CfgSafe`. -/
+def rdna3DsWriteGlobalLoadDisjointCfg : SbCfg :=
+  [ { ops := [.issueLgkm [10] [] false true, .issueVm [12] [11] false], succs := [] } ]
+
+theorem dsWrite_valu_war_rejected : ¬ CfgSafe rdna3DsWriteValuWarCfg := by
+  intro hsafe
+  obtain ⟨st', htr⟩ :=
+    hsafe 0 ⟨[], [], []⟩
+      { ops := [.issueLgkm [10] [] false true, .valuOrMfma [1] [10]], succs := [] }
+      CfgReachable.entry rfl
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨h2, _⟩
+  simp [stepSafe, stepLdsSafe, stepNext, ldsReadRegPending] at h2
+
+theorem dsWrite_dsLoad_war_rejected : ¬ CfgSafe rdna3DsWriteDsLoadWarCfg := by
+  intro hsafe
+  obtain ⟨st', htr⟩ :=
+    hsafe 0 ⟨[], [], []⟩
+      { ops := [.issueLgkm [10] [] false true, .issueLgkm [1] [10] false false], succs := [] }
+      CfgReachable.entry rfl
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨h2, _⟩
+  simp [stepSafe, stepLdsSafe, stepNext, ldsReadRegPending] at h2
+
+theorem dsWrite_globalLoad_disjoint_safe : CfgSafe rdna3DsWriteGlobalLoadDisjointCfg :=
+  checkCfgInvariant_sound (inv := [emptyAbs]) (by decide)
+
+/-- Minimal reproduction of RDNA3 real-silicon Hazard #2: issuing 3 SMEM `s_load`s (`s[4:5]`,
+`s[6:7]`, `s[8:9]`), waiting only `s_waitcnt lgkmcnt(2)`, and consuming `s4`. Under non-FIFO SMEM
+completion, non-zero `lgkmcnt(2)` leaves `s4` pending in `lgkmQueue`. -/
+def rdna3SmemNonzeroLgkmcntCfg : SbCfg :=
+  [ { ops :=
+        [ .issueLgkm [2000] [2004, 2005] false false
+        , .issueLgkm [2000] [2006, 2007] false false
+        , .issueLgkm [2000] [2008, 2009] false false
+        , .waitcnt 63 2
+        , .valuOrMfma [2004] [0]
+        ]
+      succs := [] } ]
+
+/-- Draining all SMEM loads with `s_waitcnt lgkmcnt(0)` certifies `CfgSafe`. -/
+def rdna3SmemZeroLgkmcntFixedCfg : SbCfg :=
+  [ { ops :=
+        [ .issueLgkm [2000] [2004, 2005] false false
+        , .issueLgkm [2000] [2006, 2007] false false
+        , .issueLgkm [2000] [2008, 2009] false false
+        , .waitcnt 63 0
+        , .valuOrMfma [2004] [0]
+        ]
+      succs := [] } ]
+
+theorem smem_nonzero_lgkmcnt_oof_rejected : ¬ CfgSafe rdna3SmemNonzeroLgkmcntCfg := by
+  intro hsafe
+  obtain ⟨st', htr⟩ :=
+    hsafe 0 ⟨[], [], []⟩
+      { ops :=
+          [ .issueLgkm [2000] [2004, 2005] false false
+          , .issueLgkm [2000] [2006, 2007] false false
+          , .issueLgkm [2000] [2008, 2009] false false
+          , .waitcnt 63 2
+          , .valuOrMfma [2004] [0]
+          ]
+        succs := [] }
+      CfgReachable.entry rfl
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨h5, _⟩
+  simp [stepSafe, stepRegSafe, stepNext, waitLgkmQueue, queueHasSmem, pendingHasSmem, anyRegPending, regPendingIn] at h5
+
+theorem smem_zero_lgkmcnt_fixed_safe : CfgSafe rdna3SmemZeroLgkmcntFixedCfg :=
+  checkCfgInvariant_sound (inv := [emptyAbs]) (by decide)
+
+/-- Minimal mixed LDS + SMEM queue hazard under out-of-order SMEM completion:
+`[ds_write (writesLds := true), s_load s[4:5], s_load s[6:7]]`, followed by
+`s_waitcnt lgkmcnt(2)` and `s_barrier`. If the younger SMEM load completes ahead of the older LDS
+store, `lgkmcnt(2)` can retire early in hardware while leaving the `ds_write` unretired across the
+barrier. Matching LLVM `SIInsertWaitcnts`, any pending SMEM load prevents `lgkmcnt(k > 0)` from
+retiring any older LGKM operation. -/
+def rdna3MixedLdsSmemNonzeroLgkmcntCfg : SbCfg :=
+  [ { ops :=
+        [ .issueLgkm [0] [] false true
+        , .issueLgkm [2000] [2004, 2005] false false
+        , .issueLgkm [2000] [2006, 2007] false false
+        , .waitcnt 63 2
+        , .sBarrier
+        ]
+      succs := [] } ]
+
+/-- Draining the mixed LDS + SMEM queue with `s_waitcnt lgkmcnt(0)` satisfies `CfgSafe`. -/
+def rdna3MixedLdsSmemZeroLgkmcntFixedCfg : SbCfg :=
+  [ { ops :=
+        [ .issueLgkm [0] [] false true
+        , .issueLgkm [2000] [2004, 2005] false false
+        , .issueLgkm [2000] [2006, 2007] false false
+        , .waitcnt 63 0
+        , .sBarrier
+        ]
+      succs := [] } ]
+
+theorem mixed_lds_smem_nonzero_lgkmcnt_rejected :
+    ¬ CfgSafe rdna3MixedLdsSmemNonzeroLgkmcntCfg := by
+  intro hsafe
+  obtain ⟨st', htr⟩ :=
+    hsafe 0 ⟨[], [], []⟩
+      { ops :=
+          [ .issueLgkm [0] [] false true
+          , .issueLgkm [2000] [2004, 2005] false false
+          , .issueLgkm [2000] [2006, 2007] false false
+          , .waitcnt 63 2
+          , .sBarrier
+          ]
+        succs := [] }
+      CfgReachable.entry rfl
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨_, htr⟩
+  rcases htr with _ | ⟨h5, _⟩
+  simp [stepSafe, stepLdsSafe, stepNext, waitLgkmQueue, queueHasSmem, pendingHasSmem,
+    ldsWritePending] at h5
+
+theorem mixed_lds_smem_zero_lgkmcnt_fixed_safe :
+    CfgSafe rdna3MixedLdsSmemZeroLgkmcntFixedCfg :=
+  checkCfgInvariant_sound (inv := [emptyAbs]) (by decide)
 
 end OpLean.AMDGPU

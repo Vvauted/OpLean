@@ -24,6 +24,7 @@ structure PendingOp where
   writtenRegs : List Nat
   writesLds : Bool
   writesHbm : Bool
+  ldsReadRegs : List Nat := []
   deriving Repr, DecidableEq, Inhabited
 
 /-- Combined in-flight scoreboard state (`vmcnt = vmQueue.length`, `lgkmcnt = lgkmQueue.length`, `vscnt = vsQueue.length`). -/
@@ -61,6 +62,15 @@ def nonVmRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
 def ldsWritePending (st : ScoreboardState) : Bool :=
   st.lgkmQueue.any (fun op => op.writesLds) || st.vmQueue.any (fun op => op.writesLds)
 
+/-- Pending LDS writes specifically in `lgkmQueue` (`ds_write` / `ds_store`). -/
+def lgkmLdsWritePending (st : ScoreboardState) : Bool :=
+  st.lgkmQueue.any (fun op => op.writesLds)
+
+/-- Generalized WAR check: true iff any in-flight `lgkmQueue` op (`ds_write` / `ds_store`)
+is asynchronously reading a register in `regs` that a later instruction proposes to overwrite. -/
+def ldsReadRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
+  regs.any (fun r => decide (r < 2000) && st.lgkmQueue.any (fun op => op.ldsReadRegs.any (· == r)))
+
 def hbmStorePending (st : ScoreboardState) : Bool :=
   st.vsQueue.any (fun op => op.writesHbm) || st.vmQueue.any (fun op => op.writesHbm)
 
@@ -82,11 +92,17 @@ def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   | .waitVscnt _ => true
   | .sBarrier => true
 
-/-- Local LDS ordering hazard check: no unread LDS writes (via `ds_write` or `buffer_load ... lds`)
-consumed across an unawaited `ds_read`, and all LDS writes drained before `s_barrier`. -/
+/-- Generalized local LDS ordering & WAR hazard check:
+1. No instruction (`global_load`, `ds_load`, or `valu`/`wmma`) may overwrite a staging/data VGPR
+   read by an unretired `ds_write`/`ds_store` (`ldsReadRegPending`); disjoint loads remain legal.
+2. No unread LDS writes consumed across an unawaited `ds_read`.
+3. All LDS writes drained before `s_barrier`. -/
 def stepLdsSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   match op with
-  | .issueLgkm _ _ readsLds _ => !(readsLds && ldsWritePending st)
+  | .issueVm _ writeRegs _ => !ldsReadRegPending writeRegs st
+  | .issueLgkm _ writeRegs readsLds _ =>
+      !(readsLds && ldsWritePending st) && !ldsReadRegPending writeRegs st
+  | .valuOrMfma _ writeRegs => !ldsReadRegPending writeRegs st
   | .sBarrier => !ldsWritePending st
   | _ => true
 
@@ -94,7 +110,23 @@ def stepLdsSafe (st : ScoreboardState) (op : SbOp) : Bool :=
 def stepSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   stepRegSafe st op && stepLdsSafe st op
 
-/-- Hardware FIFO queue transition on instruction issue, `s_waitcnt`, or RDNA3 `s_waitcnt_vscnt`. -/
+@[inline] def pendingHasSmem (p : PendingOp) : Bool :=
+  p.writtenRegs.any (· ≥ 2000)
+
+@[inline] def queueHasSmem (q : List PendingOp) : Bool :=
+  q.any pendingHasSmem
+
+/-- Non-FIFO mixed-queue LGKM wait transition matching LLVM `SIInsertWaitcnts`:
+`s_waitcnt lgkmcnt(0)` drains all LGKM operations, whereas when any scalar SMEM load (`r >= 2000`)
+is in flight alongside LDS ops, hardware can retire the younger SMEM load ahead of older LDS ops;
+hence `lgkmcnt(k)` with `k > 0` conservatively retains the whole queue whenever `queueHasSmem q`
+holds, and only retires in FIFO order when no SMEM load is pending. -/
+def waitLgkmQueue (k : Nat) (q : List PendingOp) : List PendingOp :=
+  if k == 0 then []
+  else if queueHasSmem q then q
+  else q.drop (q.length - k)
+
+/-- Hardware queue transition on instruction issue, `s_waitcnt`, or RDNA3 `s_waitcnt_vscnt`. -/
 def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
   match op with
   | .issueVm _ writeRegs wHbm =>
@@ -106,14 +138,16 @@ def stepNext (st : ScoreboardState) (op : SbOp) : ScoreboardState :=
   | .issueVs _ =>
       { st with
         vsQueue := st.vsQueue ++ [{ writtenRegs := [], writesLds := false, writesHbm := true }] }
-  | .issueLgkm _ writeRegs _ wLds =>
+  | .issueLgkm readRegs writeRegs _ wLds =>
       { st with
-        lgkmQueue := st.lgkmQueue ++ [{ writtenRegs := writeRegs, writesLds := wLds, writesHbm := false }] }
+        lgkmQueue := st.lgkmQueue ++
+          [{ writtenRegs := writeRegs, writesLds := wLds, writesHbm := false,
+             ldsReadRegs := if wLds then readRegs else [] }] }
   | .valuOrMfma _ _ => st
   | .waitcnt vm lgkm =>
       { st with
         vmQueue := st.vmQueue.drop (st.vmQueue.length - vm)
-        lgkmQueue := st.lgkmQueue.drop (st.lgkmQueue.length - lgkm) }
+        lgkmQueue := waitLgkmQueue lgkm st.lgkmQueue }
   | .waitVscnt vsc =>
       { st with vsQueue := st.vsQueue.drop (st.vsQueue.length - vsc) }
   | .sBarrier => st
@@ -168,22 +202,28 @@ structure AbsPendingOp where
   writtenRegs : List Nat
   writesLds : Bool
   writesHbm : Bool
+  ldsReadRegs : List Nat := []
   deriving Repr, DecidableEq, Inhabited
 
-def emptyAbsSlot : AbsPendingOp := ⟨[], false, false⟩
+def emptyAbsSlot : AbsPendingOp := ⟨[], false, false, []⟩
 
 def slotHasReg (r : Nat) (p : AbsPendingOp) : Bool :=
   p.writtenRegs.any (· == r)
 
+def slotHasLdsReadReg (r : Nat) (p : AbsPendingOp) : Bool :=
+  p.ldsReadRegs.any (· == r)
+
 def slotLe (a b : AbsPendingOp) : Bool :=
   a.writtenRegs.all (fun r => slotHasReg r b) &&
     (!a.writesLds || b.writesLds) &&
-    (!a.writesHbm || b.writesHbm)
+    (!a.writesHbm || b.writesHbm) &&
+    a.ldsReadRegs.all (fun r => slotHasLdsReadReg r b)
 
 def slotJoin (a b : AbsPendingOp) : AbsPendingOp :=
   { writtenRegs := a.writtenRegs ++ b.writtenRegs.filter (fun r => !slotHasReg r a)
     writesLds := a.writesLds || b.writesLds
-    writesHbm := a.writesHbm || b.writesHbm }
+    writesHbm := a.writesHbm || b.writesHbm
+    ldsReadRegs := a.ldsReadRegs ++ b.ldsReadRegs.filter (fun r => !slotHasLdsReadReg r a) }
 
 /-- Newest-first abstract queue: `front[i]` over-approximates the `i`-th newest entry,
 while `overflow` over-approximates all older entries beyond `front.length`. -/
@@ -222,6 +262,18 @@ def absPushQueue (p : AbsPendingOp) (aq : AbsQueue) : AbsQueue :=
 def absWaitQueue (k : Nat) (aq : AbsQueue) : AbsQueue :=
   if k ≤ aq.front.length then ⟨aq.front.take k, emptyAbsSlot⟩ else aq
 
+@[inline] def absSlotHasSmem (s : AbsPendingOp) : Bool :=
+  s.writtenRegs.any (· ≥ 2000)
+
+@[inline] def absQueueHasSmem (aq : AbsQueue) : Bool :=
+  aq.front.any absSlotHasSmem || absSlotHasSmem aq.overflow
+
+/-- Conservative mixed-queue abstract LGKM wait transition matching `waitLgkmQueue`. -/
+def absWaitLgkmQueue (k : Nat) (aq : AbsQueue) : AbsQueue :=
+  if k == 0 then emptyAbsQueue
+  else if absQueueHasSmem aq then aq
+  else absWaitQueue k aq
+
 /-- Abstract hardware scoreboard state for multi-path & loop CFG verification (`vm`, `lgkm`, `vs`). -/
 structure AbsScoreboard where
   vm : AbsQueue
@@ -250,6 +302,12 @@ def absNonVmRegPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
 def absLdsWritePending (a : AbsScoreboard) : Bool :=
   absLdsPending a.lgkm || absLdsPending a.vm
 
+def absLdsReadRegPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
+  let vregs := regs.filter (· < 2000)
+  if vregs.isEmpty then false
+  else if a.lgkm.front.isEmpty && a.lgkm.overflow.ldsReadRegs.isEmpty then false
+  else vregs.any (fun r => a.lgkm.front.any (slotHasLdsReadReg r) || slotHasLdsReadReg r a.lgkm.overflow)
+
 def absHbmStorePending (a : AbsScoreboard) : Bool :=
   a.vs.front.any (·.writesHbm) || a.vs.overflow.writesHbm ||
   a.vm.front.any (·.writesHbm) || a.vm.overflow.writesHbm
@@ -272,7 +330,10 @@ def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
 
 def absStepLdsSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
   match op with
-  | .issueLgkm _ _ readsLds _ => !(readsLds && absLdsWritePending a)
+  | .issueVm _ writeRegs _ => !absLdsReadRegPending writeRegs a
+  | .issueLgkm _ writeRegs readsLds _ =>
+      !(readsLds && absLdsWritePending a) && !absLdsReadRegPending writeRegs a
+  | .valuOrMfma _ writeRegs => !absLdsReadRegPending writeRegs a
   | .sBarrier => !absLdsWritePending a
   | _ => true
 
@@ -282,18 +343,18 @@ def absStepSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
 def absStepNext (a : AbsScoreboard) (op : SbOp) : AbsScoreboard :=
   match op with
   | .issueVm _ writeRegs wHbm =>
-      { a with vm := absPushQueue ⟨writeRegs, false, wHbm⟩ a.vm }
+      { a with vm := absPushQueue ⟨writeRegs, false, wHbm, []⟩ a.vm }
   | .issueVmLds _ =>
-      { a with vm := absPushQueue ⟨[], true, false⟩ a.vm }
+      { a with vm := absPushQueue ⟨[], true, false, []⟩ a.vm }
   | .issueVs _ =>
-      { a with vs := absPushQueue ⟨[], false, true⟩ a.vs }
-  | .issueLgkm _ writeRegs _ wLds =>
-      { a with lgkm := absPushQueue ⟨writeRegs, wLds, false⟩ a.lgkm }
+      { a with vs := absPushQueue ⟨[], false, true, []⟩ a.vs }
+  | .issueLgkm readRegs writeRegs _ wLds =>
+      { a with lgkm := absPushQueue ⟨writeRegs, wLds, false, if wLds then readRegs else []⟩ a.lgkm }
   | .valuOrMfma _ _ => a
   | .waitcnt vm lgkm =>
       { a with
         vm := absWaitQueue vm a.vm
-        lgkm := absWaitQueue lgkm a.lgkm }
+        lgkm := absWaitLgkmQueue lgkm a.lgkm }
   | .waitVscnt vsc =>
       { a with vs := absWaitQueue vsc a.vs }
   | .sBarrier => a

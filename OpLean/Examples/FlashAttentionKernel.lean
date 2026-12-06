@@ -143,11 +143,11 @@ namespace FlashAttentionKernel
 
 /-- Ping-pong even invariant: global KV loads `v[6]` (newest) and `v[4]` are in flight (`vmcnt = 2`). -/
 def ppInv0 : AbsScoreboard :=
-  { vm := ⟨[⟨[6], false, false⟩, ⟨[4], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  { vm := ⟨[⟨[6], false, false, []⟩, ⟨[4], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
 
 /-- Ping-pong odd invariant: global KV loads `v[10]` (newest) and `v[8]` are in flight (`vmcnt = 2`). -/
 def ppInv1 : AbsScoreboard :=
-  { vm := ⟨[⟨[10], false, false⟩, ⟨[8], false, false⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
+  { vm := ⟨[⟨[10], false, false, []⟩, ⟨[8], false, false, []⟩], emptyAbsSlot⟩, lgkm := emptyAbsQueue }
 
 /-- Unconditional cyclic ping-pong `CfgSafe` proof via `roof_sync` + `roof_sync_pingpong`. -/
 theorem sync_safe :

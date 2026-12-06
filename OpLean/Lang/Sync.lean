@@ -31,10 +31,16 @@ lemma slotHasReg_iff (r : ℕ) (p : AbsPendingOp) :
   unfold slotHasReg
   simp [List.any_eq_true]
 
+lemma slotHasLdsReadReg_iff (r : ℕ) (p : AbsPendingOp) :
+    slotHasLdsReadReg r p = true ↔ r ∈ p.ldsReadRegs := by
+  unfold slotHasLdsReadReg
+  simp [List.any_eq_true]
+
 theorem slotLe_refl (a : AbsPendingOp) : slotLe a a = true := by
   unfold slotLe
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', List.all_eq_true]
-  refine ⟨⟨fun r hr => (slotHasReg_iff r a).mpr hr, ?_⟩, ?_⟩
+  refine ⟨⟨⟨fun r hr => (slotHasReg_iff r a).mpr hr, ?_⟩, ?_⟩,
+    fun r hr => (slotHasLdsReadReg_iff r a).mpr hr⟩
   · cases ha : a.writesLds <;> simp
   · cases ha : a.writesHbm <;> simp
 
@@ -42,9 +48,9 @@ theorem slotLe_trans {a b c : AbsPendingOp}
     (hab : slotLe a b = true) (hbc : slotLe b c = true) : slotLe a c = true := by
   unfold slotLe at hab hbc ⊢
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', List.all_eq_true] at hab hbc ⊢
-  rcases hab with ⟨⟨hregs1, hlds1⟩, hhbm1⟩
-  rcases hbc with ⟨⟨hregs2, hlds2⟩, hhbm2⟩
-  refine ⟨⟨fun r hr => ?_, ?_⟩, ?_⟩
+  rcases hab with ⟨⟨⟨hregs1, hlds1⟩, hhbm1⟩, hrregs1⟩
+  rcases hbc with ⟨⟨⟨hregs2, hlds2⟩, hhbm2⟩, hrregs2⟩
+  refine ⟨⟨⟨fun r hr => ?_, ?_⟩, ?_⟩, fun r hr => ?_⟩
   · have hrb : r ∈ b.writtenRegs := (slotHasReg_iff r b).mp (hregs1 r hr)
     exact hregs2 r hrb
   · cases ha : a.writesLds
@@ -55,6 +61,8 @@ theorem slotLe_trans {a b c : AbsPendingOp}
     · exact Or.inl rfl
     · have hb : b.writesHbm = true := by simpa [ha] using hhbm1
       exact Or.inr (by simpa [hb] using hhbm2)
+  · have hrb : r ∈ b.ldsReadRegs := (slotHasLdsReadReg_iff r b).mp (hrregs1 r hr)
+    exact hrregs2 r hrb
 
 lemma absQueueLeTail_iff (oy ox : AbsPendingOp) (ys : List AbsPendingOp) :
     absQueueLeTail oy ox ys = true ↔ ∀ i : ℕ, slotLe ox (ys[i]?.getD oy) = true := by
