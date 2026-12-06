@@ -38,6 +38,7 @@ import OpLean.High.LowerToHopper
 import OpLean.High.VerticalSoundness
 import OpLean.High.MultiWaveGemmDefs
 import OpLean.High.MultiWaveGemmFastDefs
+import OpLean.High.FlashAttentionRdna3Defs
 import OpLeanTool.AmdgpuCoEmitter
 import OpLeanTool
 
@@ -460,6 +461,14 @@ private def testIeee754Bf16F32Semantics (_repoRoot : System.FilePath) : IO Unit 
     (fun _ : Fin 16 => 0x3f00#16)
     0x3f400000#32
   assertEq dotCancel 0x3f400000#32 "wmma 16x16x16 alternating +/- cancellation + 0.75"
+  assertEq (f32Sub 0x40100000#32 0x3fc00000#32) 0x3f400000#32 "f32Sub 2.25 - 1.5 = 0.75"
+  assertEq (f32Max 0xbf800000#32 0x3f800000#32) 0x3f800000#32 "f32Max(-1.0, 1.0) = 1.0"
+  assertEq (f32Rcp (natToF32Bits 1)) (natToF32Bits 1) "f32Rcp 1.0 = 1.0"
+  assertEq (f32Rcp (natToF32Bits 4)) 0x3e800000#32 "f32Rcp 4.0 = 0.25"
+  assertEq (f32Exp2 0#32) (natToF32Bits 1) "f32Exp2 0.0 = 1.0"
+  assertEq (f32Exp2 (natToF32Bits 5)) (natToF32Bits 32) "f32Exp2 5.0 = 32.0"
+  assertEq (vPermB32 0x3fc01234#32 0x3f805678#32 0x07060302#32) (packBf16Pair 0x3f80#16 0x3fc0#16) "vPermB32 bf16 pack"
+  assertEq (dsSwizzleBitMode 0x041F 0) 1 "dsSwizzleBitMode xor1 lane 0 -> 1"
 
 private def testOfficialRdna3IsaTableProvenance (repoRoot : System.FilePath) : IO Unit := do
   let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
@@ -649,7 +658,37 @@ private def testEncodeSoundMatchesXmlEmitter (repoRoot : System.FilePath) : IO U
     s!"Expected fallthrough elision to strictly reduce instruction count (raw={rawInstrs}, opt={optInstrs})"
   assertTrue (rdna3Instrs > 0 && cdna3Instrs > 0)
     s!"Expected non-zero verified instructions on both architectures (gfx1100={rdna3Instrs}, gfx942={cdna3Instrs})"
-  IO.println s!"[tests] EncodeSound + ElfDescriptorSound byte-for-byte XML emitter match verified: gfx1100={rdna3Instrs}, gfx942={cdna3Instrs}, raw={rawInstrs}, opt={optInstrs}"
+  let newOpsInstrs : List Cdna3Instr := [
+    .vAlu .fadd (.v 4 1) [.v 5 1, .v 6 1],
+    .vAlu .fsub (.v 4 1) [.v 5 1, .v 6 1],
+    .vAlu .fmul (.v 4 1) [.v 5 1, .v 6 1],
+    .vAlu .fmax (.v 4 1) [.v 5 1, .v 6 1],
+    .vAlu .frcp (.v 4 1) [.v 5 1],
+    .vAluOp .fadd (.v 4 1) [.imm 1, .reg (.v 6 1)],
+    .vAluOp .fsub (.v 4 1) [.reg (.s 2), .reg (.v 6 1)],
+    .vAluOp .fmul (.v 4 1) [.reg (.s 2), .reg (.v 6 1)],
+    .vAluOp .fmax (.v 4 1) [.imm 0, .reg (.v 6 1)],
+    .vAluOp .frcp (.v 4 1) [.reg (.v 5 1)],
+    .dsSwizzle (.v 4 1) 5 0x041F
+  ]
+  for targetArch in ["gfx1100", "gfx942"] do
+    let isGfx1100 := targetArch == "gfx1100"
+    let dec := if isGfx1100 then rdna3Dec else cdna3Dec
+    for ins in newOpsInstrs do
+      let emitBytes ← match OpLeanTool.encodeCdna3Instr dec targetArch 0 {} ins with
+        | .ok b => pure b
+        | .error e => throw (IO.userError s!"newOps ({targetArch}): encodeCdna3Instr failed for {ins.mnemonicFor targetArch}: {e}")
+      if isGfx1100 then
+        let some word := lowerCdna3InstrRdna3 0 none ins
+          | throw (IO.userError s!"newOps (gfx1100): lowerCdna3InstrRdna3 returned none")
+        assertEq word.encodeBytes.toList emitBytes.toList s!"newOps (gfx1100) {ins.mnemonicFor targetArch} bytes"
+        assertEq (Rdna3DecodedWord.decodeBytes word.encodeBytes) (some word) s!"newOps (gfx1100) decode"
+      else
+        let some word := lowerCdna3InstrCdna3 0 none ins
+          | throw (IO.userError s!"newOps (gfx942): lowerCdna3InstrCdna3 returned none")
+        assertEq word.encodeBytes.toList emitBytes.toList s!"newOps (gfx942) {ins.mnemonicFor targetArch} bytes"
+        assertEq (Cdna3DecodedWord.decodeBytes word.encodeBytes) (some word) s!"newOps (gfx942) decode"
+  IO.println s!"[tests] EncodeSound + ElfDescriptorSound byte-for-byte XML emitter match verified: gfx1100={rdna3Instrs}, gfx942={cdna3Instrs}, raw={rawInstrs}, opt={optInstrs}, newOps={newOpsInstrs.length}x2"
 
 private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : IO Unit := do
   let cdna3IsaPath := repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
@@ -1807,6 +1846,7 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       ("multi_wave_wmma_gemm64_rdna3", multiWaveWmmaGemm64Rdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multi_wave_wmma_gemm128_fast_rdna3", multiWaveWmmaGemm128FastRdna3Verified, rdna3IsaPath, rdna3Dec),
+      ("flash_attn2_rdna3", flashAttn2Rdna3Verified, rdna3IsaPath, rdna3Dec),
       ("multiwave_fma_reduce_rdna3", multiWaveFmaReduceRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("double_buf_wmma_gemm_rdna3", doubleBufWmmaGemmRdna3Verified, rdna3IsaPath, rdna3Dec),
       ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
@@ -1844,7 +1884,8 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3HK),
       ("multi_wave_wmma_gemm64_rdna3", multiWaveWmmaGemm64Rdna3HK),
       ("multi_wave_wmma_gemm128_rdna3", multiWaveWmmaGemm128Rdna3HK),
-      ("multi_wave_wmma_gemm128_fast_rdna3", multiWaveWmmaGemm128FastRdna3HK)
+      ("multi_wave_wmma_gemm128_fast_rdna3", multiWaveWmmaGemm128FastRdna3HK),
+      ("flash_attn2_rdna3", flashAttn2Rdna3HK)
     ]
     for (slug, hk) in highTargets do
       let ptxPath := tmpDir / s!"{slug}_hopper.ptx"
@@ -1937,6 +1978,8 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       "checkProgramEncodeBool multiWaveWmmaGemm128Rdna3"
     assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3Verified.compiled)
       "checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3"
+    assertTrue (OpLean.High.checkProgramEncodeBool flashAttn2Rdna3Verified.compiled)
+      "checkProgramEncodeBool flashAttn2Rdna3"
     let cliCo1Bytes ← IO.FS.readBinFile cliCo1
     let layCo1 := OpLean.AMDGPU.computeElfCoLayout doubleBufWmmaGemmRdna3Verified.compiled.name 0 0
     assertEq (cliCo1Bytes.extract 0 4).toList [0x7F, 69, 76, 70] "ELF64 magic in emitted cli_wmma.co"

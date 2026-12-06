@@ -546,13 +546,14 @@ theorem wgMat_seq_loadMatrixTile {hk : HKernel} {NW : Nat}
             (matTileByteOff (NW * (if isRowByWgY then st0.wgY else st0.wgX) + w.val)
               (iterScale * (st0.loopIters iterId).toNat + iterBias)
               (st0.u32s ldParamId).toNat l + 4 * d))) →
-      HWgMatrixExecWP hk NW rest st1 Q) :
+      HWgMatrixExecWP hk NW rest st1 Q)
+    (hRowMode : layout.rowMode = .byWg := by rfl) :
     HWgMatrixExecWP hk NW
       (.seq (.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout) rest)
       st0 Q := by
   refine wgMat_seq_let
     (HWgMatrixExecWP.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout st0
-      ⟨hBound, rfl⟩) ?_
+      (by rw [hRowMode]; exact ⟨hBound, rfl⟩)) ?_
   refine hCont _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl ?_ ?_
   · intro w l r hr; dsimp only
     rcases hr with hr | hr <;> [exact hWriteSpan_lt _ l hr; exact hWriteSpan_ge _ l hr]
@@ -806,7 +807,8 @@ theorem wgMat_storeSubTile_step_bv {NW : Nat} {hk : HKernel}
               C = 16 * (NW * wgX + waveGridCol w.val lay) + c) →
           ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
         st'.hbm a = hbmInit a) →
-      HWgMatrixExecWP hk NW rest st' Q) :
+      HWgMatrixExecWP hk NW rest st' Q)
+    (hRowMode : lay.rowMode = .byWg := by rfl) :
     HWgMatrixExecWP hk NW
       (.seq (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay) rest) st Q := by
   have ⟨h1, h2, h3, h4, h5, h6, h7⟩ :=
@@ -814,8 +816,10 @@ theorem wgMat_storeSubTile_step_bv {NW : Nat} {hk : HKernel}
       hU32N hWgX hWgY hPtrC hRowPos hColPos hDivPos hColBound hBound hAcc PrevWritten hPrev hFrame hPrevDisj
   refine wgMat_seq_let
     (HWgMatrixExecWP.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay st
-      ⟨by simpa [hWgX, hU32N] using hColBound,
-       by simpa [hWgX, hWgY, hU32N] using hBound, rfl⟩) ?_
+      (by
+        rw [hRowMode]
+        exact ⟨by simpa [hWgX, hU32N] using hColBound,
+          by simpa [hWgX, hWgY, hU32N] using hBound, rfl⟩)) ?_
   exact hCont _ h1 h2 h3 h4 h5 h6 h7
 
 /-- Terminal multi-wave `storeMatrixTile` sub-tile step for arbitrary `BitVec 16` WMMA output. -/
@@ -865,15 +869,18 @@ theorem wgMat_end_storeSubTile_bv {NW : Nat} {hk : HKernel}
               C = 16 * (NW * wgX + waveGridCol w.val lay) + c) →
           ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
         st'.hbm a = hbmInit a) →
-      Q st') :
+      Q st')
+    (hRowMode : lay.rowMode = .byWg := by rfl) :
     HWgMatrixExecWP hk NW
       (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay) st Q := by
   have ⟨h1, h2, h3, h4, h5, h6, h7⟩ :=
     wgMat_storeSubTile_core_bv hbmInit ptrC wgX wgY N Ktot Amat BmatT st acc tid ldParamId lay
       hU32N hWgX hWgY hPtrC hRowPos hColPos hDivPos hColBound hBound hAcc PrevWritten hPrev hFrame hPrevDisj
   exact HWgMatrixExecWP.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay st
-    ⟨by simpa [hWgX, hU32N] using hColBound,
-     by simpa [hWgX, hWgY, hU32N] using hBound, hCont _ h1 h2 h3 h4 h5 h6 h7⟩
+    (by
+      rw [hRowMode]
+      exact ⟨by simpa [hWgX, hU32N] using hColBound,
+        by simpa [hWgX, hWgY, hU32N] using hBound, hCont _ h1 h2 h3 h4 h5 h6 h7⟩)
 
 /-- Terminal multi-wave `tileContract` step producing a clean `VRegFrame` and updated accumulator invariant. -/
 theorem wgMat_end_tileContract {hk : HKernel} {NW : Nat}
@@ -1074,7 +1081,8 @@ lemma wgStore_gridStep_bv {NW srN scN : Nat} {hk : HKernel}
       (∀ a : BitVec 64,
         (∀ R C, WgGridTilePrefix NW scN layFn wgX wgY (idx + 1) R C → ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
         st'.hbm a = hbmInit a) →
-      HWgMatrixExecWP hk NW rest st' Q) :
+      HWgMatrixExecWP hk NW rest st' Q)
+    (hRowMode : ∀ sr sc, sr < srN → sc < scN → (layFn sr sc).rowMode = .byWg := by intros; rfl) :
     HWgMatrixExecWP hk NW
       (.seq (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width (layFn (idx / scN) (idx % scN))) rest) st Q := by
   have ⟨⟨hRP, hCP, hDP⟩, hCB, hBnd, hDisj⟩ :=
@@ -1092,6 +1100,8 @@ lemma wgStore_gridStep_bv {NW srN scN : Nat} {hk : HKernel}
         rcases hOr with ⟨k, h, hSub⟩ | hSub
         · exact ⟨k, by omega, hSub⟩
         · exact ⟨idx, by omega, hSub⟩))))
+    (hRowMode (idx / scN) (idx % scN) (Nat.div_lt_of_lt_mul (Nat.mul_comm srN scN ▸ hIdx))
+      (Nat.mod_lt _ (Nat.pos_of_ne_zero (fun h0 => by simp [h0] at hIdx))))
 
 /-- Terminal grid-indexed sub-tile store step over a `(srN × scN)` CTA sub-tile grid. -/
 lemma wgStore_gridEnd_bv {NW srN scN : Nat} {hk : HKernel}
@@ -1127,7 +1137,8 @@ lemma wgStore_gridEnd_bv {NW srN scN : Nat} {hk : HKernel}
       (∀ a : BitVec 64,
         (∀ R C, WgGridTilePrefix NW scN layFn wgX wgY (idx + 1) R C → ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
         st'.hbm a = hbmInit a) →
-      Q st') :
+      Q st')
+    (hRowMode : ∀ sr sc, sr < srN → sc < scN → (layFn sr sc).rowMode = .byWg := by intros; rfl) :
     HWgMatrixExecWP hk NW
       (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width (layFn (idx / scN) (idx % scN))) st Q := by
   have ⟨⟨hRP, hCP, hDP⟩, hCB, hBnd, hDisj⟩ :=
@@ -1145,6 +1156,459 @@ lemma wgStore_gridEnd_bv {NW srN scN : Nat} {hk : HKernel}
         rcases hOr with ⟨k, h, hSub⟩ | hSub
         · exact ⟨k, by omega, hSub⟩
         · exact ⟨idx, by omega, hSub⟩))))
+    (hRowMode (idx / scN) (idx % scN) (Nat.div_lt_of_lt_mul (Nat.mul_comm srN scN ▸ hIdx))
+      (Nat.mod_lt _ (Nat.pos_of_ne_zero (fun h0 => by simp [h0] at hIdx))))
+
+-- ===========================================================================
+-- 4. FlashAttention-2 Generalized Matrix, Reduction & Pack-to-SMEM Rules
+-- ===========================================================================
+
+/-- Sequential multi-wave `loadMatrixTile` step for arbitrary `MatrixRowMode`. -/
+theorem wgMat_seq_loadMatrixTile_row {hk : HKernel} {NW : Nat}
+    (dst : TileReg) (tid ldParamId iterId iterScale iterBias : Nat)
+    (isRowByWgY : Bool) (elems tx : Nat) (width : GWidth) (layout : MatrixTileSpec)
+    (rest : HStmt) (st0 : HWgMatrixState NW) {Q : HWgMatrixState NW → Prop}
+    (hBound :
+      let rowBase := evalMatrixRowBase layout.rowMode isRowByWgY st0.wgX st0.wgY (st0.loopIters iterId).toNat NW st0.u32s
+      ∀ w : Fin NW, 2 * ((rowBase + 16 * w.val + 16) * (st0.u32s ldParamId).toNat +
+        (16 * (iterScale * (st0.loopIters iterId).toNat + iterBias) + 16)) < 2 ^ 32)
+    (hCont : ∀ st1 : HWgMatrixState NW,
+      WgStateMetaEq st1 st0 →
+      st1.lds = st0.lds →
+      VRegFrame st1 st0 (tileRegBase dst) (tileRegBase dst + 4) →
+      (∀ w : Fin NW, ∀ l : Fin 32, ∀ d < 4,
+        st1.vregs w l (tileRegBase dst + d) =
+          st0.hbm (st0.ptrs tid + BitVec.ofNat 64
+            (matTileRowByteOff
+              (evalMatrixRowBase layout.rowMode isRowByWgY st0.wgX st0.wgY (st0.loopIters iterId).toNat NW st0.u32s)
+              w.val (iterScale * (st0.loopIters iterId).toNat + iterBias) (st0.u32s ldParamId).toNat l + 4 * d))) →
+      HWgMatrixExecWP hk NW rest st1 Q) :
+    HWgMatrixExecWP hk NW
+      (.seq (.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout) rest)
+      st0 Q := by
+  have hStep : HWgMatrixExecWP hk NW
+      (.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout) st0
+      (· = { st0 with
+        vregs := fun w => hWriteSpan (st0.vregs w) (tileRegBase dst) 4 (fun l d =>
+          st0.hbm (st0.ptrs tid + BitVec.ofNat 64
+            (matTileRowByteOff
+              (evalMatrixRowBase layout.rowMode isRowByWgY st0.wgX st0.wgY (st0.loopIters iterId).toNat NW st0.u32s)
+              w.val (iterScale * (st0.loopIters iterId).toNat + iterBias) (st0.u32s ldParamId).toNat l + 4 * d))) }) := by
+    refine HWgMatrixExecWP.loadMatrixTile dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx width layout st0 ?_
+    cases hrm : layout.rowMode
+    · refine ⟨fun w => by
+        have hw := hBound w
+        simp only [evalMatrixRowBase, hrm] at hw
+        have hEq :
+            2 * ((16 * (NW * (if isRowByWgY then st0.wgY else st0.wgX) + w.val) + 16) * (st0.u32s ldParamId).toNat +
+              (16 * (iterScale * (st0.loopIters iterId).toNat + iterBias) + 16)) =
+            2 * ((16 * (NW * (if isRowByWgY then st0.wgY else st0.wgX)) + 16 * w.val + 16) * (st0.u32s ldParamId).toNat +
+              (16 * (iterScale * (st0.loopIters iterId).toNat + iterBias) + 16)) := by ring
+        omega, ?_⟩
+      simp only [evalMatrixRowBase, matTileRowByteOff_byWg]
+    all_goals
+      exact ⟨by simpa [evalMatrixRowBase, hrm] using hBound, rfl⟩
+  refine wgMat_seq_let hStep ?_
+  refine hCont _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl ?_ ?_
+  · intro w l r hr; dsimp only
+    rcases hr with hr | hr <;> [exact hWriteSpan_lt _ l hr; exact hWriteSpan_ge _ l hr]
+  · intro w l d hd; dsimp only
+    exact hWriteSpan_in _ l hd
+
+/-- Sequential multi-wave `tileMapElem` step. -/
+theorem wgMat_seq_tileMapElem {hk : HKernel} {NW : Nat}
+    (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc) (flopsPerElem : Nat)
+    (rest : HStmt) (st0 : HWgMatrixState NW) {Q : HWgMatrixState NW → Prop}
+    (hCont : ∀ st1 : HWgMatrixState NW,
+      WgStateMetaEq st1 st0 →
+      st1.lds = st0.lds →
+      VRegFrame st1 st0 (tileRegBase dst) (tileRegBase dst + dst.dwords) →
+      (∀ w : Fin NW, ∀ l : Fin 32, ∀ ele < dst.dwords,
+        st1.vregs w l (tileRegBase dst + ele) =
+          bvEvalValuOp (lowerMapOp op) (evalHTileSrc st0 w l ele src0)
+            (if op.isUnaryWgMat then 0#32 else evalHTileSrc st0 w l ele src1) 0#32) →
+      HWgMatrixExecWP hk NW rest st1 Q) :
+    HWgMatrixExecWP hk NW (.seq (.tileMapElem dst op src0 src1 flopsPerElem) rest) st0 Q := by
+  refine wgMat_seq_let (HWgMatrixExecWP.tileMapElem dst op src0 src1 flopsPerElem st0 rfl) ?_
+  refine hCont _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl ?_ ?_
+  · intro w l r hr; dsimp only
+    rcases hr with hr | hr <;> [exact hWriteSpan_lt _ l hr; exact hWriteSpan_ge _ l hr]
+  · intro w l ele hele; dsimp only
+    exact hWriteSpan_in _ l hele
+
+/-- Sequential multi-wave `tileRowReduce16` step. -/
+theorem wgMat_seq_tileRowReduce16 {hk : HKernel} {NW : Nat}
+    (dst : TileReg) (op : HMapOp) (flopsPerElem : Nat)
+    (rest : HStmt) (st0 : HWgMatrixState NW) {Q : HWgMatrixState NW → Prop}
+    (hCont : ∀ st1 : HWgMatrixState NW,
+      WgStateMetaEq st1 st0 →
+      st1.lds = st0.lds →
+      VRegFrame st1 st0 (tileRegBase dst) (tileRegBase dst + dst.dwords) →
+      (∀ w : Fin NW, ∀ l : Fin 32, ∀ ele < dst.dwords,
+        st1.vregs w l (tileRegBase dst + ele) =
+          rowReduce16Op (lowerMapOp op) (fun l' => st0.vregs w l' (tileRegBase dst + ele)) l) →
+      HWgMatrixExecWP hk NW rest st1 Q) :
+    HWgMatrixExecWP hk NW (.seq (.tileRowReduce16 dst op flopsPerElem) rest) st0 Q := by
+  refine wgMat_seq_let (HWgMatrixExecWP.tileRowReduce16 dst op flopsPerElem st0 rfl) ?_
+  refine hCont _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl ?_ ?_
+  · intro w l r hr; dsimp only
+    rcases hr with hr | hr <;> [exact hWriteSpan_lt _ l hr; exact hWriteSpan_ge _ l hr]
+  · intro w l ele hele; dsimp only
+    exact hWriteSpan_in _ l hele
+
+/-- Sequential multi-wave `tilePackBf16ToSmem` step. -/
+theorem wgMat_seq_tilePackBf16ToSmem {hk : HKernel} {NW : Nat}
+    (smemId : Nat) (src : TileReg) (stageIdx : Nat)
+    (rest : HStmt) (st0 : HWgMatrixState NW) {Q : HWgMatrixState NW → Prop}
+    (hCont : ∀ st1 : HWgMatrixState NW,
+      WgStateMetaEq st1 st0 →
+      st1.vregs = st0.vregs →
+      LdsFrame st1 st0
+        ((lookupSmemTile hk.smemTiles smemId).stageOffset stageIdx)
+        ((lookupSmemTile hk.smemTiles smemId).stageOffset stageIdx + 1024 * NW + 64) →
+      (∀ (w : Fin NW) (hb r d : Nat) (hr : r < 16) (hd : d < 4),
+        st1.lds ((lookupSmemTile hk.smemTiles smemId).stageOffset stageIdx +
+            512 * w.val + matSmemFragOff hb ⟨r, by omega⟩ + 4 * d) =
+          packBf16Pair
+            ((st0.readTile w src ⟨16 * (r % 2) + 8 * (hb % 2) + 2 * d, by omega⟩ (r / 2)).extractLsb' 16 16)
+            ((st0.readTile w src ⟨16 * (r % 2) + 8 * (hb % 2) + 2 * d + 1, by omega⟩ (r / 2)).extractLsb' 16 16)) →
+      HWgMatrixExecWP hk NW rest st1 Q) :
+    HWgMatrixExecWP hk NW (.seq (.tilePackBf16ToSmem smemId src stageIdx) rest) st0 Q := by
+  refine wgMat_seq_let (HWgMatrixExecWP.tilePackBf16ToSmem smemId src stageIdx st0 rfl) ?_
+  refine hCont _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl ?_ ?_
+  · intro a ha; dsimp only
+    exact packBf16ToSmemWgLds_outside NW st0.lds _ _
+      (by rcases ha with ha | ha <;> [exact Or.inl ha; exact Or.inr (Or.inr ha)])
+  · intro w hb r d hr hd; dsimp only
+    exact packBf16ToSmemWgLds_read_frag NW st0.lds
+      ((lookupSmemTile hk.smemTiles smemId).stageOffset stageIdx)
+      (fun w l ele => st0.readTile w src l ele) w hb hr hd
+
+/-- Sequential wrapper for `HWgMatrixExecWP.forLoop`. -/
+theorem wgMat_seq_forLoop {hk : HKernel} {NW : Nat}
+    (Inv : Nat → HWgMatrixState NW → Prop) (n : Nat)
+    (tag : String) (iterId : Nat) (trips : GDimExpr) (body rest : HStmt)
+    (st0 : HWgMatrixState NW) {Q : HWgMatrixState NW → Prop}
+    (hLim : evalPipelinedLoopLim hk.u32Params st0.u32s trips = BitVec.ofNat 32 n)
+    (hLt : n < 2 ^ 32)
+    (hInit : Inv 0 { st0 with
+      loopIters := bvSetIdx st0.loopIters (iterId % 18) 0#32
+      loopLims := bvSetIdx st0.loopLims (iterId % 18) (BitVec.ofNat 32 n) })
+    (hIter : ∀ i < n, ∀ stI, Inv i stI → stI.loopIters iterId = BitVec.ofNat 32 i)
+    (hStep : ∀ i < n, ∀ stI, Inv i stI → HWgMatrixExecWP hk NW body stI (fun stN =>
+      Inv (i + 1) { stN with loopIters := bvSetIdx stN.loopIters (iterId % 18) (stN.loopIters iterId + 1#32) }))
+    (hPost : ∀ stN, Inv n stN → stN.loopIters iterId = BitVec.ofNat 32 n ∧ HWgMatrixExecWP hk NW rest stN Q) :
+    HWgMatrixExecWP hk NW (.seq (.forLoop tag iterId trips body) rest) st0 Q :=
+  HWgMatrixExecWP.seq (fun stN => Inv n stN ∧ stN.loopIters iterId = BitVec.ofNat 32 n) Q
+    (HWgMatrixExecWP.forLoop Inv n hLim hLt hInit hIter hStep (fun stN hInv => ⟨(hPost stN hInv).1, hInv, (hPost stN hInv).1⟩))
+    (fun stN ⟨hInv, _⟩ => (hPost stN hInv).2)
+
+private lemma dsSwizzleBitMode_half_pres (x : Nat) (hx : x < 32) :
+    dsSwizzleBitMode 0x041F x / 16 = x / 16 ∧
+    dsSwizzleBitMode 0x081F x / 16 = x / 16 ∧
+    dsSwizzleBitMode 0x101F x / 16 = x / 16 ∧
+    dsSwizzleBitMode 0x201F x / 16 = x / 16 := by
+  have hall : ∀ y : Fin 32,
+      dsSwizzleBitMode 0x041F y.val / 16 = y.val / 16 ∧
+      dsSwizzleBitMode 0x081F y.val / 16 = y.val / 16 ∧
+      dsSwizzleBitMode 0x101F y.val / 16 = y.val / 16 ∧
+      dsSwizzleBitMode 0x201F y.val / 16 = y.val / 16 := by decide
+  exact hall ⟨x, hx⟩
+
+private lemma rowReduce16Step_half_congr (op : GValuOp) (m : Nat)
+    (hm : ∀ l : Fin 32, dsSwizzleBitMode m l.val / 16 = l.val / 16)
+    (f g : Fin 32 → BitVec 32) (l : Fin 32)
+    (h : ∀ l' : Fin 32, l'.val / 16 = l.val / 16 → f l' = g l') :
+    rowReduce16Step op m f l = rowReduce16Step op m g l := by
+  simp only [rowReduce16Step, dite_eq_left_of_eq_true (eq_true (dsSwizzleBitMode_lt32 m l))]
+  rw [h l rfl, h ⟨dsSwizzleBitMode m l.val, dsSwizzleBitMode_lt32 m l⟩ (hm l)]
+
+/-- Congruence lemma for `rowReduce16Op`: the butterfly only mixes lanes within each 16-lane half `l / 16`. -/
+theorem rowReduce16Op_half_congr (op : GValuOp) (f g : Fin 32 → BitVec 32) (l : Fin 32)
+    (h : ∀ l' : Fin 32, l'.val / 16 = l.val / 16 → f l' = g l') :
+    rowReduce16Op op f l = rowReduce16Op op g l := by
+  have hm1 : ∀ x : Fin 32, dsSwizzleBitMode 0x041F x.val / 16 = x.val / 16 :=
+    fun x => (dsSwizzleBitMode_half_pres x.val x.isLt).1
+  have hm2 : ∀ x : Fin 32, dsSwizzleBitMode 0x081F x.val / 16 = x.val / 16 :=
+    fun x => (dsSwizzleBitMode_half_pres x.val x.isLt).2.1
+  have hm3 : ∀ x : Fin 32, dsSwizzleBitMode 0x101F x.val / 16 = x.val / 16 :=
+    fun x => (dsSwizzleBitMode_half_pres x.val x.isLt).2.2.1
+  have hm4 : ∀ x : Fin 32, dsSwizzleBitMode 0x201F x.val / 16 = x.val / 16 :=
+    fun x => (dsSwizzleBitMode_half_pres x.val x.isLt).2.2.2
+  simp only [rowReduce16Op]
+  refine rowReduce16Step_half_congr op 0x201F hm4 _ _ l fun l3 hl3 => ?_
+  refine rowReduce16Step_half_congr op 0x101F hm3 _ _ l3 fun l2 hl2 => ?_
+  refine rowReduce16Step_half_congr op 0x081F hm2 _ _ l2 fun l1 hl1 => ?_
+  refine rowReduce16Step_half_congr op 0x041F hm1 _ _ l1 fun l0 hl0 => ?_
+  exact h l0 (hl0.trans (hl1.trans (hl2.trans hl3)))
+
+/-- Extract-BF16 theorem for a fragment loaded from packed BF16 SMEM written by `tilePackBf16ToSmem`. -/
+theorem loadFromSmem_packBf16_extractBf16_bv
+    (lds : Nat → BitVec 32) (off sliceIdx : Nat)
+    (srcVals : Fin 32 → Nat → BitVec 32)
+    (hLds : ∀ (hb r d : Nat) (hr : r < 16) (hd : d < 4),
+      lds (off + 512 * sliceIdx + matSmemFragOff hb ⟨r, by omega⟩ + 4 * d) =
+        packBf16Pair
+          ((srcVals ⟨16 * (r % 2) + 8 * (hb % 2) + 2 * d, by omega⟩ (r / 2)).extractLsb' 16 16)
+          ((srcVals ⟨16 * (r % 2) + 8 * (hb % 2) + 2 * d + 1, by omega⟩ (r / 2)).extractLsb' 16 16))
+    (vregs : Fin 32 → Nat → BitVec 32) (dst : TileReg)
+    (hDst : ¬dst.isAccum ∧ dst.id < 40)
+    (hReg : ∀ l : Fin 32, ∀ d < 8,
+      vregs l (tileRegBase dst + d) =
+        if d < 4 then lds (off + 512 * sliceIdx + matSmemFragOff 0 l + 4 * d)
+        else lds (off + 512 * sliceIdx + matSmemFragOff 1 l + 4 * (d - 4)))
+    (rc : Nat) (hrc : rc < 16) (k : Fin 16) :
+    wmmaExtractBf16 vregs rc (8 + 4 * (dst.id % 40)) k.val =
+      (srcVals ⟨16 * (rc % 2) + k.val, by have hk16 := k.isLt; omega⟩ (rc / 2)).extractLsb' 16 16 := by
+  have hrc32 : rc < 32 := by omega
+  have hk16 : k.val < 16 := k.isLt
+  have hBase : 8 + 4 * (dst.id % 40) = tileRegBase dst := by
+    simp [tileRegBase, hDst.1, Nat.mod_eq_of_lt hDst.2]
+  simp only [wmmaExtractBf16, hBase, dite_eq_left_of_eq_true (eq_true hrc32)]
+  have hk2 : k.val / 2 < 8 := by omega
+  rw [hReg ⟨rc, hrc32⟩ (k.val / 2) hk2]
+  have hPacked :
+      (if k.val / 2 < 4 then lds (off + 512 * sliceIdx + matSmemFragOff 0 ⟨rc, hrc32⟩ + 4 * (k.val / 2))
+       else lds (off + 512 * sliceIdx + matSmemFragOff 1 ⟨rc, hrc32⟩ + 4 * (k.val / 2 - 4))) =
+      packBf16Pair
+        ((srcVals ⟨16 * (rc % 2) + 2 * (k.val / 2), by omega⟩ (rc / 2)).extractLsb' 16 16)
+        ((srcVals ⟨16 * (rc % 2) + 2 * (k.val / 2) + 1, by omega⟩ (rc / 2)).extractLsb' 16 16) := by
+    by_cases h4 : k.val / 2 < 4
+    · simp only [h4, ↓reduceIte]
+      have hl := hLds 0 rc (k.val / 2) hrc h4
+      have hIdx0 : (⟨16 * (rc % 2) + 8 * (0 % 2) + 2 * (k.val / 2), by omega⟩ : Fin 32) =
+          ⟨16 * (rc % 2) + 2 * (k.val / 2), by omega⟩ := Fin.ext (by dsimp only; omega)
+      have hIdx1 : (⟨16 * (rc % 2) + 8 * (0 % 2) + 2 * (k.val / 2) + 1, by omega⟩ : Fin 32) =
+          ⟨16 * (rc % 2) + 2 * (k.val / 2) + 1, by omega⟩ := Fin.ext (by dsimp only; omega)
+      rw [hIdx0, hIdx1] at hl
+      exact hl
+    · simp only [h4, ↓reduceIte]
+      have hl := hLds 1 rc (k.val / 2 - 4) hrc (by omega)
+      have hIdx0 : (⟨16 * (rc % 2) + 8 * (1 % 2) + 2 * (k.val / 2 - 4), by omega⟩ : Fin 32) =
+          ⟨16 * (rc % 2) + 2 * (k.val / 2), by omega⟩ := Fin.ext (by dsimp only; omega)
+      have hIdx1 : (⟨16 * (rc % 2) + 8 * (1 % 2) + 2 * (k.val / 2 - 4) + 1, by omega⟩ : Fin 32) =
+          ⟨16 * (rc % 2) + 2 * (k.val / 2) + 1, by omega⟩ := Fin.ext (by dsimp only; omega)
+      rw [hIdx0, hIdx1] at hl
+      exact hl
+  rw [hPacked]
+  by_cases hpar : k.val % 2 = 0
+  · have hbeq : (k.val % 2 == 0) = true := beq_iff_eq.mpr hpar
+    simp only [hbeq, ↓reduceIte, unpackBf16Lo_packBf16Pair]
+    congr 2; exact Fin.ext (by dsimp only; omega)
+  · have hbeq : (k.val % 2 == 0) = false := beq_false_of_ne hpar
+    simp only [hbeq, Bool.false_eq_true, ↓reduceIte, unpackBf16Hi_packBf16Pair]
+    congr 2; exact Fin.ext (by dsimp only; omega)
+
+/-- Core generalized row-batched `storeMatrixTile` verification step parameterized by arbitrary
+output function `valFn : Nat → Nat → BitVec 32` and `rowBase : Nat`. -/
+private theorem wgMat_rowStoreSubTile_core_bv {NW : Nat}
+    (hbmInit : BitVec 64 → BitVec 32) (ptrC : BitVec 64)
+    (wgX wgY rowBase N : Nat) (valFn : Nat → Nat → BitVec 32)
+    (st : HWgMatrixState NW) (acc : TileReg) (tid ldParamId : Nat) (lay : MatrixTileSpec)
+    (hU32N : (st.u32s ldParamId).toNat = N)
+    (hWgX : st.wgX = wgX) (hWgY : st.wgY = wgY) (hPtrC : st.ptrs tid = ptrC)
+    (hRowBase : evalStoreRowBase lay wgX wgY NW st.u32s = rowBase)
+    (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave)
+    (hDivPos : 0 < lay.waveRowDiv)
+    (hColBound : ∀ w : Fin NW, 16 * waveGridCol w.val lay + 16 ≤ N)
+    (hBound : ∀ w : Fin NW, 4 * ((rowBase + 16 * waveGridRow w.val lay + 16) * N +
+                                 (16 * waveGridCol w.val lay + 16)) < 2 ^ 32)
+    (hAcc : ∀ w : Fin NW, ∀ l : Fin 32, ∀ ele < 8,
+      st.readTile w acc l ele =
+        valFn
+          (rowBase + 16 * waveGridRow w.val lay + wmmaRowOf l ele)
+          (16 * waveGridCol w.val lay + wmmaColOf l))
+    (PrevWritten : Nat → Nat → Prop)
+    (hPrev : ∀ R C, PrevWritten R C → C < N → 4 * (R * N + C) < 2 ^ 32 →
+      st.hbm (ptrC + BitVec.ofNat 64 (4 * (R * N + C))) = valFn R C)
+    (hFrame : ∀ a : BitVec 64,
+      (∀ R C, PrevWritten R C → ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
+      st.hbm a = hbmInit a)
+    (hPrevDisj : ∀ R C, PrevWritten R C → C < N → 4 * (R * N + C) < 2 ^ 32 →
+      ∀ w : Fin NW, ∀ r c, r < 16 → c < 16 →
+        ptrC + BitVec.ofNat 64 (4 * ((rowBase + 16 * waveGridRow w.val lay + r) * N +
+          (16 * waveGridCol w.val lay + c))) ≠
+        ptrC + BitVec.ofNat 64 (4 * (R * N + C))) :
+    let st' : HWgMatrixState NW :=
+      { st with
+          hbm := matStoreWgRowHbm NW st.hbm (st.ptrs tid)
+            (evalStoreRowBase lay st.wgX st.wgY NW st.u32s) 0
+            (st.u32s ldParamId).toNat lay (fun w l ele => st.readTile w acc l ele) }
+    st'.wgX = wgX ∧ st'.wgY = wgY ∧ st'.ptrs tid = ptrC ∧
+    st'.u32s ldParamId = st.u32s ldParamId ∧ st'.vregs = st.vregs ∧
+    (∀ R C, (PrevWritten R C ∨
+        ∃ w : Fin NW, ∃ r c, r < 16 ∧ c < 16 ∧
+          R = rowBase + 16 * waveGridRow w.val lay + r ∧
+          C = 16 * waveGridCol w.val lay + c) →
+      C < N → 4 * (R * N + C) < 2 ^ 32 →
+      st'.hbm (ptrC + BitVec.ofNat 64 (4 * (R * N + C))) = valFn R C) ∧
+    (∀ a : BitVec 64,
+      (∀ R C, (PrevWritten R C ∨
+          ∃ w : Fin NW, ∃ r c, r < 16 ∧ c < 16 ∧
+            R = rowBase + 16 * waveGridRow w.val lay + r ∧
+            C = 16 * waveGridCol w.val lay + c) →
+        ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
+      st'.hbm a = hbmInit a) := by
+  refine ⟨hWgX, hWgY, hPtrC, rfl, rfl, ?_, ?_⟩
+  · intro R C hRC hCN hRC32
+    dsimp only
+    rw [hPtrC, hWgX, hWgY, hRowBase, hU32N]
+    rcases hRC with hPrevRC | ⟨w, r, c, hr, hc, rfl, rfl⟩
+    · rw [matStoreWgRowHbm_outside NW st.hbm ptrC rowBase 0 N lay _ _
+        (fun w r c hr hc => by simpa [Nat.zero_add] using hPrevDisj R C hPrevRC hCN hRC32 w r c hr hc)]
+      exact hPrev R C hPrevRC hCN hRC32
+    · rw [← show 0 + 16 * waveGridCol w.val lay + c = 16 * waveGridCol w.val lay + c by omega]
+      rw [matStoreWgRowHbm_in_tile NW st.hbm ptrC rowBase 0 N lay _
+        (fun w => by simpa using hColBound w) (fun w => by simpa using hBound w) hRowPos hColPos hDivPos w hr hc]
+      rw [hAcc w ⟨(r % 2) * 16 + c, by omega⟩ (r / 2) (by omega)]
+      have h1 : wmmaRowOf ⟨(r % 2) * 16 + c, by omega⟩ (r / 2) = r := by
+        simp only [wmmaRowOf]; omega
+      have h2 : wmmaColOf ⟨(r % 2) * 16 + c, by omega⟩ = c := by
+        simp only [wmmaColOf]; omega
+      rw [h1, h2]
+      simp only [Nat.zero_add]
+  · intro a ha
+    dsimp only
+    rw [hPtrC, hWgX, hWgY, hRowBase, hU32N]
+    rw [matStoreWgRowHbm_outside NW st.hbm ptrC rowBase 0 N lay _ a
+      (fun w r c hr hc => by simpa [Nat.zero_add] using ha _ _ (Or.inr ⟨w, r, c, hr, hc, rfl, rfl⟩))]
+    exact hFrame a (fun R C hP => ha R C (Or.inl hP))
+
+/-- Sequential generalized row-batched `storeMatrixTile` sub-tile step for non-`.byWg` layouts. -/
+theorem wgMat_rowStoreSubTile_step_bv {NW : Nat} {hk : HKernel}
+    (hbmInit : BitVec 64 → BitVec 32) (ptrC : BitVec 64)
+    (wgX wgY rowBase N : Nat) (valFn : Nat → Nat → BitVec 32)
+    (st : HWgMatrixState NW) (acc : TileReg)
+    (tid ldParamId perStoreElems perStoreTx : Nat) (width : GWidth)
+    (lay : MatrixTileSpec) (rest : HStmt)
+    (hNotByWg : lay.rowMode ≠ .byWg)
+    (hU32N : (st.u32s ldParamId).toNat = N)
+    (hWgX : st.wgX = wgX) (hWgY : st.wgY = wgY) (hPtrC : st.ptrs tid = ptrC)
+    (hRowBase : evalStoreRowBase lay wgX wgY NW st.u32s = rowBase)
+    (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave)
+    (hDivPos : 0 < lay.waveRowDiv)
+    (hColBound : ∀ w : Fin NW, 16 * waveGridCol w.val lay + 16 ≤ N)
+    (hBound : ∀ w : Fin NW, 4 * ((rowBase + 16 * waveGridRow w.val lay + 16) * N +
+                                 (16 * waveGridCol w.val lay + 16)) < 2 ^ 32)
+    (hAcc : ∀ w : Fin NW, ∀ l : Fin 32, ∀ ele < 8,
+      st.readTile w acc l ele =
+        valFn
+          (rowBase + 16 * waveGridRow w.val lay + wmmaRowOf l ele)
+          (16 * waveGridCol w.val lay + wmmaColOf l))
+    (PrevWritten : Nat → Nat → Prop)
+    (hPrev : ∀ R C, PrevWritten R C → C < N → 4 * (R * N + C) < 2 ^ 32 →
+      st.hbm (ptrC + BitVec.ofNat 64 (4 * (R * N + C))) = valFn R C)
+    (hFrame : ∀ a : BitVec 64,
+      (∀ R C, PrevWritten R C → ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
+      st.hbm a = hbmInit a)
+    (hPrevDisj : ∀ R C, PrevWritten R C → C < N → 4 * (R * N + C) < 2 ^ 32 →
+      ∀ w : Fin NW, ∀ r c, r < 16 → c < 16 →
+        ptrC + BitVec.ofNat 64 (4 * ((rowBase + 16 * waveGridRow w.val lay + r) * N +
+          (16 * waveGridCol w.val lay + c))) ≠
+        ptrC + BitVec.ofNat 64 (4 * (R * N + C)))
+    {Q : HWgMatrixState NW → Prop}
+    (hCont : ∀ st' : HWgMatrixState NW,
+      st'.wgX = wgX → st'.wgY = wgY → st'.ptrs tid = ptrC →
+      st'.u32s ldParamId = st.u32s ldParamId → st'.vregs = st.vregs →
+      (∀ R C, (PrevWritten R C ∨
+          ∃ w : Fin NW, ∃ r c, r < 16 ∧ c < 16 ∧
+            R = rowBase + 16 * waveGridRow w.val lay + r ∧
+            C = 16 * waveGridCol w.val lay + c) →
+        C < N → 4 * (R * N + C) < 2 ^ 32 →
+        st'.hbm (ptrC + BitVec.ofNat 64 (4 * (R * N + C))) = valFn R C) →
+      (∀ a : BitVec 64,
+        (∀ R C, (PrevWritten R C ∨
+            ∃ w : Fin NW, ∃ r c, r < 16 ∧ c < 16 ∧
+              R = rowBase + 16 * waveGridRow w.val lay + r ∧
+              C = 16 * waveGridCol w.val lay + c) →
+          ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
+        st'.hbm a = hbmInit a) →
+      HWgMatrixExecWP hk NW rest st' Q) :
+    HWgMatrixExecWP hk NW
+      (.seq (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay) rest) st Q := by
+  have ⟨h1, h2, h3, h4, h5, h6, h7⟩ :=
+    wgMat_rowStoreSubTile_core_bv hbmInit ptrC wgX wgY rowBase N valFn st acc tid ldParamId lay
+      hU32N hWgX hWgY hPtrC hRowBase hRowPos hColPos hDivPos hColBound hBound hAcc PrevWritten hPrev hFrame hPrevDisj
+  have hExec :
+      HWgMatrixExecWP hk NW (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay) st
+        (· = { st with
+          hbm := matStoreWgRowHbm NW st.hbm (st.ptrs tid)
+            (evalStoreRowBase lay st.wgX st.wgY NW st.u32s) 0
+            (st.u32s ldParamId).toNat lay (fun w l ele => st.readTile w acc l ele) }) := by
+    refine HWgMatrixExecWP.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay st ?_
+    cases hrm : lay.rowMode
+    · exact absurd hrm hNotByWg
+    all_goals
+      refine ⟨by simpa [hU32N] using hColBound, ?_, rfl⟩
+      have hB := hBound
+      rw [← hRowBase] at hB
+      simpa [hWgX, hWgY, hU32N, hrm, evalStoreRowBase] using hB
+  refine wgMat_seq_let hExec ?_
+  exact hCont _ h1 h2 h3 h4 h5 h6 h7
+
+/-- Terminal generalized row-batched `storeMatrixTile` sub-tile step for non-`.byWg` layouts. -/
+theorem wgMat_rowStoreSubTile_end_bv {NW : Nat} {hk : HKernel}
+    (hbmInit : BitVec 64 → BitVec 32) (ptrC : BitVec 64)
+    (wgX wgY rowBase N : Nat) (valFn : Nat → Nat → BitVec 32)
+    (st : HWgMatrixState NW) (acc : TileReg)
+    (tid ldParamId perStoreElems perStoreTx : Nat) (width : GWidth)
+    (lay : MatrixTileSpec)
+    (hNotByWg : lay.rowMode ≠ .byWg)
+    (hU32N : (st.u32s ldParamId).toNat = N)
+    (hWgX : st.wgX = wgX) (hWgY : st.wgY = wgY) (hPtrC : st.ptrs tid = ptrC)
+    (hRowBase : evalStoreRowBase lay wgX wgY NW st.u32s = rowBase)
+    (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave)
+    (hDivPos : 0 < lay.waveRowDiv)
+    (hColBound : ∀ w : Fin NW, 16 * waveGridCol w.val lay + 16 ≤ N)
+    (hBound : ∀ w : Fin NW, 4 * ((rowBase + 16 * waveGridRow w.val lay + 16) * N +
+                                 (16 * waveGridCol w.val lay + 16)) < 2 ^ 32)
+    (hAcc : ∀ w : Fin NW, ∀ l : Fin 32, ∀ ele < 8,
+      st.readTile w acc l ele =
+        valFn
+          (rowBase + 16 * waveGridRow w.val lay + wmmaRowOf l ele)
+          (16 * waveGridCol w.val lay + wmmaColOf l))
+    (PrevWritten : Nat → Nat → Prop)
+    (hPrev : ∀ R C, PrevWritten R C → C < N → 4 * (R * N + C) < 2 ^ 32 →
+      st.hbm (ptrC + BitVec.ofNat 64 (4 * (R * N + C))) = valFn R C)
+    (hFrame : ∀ a : BitVec 64,
+      (∀ R C, PrevWritten R C → ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
+      st.hbm a = hbmInit a)
+    (hPrevDisj : ∀ R C, PrevWritten R C → C < N → 4 * (R * N + C) < 2 ^ 32 →
+      ∀ w : Fin NW, ∀ r c, r < 16 → c < 16 →
+        ptrC + BitVec.ofNat 64 (4 * ((rowBase + 16 * waveGridRow w.val lay + r) * N +
+          (16 * waveGridCol w.val lay + c))) ≠
+        ptrC + BitVec.ofNat 64 (4 * (R * N + C)))
+    {Q : HWgMatrixState NW → Prop}
+    (hCont : ∀ st' : HWgMatrixState NW,
+      st'.wgX = wgX → st'.wgY = wgY → st'.ptrs tid = ptrC →
+      st'.u32s ldParamId = st.u32s ldParamId → st'.vregs = st.vregs →
+      (∀ R C, (PrevWritten R C ∨
+          ∃ w : Fin NW, ∃ r c, r < 16 ∧ c < 16 ∧
+            R = rowBase + 16 * waveGridRow w.val lay + r ∧
+            C = 16 * waveGridCol w.val lay + c) →
+        C < N → 4 * (R * N + C) < 2 ^ 32 →
+        st'.hbm (ptrC + BitVec.ofNat 64 (4 * (R * N + C))) = valFn R C) →
+      (∀ a : BitVec 64,
+        (∀ R C, (PrevWritten R C ∨
+            ∃ w : Fin NW, ∃ r c, r < 16 ∧ c < 16 ∧
+              R = rowBase + 16 * waveGridRow w.val lay + r ∧
+              C = 16 * waveGridCol w.val lay + c) →
+          ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
+        st'.hbm a = hbmInit a) →
+      Q st') :
+    HWgMatrixExecWP hk NW
+      (.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay) st Q := by
+  have ⟨h1, h2, h3, h4, h5, h6, h7⟩ :=
+    wgMat_rowStoreSubTile_core_bv hbmInit ptrC wgX wgY rowBase N valFn st acc tid ldParamId lay
+      hU32N hWgX hWgY hPtrC hRowBase hRowPos hColPos hDivPos hColBound hBound hAcc PrevWritten hPrev hFrame hPrevDisj
+  refine HWgMatrixExecWP.storeMatrixTile acc tid ldParamId perStoreElems perStoreTx width lay st ?_
+  cases hrm : lay.rowMode
+  · exact absurd hrm hNotByWg
+  all_goals
+    refine ⟨by simpa [hU32N] using hColBound, ?_, hCont _ h1 h2 h3 h4 h5 h6 h7⟩
+    have hB := hBound
+    rw [← hRowBase] at hB
+    simpa [hWgX, hWgY, hU32N, hrm, evalStoreRowBase] using hB
 
 end OpLean.High
 

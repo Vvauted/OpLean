@@ -226,6 +226,11 @@ def writeSpanDwords {W : Nat} (st : Cdna3WaveState W) (sp : GRegSpan) (count : N
   | .mulLo => s0 * s1
   | .lshlAdd => (s0 <<< s1) + s2
   | .madU24 => s0 * s1 + s2
+  | .fadd => s0 + s1
+  | .fsub => s0 - s1
+  | .fmul => s0 * s1
+  | .fmax => max s0 s1
+  | .frcp => if s0 == 0 then 0 else 1
 
 /-- Read a sequence of scalar dwords from `kernarg`. -/
 def loadKernargs {W : Nat} (st : Cdna3WaveState W) (sdst count sbase offset : Nat) :
@@ -312,6 +317,8 @@ def execCdna3Instr {W : Nat} (ins : Cdna3Instr) (st : Cdna3WaveState W) : Cdna3W
         (fun l => st.vgprs l addr + offset)
         (fun l d => readSpanDword st src l d)
       { st with lds := nextLds }
+  | .dsSwizzle vdst addr _ =>
+      writeSpanDwords st vdst 1 (fun l _ => st.vgprs l addr)
   | .sWaitcnt .. | .sWaitcntVscnt _ | .sBarrier | .sNop | .sEndpgm
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => st
 

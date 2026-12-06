@@ -2502,6 +2502,8 @@ def lowerCdna3InstrRdna3 (pc : Nat) (targetPc? : Option Nat) :
   | .dsWrite w addr_ src offset =>
       let op := match w with | .b32 => 13 | .b64 => 77 | .b128 => 223
       some (.ds op 0 (offset &&& 0xFF) ((offset >>> 8) &&& 0xFF) addr_ src.base 0 0)
+  | .dsSwizzle vdst addr_ offset =>
+      some (.ds 53 0 (offset &&& 0xFF) ((offset >>> 8) &&& 0xFF) addr_ 0 0 vdst.base)
   | .vWmma m vdst srcA srcB accSrc =>
       (rdna3WmmaOpcode? m).map fun op =>
         .vop3p op vdst.base 0 0 0 0
@@ -2513,7 +2515,12 @@ def lowerCdna3InstrRdna3 (pc : Nat) (targetPc? : Option Nat) :
       match op with
       | .mov => some (.vop1 1 dst.base s0)
       | .exp => some (.vop1 37 dst.base s0)
+      | .frcp => some (.vop1 42 dst.base s0)
       | .add => some (.vop2 37 dst.base s1.base s0)
+      | .fadd => some (.vop2 3 dst.base s1.base s0)
+      | .fsub => some (.vop2 4 dst.base s1.base s0)
+      | .fmul => some (.vop2 8 dst.base s1.base s0)
+      | .fmax => some (.vop2 16 dst.base s1.base s0)
       | .xor => some (.vop2 29 dst.base s1.base s0)
       | .and_ => some (.vop2 27 dst.base s1.base s0)
       | .shr => some (.vop2 25 dst.base s1.base s0)
@@ -2531,7 +2538,12 @@ def lowerCdna3InstrRdna3 (pc : Nat) (targetPc? : Option Nat) :
       match op with
       | .mov => some (.vop1 1 dst.base s0)
       | .exp => some (.vop1 37 dst.base s0)
+      | .frcp => some (.vop1 42 dst.base s0)
       | .add => some (.vop2 37 dst.base v1 s0)
+      | .fadd => some (.vop2 3 dst.base v1 s0)
+      | .fsub => some (.vop2 4 dst.base v1 s0)
+      | .fmul => some (.vop2 8 dst.base v1 s0)
+      | .fmax => some (.vop2 16 dst.base v1 s0)
       | .xor => some (.vop2 29 dst.base v1 s0)
       | .and_ => some (.vop2 27 dst.base v1 s0)
       | .shr => some (.vop2 25 dst.base v1 s0)
@@ -2572,6 +2584,7 @@ def Cdna3InstrRdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
   | .sLoad _ sdst sbase offset => sdst < 128 ∧ sbase < 128 ∧ offset < 2 ^ 21
   | .dsRead _ vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 ∧ src.base < 256 ∧ offset < 65536
+  | .dsSwizzle vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
   | .vWmma m vdst srcA srcB accSrc =>
       (rdna3WmmaOpcode? m).isSome ∧ vdst.base < 256 ∧
       GRegSpan512Ok srcA ∧ GRegSpan512Ok srcB ∧ GRegSpan512Ok accSrc
@@ -2579,8 +2592,9 @@ def Cdna3InstrRdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
       dst.base < 256 ∧
       GRegSpan512Ok (srcs[0]?.getD (GRegSpan.v 0)) ∧
       (match op with
-       | .mov | .exp => True
-       | .add | .xor | .and_ | .shr | .shl => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .mov | .exp | .frcp => True
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => GRegSpan512Ok (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            GRegSpan512Ok (srcs[1]?.getD (GRegSpan.v 0)) ∧
@@ -2589,8 +2603,9 @@ def Cdna3InstrRdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
       dst.base < 256 ∧
       GValuSrcOk (srcs[0]?.getD (.imm 0)) ∧
       (match op with
-       | .mov | .exp => True
-       | .add | .xor | .and_ | .shr | .shl => ValuVsrc1Ok (srcs[1]?.getD (.imm 0))
+       | .mov | .exp | .frcp => True
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => ValuVsrc1Ok (srcs[1]?.getD (.imm 0))
        | .mulLo => GValuSrcOk (srcs[1]?.getD (.imm 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            GValuSrcOk (srcs[1]?.getD (.imm 0)) ∧
@@ -2648,6 +2663,13 @@ theorem lowerCdna3InstrRdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       have ho0 := and_0xFF_lt_256 offset
       have ho1 := and_0xFF_lt_256 (offset >>> 8)
       cases width <;> simp [Rdna3DecodedWord.WellFormed] <;> omega
+  | dsSwizzle vdst addr_ offset =>
+      obtain ⟨h1, h2, h3⟩ := hok
+      unfold lowerCdna3InstrRdna3 at hl
+      injection hl with hw; subst hw
+      have ho0 := and_0xFF_lt_256 offset
+      have ho1 := and_0xFF_lt_256 (offset >>> 8)
+      simp [Rdna3DecodedWord.WellFormed] <;> omega
   | vWmma m vdst srcA srcB accSrc =>
       obtain ⟨_, h1, hA, hB, hC⟩ := hok
       simp only [lowerCdna3InstrRdna3] at hl
@@ -2666,10 +2688,10 @@ theorem lowerCdna3InstrRdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       have h0 := encodeSrc512Spec_lt512 hs0
       unfold lowerCdna3InstrRdna3 at hl
       cases op with
-      | mov | exp =>
+      | mov | exp | frcp =>
           injection hl with hw; subst hw
           simp [Rdna3DecodedWord.WellFormed]; omega
-      | add | xor | and_ | shr | shl =>
+      | add | xor | and_ | shr | shl | fadd | fsub | fmul | fmax =>
           have h1 : (srcs[1]?.getD (GRegSpan.v 0)).base < 256 := hrest
           injection hl with hw; subst hw
           simp [Rdna3DecodedWord.WellFormed]; omega
@@ -2687,10 +2709,10 @@ theorem lowerCdna3InstrRdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       have h0 := encodeValuSrcSpec_lt512 hs0
       unfold lowerCdna3InstrRdna3 at hl
       cases op with
-      | mov | exp =>
+      | mov | exp | frcp =>
           injection hl with hw; subst hw
           simp [Rdna3DecodedWord.WellFormed]; omega
-      | add | xor | and_ | shr | shl =>
+      | add | xor | and_ | shr | shl | fadd | fsub | fmul | fmax =>
           have h1 := valuVsrc1_lt256 hrest
           injection hl with hw; subst hw
           simp [Rdna3DecodedWord.WellFormed]; omega
@@ -4587,6 +4609,9 @@ def lowerCdna3InstrCdna3 (pc : Nat) (targetPc? : Option Nat) :
       let op := match w with | .b32 => 13 | .b64 => 77 | .b128 => 223
       let acc := if src.kind == .agpr then 1 else 0
       some (.ds op 0 acc (offset &&& 0xFF) ((offset >>> 8) &&& 0xFF) addr_ src.base 0 0)
+  | .dsSwizzle vdst addr_ offset =>
+      let acc := if vdst.kind == .agpr then 1 else 0
+      some (.ds 61 0 acc (offset &&& 0xFF) ((offset >>> 8) &&& 0xFF) addr_ 0 0 vdst.base)
   | .vMfma m vdst srcA srcB accSrc =>
       (cdna3MfmaOpcode? m).map fun op =>
         let accCd := if vdst.kind == .agpr then 1 else 0
@@ -4600,7 +4625,12 @@ def lowerCdna3InstrCdna3 (pc : Nat) (targetPc? : Option Nat) :
       match op with
       | .mov => some (.vop1 1 dst.base s0)
       | .exp => some (.vop1 32 dst.base s0)
+      | .frcp => some (.vop1 34 dst.base s0)
       | .add => some (.vop2 52 dst.base s1.base s0)
+      | .fadd => some (.vop2 1 dst.base s1.base s0)
+      | .fsub => some (.vop2 2 dst.base s1.base s0)
+      | .fmul => some (.vop2 5 dst.base s1.base s0)
+      | .fmax => some (.vop2 11 dst.base s1.base s0)
       | .xor => some (.vop2 21 dst.base s1.base s0)
       | .and_ => some (.vop2 19 dst.base s1.base s0)
       | .shr => some (.vop2 16 dst.base s1.base s0)
@@ -4618,7 +4648,12 @@ def lowerCdna3InstrCdna3 (pc : Nat) (targetPc? : Option Nat) :
       match op with
       | .mov => some (.vop1 1 dst.base s0)
       | .exp => some (.vop1 32 dst.base s0)
+      | .frcp => some (.vop1 34 dst.base s0)
       | .add => some (.vop2 52 dst.base v1 s0)
+      | .fadd => some (.vop2 1 dst.base v1 s0)
+      | .fsub => some (.vop2 2 dst.base v1 s0)
+      | .fmul => some (.vop2 5 dst.base v1 s0)
+      | .fmax => some (.vop2 11 dst.base v1 s0)
       | .xor => some (.vop2 21 dst.base v1 s0)
       | .and_ => some (.vop2 19 dst.base v1 s0)
       | .shr => some (.vop2 16 dst.base v1 s0)
@@ -4664,6 +4699,7 @@ def Cdna3InstrCdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
   | .sLoad _ sdst sbase offset => sdst < 128 ∧ sbase < 128 ∧ offset < 2 ^ 21
   | .dsRead _ vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 ∧ src.base < 256 ∧ offset < 65536
+  | .dsSwizzle vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
   | .vMfma m vdst srcA srcB accSrc =>
       (cdna3MfmaOpcode? m).isSome ∧ vdst.base < 256 ∧
       GRegSpan512Ok srcA ∧ GRegSpan512Ok srcB ∧ GRegSpan512Ok accSrc
@@ -4671,8 +4707,9 @@ def Cdna3InstrCdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
       dst.base < 256 ∧
       GRegSpan512Ok (srcs[0]?.getD (GRegSpan.v 0)) ∧
       (match op with
-       | .mov | .exp => True
-       | .add | .xor | .and_ | .shr | .shl => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .mov | .exp | .frcp => True
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => GRegSpan512Ok (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            GRegSpan512Ok (srcs[1]?.getD (GRegSpan.v 0)) ∧
@@ -4681,8 +4718,9 @@ def Cdna3InstrCdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
       dst.base < 256 ∧
       GValuSrcOk (srcs[0]?.getD (.imm 0)) ∧
       (match op with
-       | .mov | .exp => True
-       | .add | .xor | .and_ | .shr | .shl => ValuVsrc1Ok (srcs[1]?.getD (.imm 0))
+       | .mov | .exp | .frcp => True
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => ValuVsrc1Ok (srcs[1]?.getD (.imm 0))
        | .mulLo => GValuSrcOk (srcs[1]?.getD (.imm 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            GValuSrcOk (srcs[1]?.getD (.imm 0)) ∧
@@ -4758,6 +4796,14 @@ theorem lowerCdna3InstrCdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       have ho1 := and_0xFF_lt_256 (offset >>> 8)
       cases width <;> cases hkind : (src.kind == .agpr) <;>
         simp [Cdna3DecodedWord.WellFormed] <;> omega
+  | dsSwizzle vdst addr_ offset =>
+      obtain ⟨h1, h2, h3⟩ := hok
+      unfold lowerCdna3InstrCdna3 at hl
+      injection hl with hw; subst hw
+      have ho0 := and_0xFF_lt_256 offset
+      have ho1 := and_0xFF_lt_256 (offset >>> 8)
+      cases hkind : (vdst.kind == .agpr) <;>
+        simp [Cdna3DecodedWord.WellFormed] <;> omega
   | vMfma m vdst srcA srcB accSrc =>
       obtain ⟨_, h1, hA, hB, hC⟩ := hok
       simp only [lowerCdna3InstrCdna3] at hl
@@ -4778,10 +4824,10 @@ theorem lowerCdna3InstrCdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       have h0 := encodeSrc512Spec_lt512 hs0
       unfold lowerCdna3InstrCdna3 at hl
       cases op with
-      | mov | exp =>
+      | mov | exp | frcp =>
           injection hl with hw; subst hw
           simp [Cdna3DecodedWord.WellFormed]; omega
-      | add | xor | and_ | shr | shl =>
+      | add | xor | and_ | shr | shl | fadd | fsub | fmul | fmax =>
           have h1 : (srcs[1]?.getD (GRegSpan.v 0)).base < 256 := hrest
           injection hl with hw; subst hw
           simp [Cdna3DecodedWord.WellFormed]; omega
@@ -4799,10 +4845,10 @@ theorem lowerCdna3InstrCdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       have h0 := encodeValuSrcSpec_lt512 hs0
       unfold lowerCdna3InstrCdna3 at hl
       cases op with
-      | mov | exp =>
+      | mov | exp | frcp =>
           injection hl with hw; subst hw
           simp [Cdna3DecodedWord.WellFormed]; omega
-      | add | xor | and_ | shr | shl =>
+      | add | xor | and_ | shr | shl | fadd | fsub | fmul | fmax =>
           have h1 := valuVsrc1_lt256 hrest
           injection hl with hw; subst hw
           simp [Cdna3DecodedWord.WellFormed]; omega

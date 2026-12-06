@@ -203,6 +203,11 @@ inductive GValuOp where
   | mulLo
   | lshlAdd
   | madU24
+  | fadd
+  | fsub
+  | fmul
+  | fmax
+  | frcp
   deriving Repr, DecidableEq, Inhabited
 
 /-- Structured GPU kernel statement AST shared by functional, cost, sync, layout, and CDNA3 views. -/
@@ -232,6 +237,7 @@ inductive GStmt where
       (swizzle : GSwizzle) (replays : Nat := 0)
   | ldsWrite (addrVgpr : Nat) (src : GRegSpan) (offset : Nat) (width : GWidth)
       (swizzle : GSwizzle) (replays : Nat := 0)
+  | dsSwizzle (dst : GRegSpan) (srcVgpr offset : Nat)
   | waitVm (k : Nat)
   | waitLgkm (k : Nat)
   | waitBoth (vm lgkm : Nat)
@@ -303,6 +309,8 @@ def atomicSbOpFor? (arch : String) : GStmt → Option SbOp
       some (.issueLgkm [addrVgpr] dst.toSbRegs true false)
   | .ldsWrite addrVgpr src _ _ _ _ =>
       some (.issueLgkm (addrVgpr :: src.toSbRegs) [] false true)
+  | .dsSwizzle dst srcVgpr _ =>
+      some (.issueLgkm [srcVgpr] dst.toSbRegs false false)
   | .waitVm k => some (.waitcnt k 65535)
   | .waitLgkm k => some (.waitcnt 65535 k)
   | .waitBoth vm lgkm => some (.waitcnt vm lgkm)
@@ -336,6 +344,7 @@ def maxVgprUsed : GStmt → Nat
   | .globalStore src vaddr .. => Nat.max src.maxVgprEnd (vaddr + 1)
   | .ldsRead dst addrVgpr .. => Nat.max dst.maxVgprEnd (addrVgpr + 1)
   | .ldsWrite addrVgpr src .. => Nat.max (addrVgpr + 1) src.maxVgprEnd
+  | .dsSwizzle dst srcVgpr _ => Nat.max dst.maxVgprEnd (srcVgpr + 1)
   | .ifScalar _ _ t e => Nat.max t.maxVgprUsed e.maxVgprUsed
   | .predSplit _ _ t e => Nat.max t.maxVgprUsed e.maxVgprUsed
   | .forRange _ _ _ _ body => body.maxVgprUsed
@@ -363,6 +372,7 @@ def maxAgprUsed : GStmt → Nat
   | .globalStore src .. => src.maxAgprEnd
   | .ldsRead dst .. => dst.maxAgprEnd
   | .ldsWrite _ src .. => src.maxAgprEnd
+  | .dsSwizzle dst .. => dst.maxAgprEnd
   | .ifScalar _ _ t e => Nat.max t.maxAgprUsed e.maxAgprUsed
   | .predSplit _ _ t e => Nat.max t.maxAgprUsed e.maxAgprUsed
   | .forRange _ _ _ _ body => body.maxAgprUsed
@@ -399,6 +409,7 @@ def maxSgprUsed : GStmt → Nat
   | .globalStore _ _ saddr .. => saddr + 2
   | .ldsRead dst .. => dst.maxSgprEnd
   | .ldsWrite _ src .. => src.maxSgprEnd
+  | .dsSwizzle dst .. => dst.maxSgprEnd
   | .ifScalar _ c t e => Nat.max (c + 1) (Nat.max t.maxSgprUsed e.maxSgprUsed)
   | .predSplit _ c t e => Nat.max (c + 1) (Nat.max t.maxSgprUsed e.maxSgprUsed)
   | .forRange _ iter lim _ body => Nat.max (iter + 1) (Nat.max (lim + 1) body.maxSgprUsed)

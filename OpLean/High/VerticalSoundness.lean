@@ -80,6 +80,7 @@ def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
   | .sLoad _ sdst sbase offset => sdst < 128 && sbase < 128 && offset < 2 ^ 21
   | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
+  | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .vWmma m vdst srcA srcB accSrc =>
       (rdna3WmmaOpcode? m).isSome && vdst.base < 256 &&
       checkGRegSpan512OkBool srcA && checkGRegSpan512OkBool srcB && checkGRegSpan512OkBool accSrc
@@ -87,8 +88,9 @@ def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
       dst.base < 256 &&
       checkGRegSpan512OkBool (srcs[0]?.getD (GRegSpan.v 0)) &&
       (match op with
-       | .mov | .exp => true
-       | .add | .xor | .and_ | .shr | .shl => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .mov | .exp | .frcp => true
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
@@ -97,8 +99,9 @@ def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
       dst.base < 256 &&
       checkGValuSrcOkBool (srcs[0]?.getD (.imm 0)) &&
       (match op with
-       | .mov | .exp => true
-       | .add | .xor | .and_ | .shr | .shl => checkValuVsrc1OkBool (srcs[1]?.getD (.imm 0))
+       | .mov | .exp | .frcp => true
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => checkValuVsrc1OkBool (srcs[1]?.getD (.imm 0))
        | .mulLo => checkGValuSrcOkBool (srcs[1]?.getD (.imm 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGValuSrcOkBool (srcs[1]?.getD (.imm 0)) &&
@@ -131,6 +134,7 @@ def checkCdna3InstrCdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
   | .sLoad _ sdst sbase offset => sdst < 128 && sbase < 128 && offset < 2 ^ 21
   | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
+  | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .vMfma m vdst srcA srcB accSrc =>
       (cdna3MfmaOpcode? m).isSome && vdst.base < 256 &&
       checkGRegSpan512OkBool srcA && checkGRegSpan512OkBool srcB && checkGRegSpan512OkBool accSrc
@@ -138,8 +142,9 @@ def checkCdna3InstrCdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
       dst.base < 256 &&
       checkGRegSpan512OkBool (srcs[0]?.getD (GRegSpan.v 0)) &&
       (match op with
-       | .mov | .exp => true
-       | .add | .xor | .and_ | .shr | .shl => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .mov | .exp | .frcp => true
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
@@ -148,8 +153,9 @@ def checkCdna3InstrCdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
       dst.base < 256 &&
       checkGValuSrcOkBool (srcs[0]?.getD (.imm 0)) &&
       (match op with
-       | .mov | .exp => true
-       | .add | .xor | .and_ | .shr | .shl => checkValuVsrc1OkBool (srcs[1]?.getD (.imm 0))
+       | .mov | .exp | .frcp => true
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => checkValuVsrc1OkBool (srcs[1]?.getD (.imm 0))
        | .mulLo => checkGValuSrcOkBool (srcs[1]?.getD (.imm 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGValuSrcOkBool (srcs[1]?.getD (.imm 0)) &&
@@ -194,6 +200,9 @@ theorem checkCdna3InstrRdna3OkBool_sound (tbl : List (Nat × Nat)) (pc : Nat) (i
       simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
   | dsRead _ vdst addr_ offset | dsWrite _ vdst addr_ offset =>
+      simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
+      exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
+  | dsSwizzle vdst addr_ offset =>
       simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
   | vWmma m vdst srcA srcB accSrc =>
@@ -299,6 +308,9 @@ theorem checkCdna3InstrCdna3OkBool_sound (tbl : List (Nat × Nat)) (pc : Nat) (i
   | dsRead _ vdst addr_ offset | dsWrite _ vdst addr_ offset =>
       simp only [checkCdna3InstrCdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
+  | dsSwizzle vdst addr_ offset =>
+      simp only [checkCdna3InstrCdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
+      exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
   | vMfma m vdst srcA srcB accSrc =>
       simp only [checkCdna3InstrCdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       rcases h with ⟨⟨⟨⟨hm, hvd⟩, hA⟩, hB⟩, hC⟩
@@ -395,12 +407,133 @@ def checkBlocksRdna3OkBool (tbl : List (Nat × Nat)) : Nat → List Cdna3Block �
         | none => false
       else false
 
+private theorem encodeBranchSimm16_isSome_of_bounds {pc target : Nat}
+    (hpc4 : pc % 4 = 0) (ht4 : target % 4 = 0)
+    (hpc : pc < 131072) (ht : target < 131072) :
+    (encodeBranchSimm16 pc target).isSome = true := by
+  unfold encodeBranchSimm16
+  dsimp only
+  split_ifs <;> simp_all <;> omega
+
+/-- O(1) constructor-only RDNA3 instruction byte-size lookup avoiding full word allocation. -/
+def rdna3InstrByteSizeFast : Cdna3Instr → Option Nat
+  | .bufferLoad .. | .bufferLoadLds .. | .bufferStore .. | .vMfma .. => none
+  | .globalLoad .. | .globalStore .. | .sLoad .. | .dsRead .. | .dsWrite .. | .dsSwizzle .. => some 8
+  | .vWmma m .. => if (rdna3WmmaOpcode? m).isSome then some 8 else none
+  | .vAlu op .. | .vAluOp op .. =>
+      match op with
+      | .mov | .exp | .frcp | .add | .fadd | .fsub | .fmul | .fmax
+      | .xor | .and_ | .shr | .shl => some 4
+      | .mulLo | .fma | .perm | .lshlAdd | .madU24 => some 8
+  | .sMovB32 .. | .sMovkI32 .. | .sAddU32 .. | .sAddImm1U32 .. | .sAddImmU32 ..
+  | .sSubU32 .. | .sMulI32 .. | .sLshlB32 .. | .sCmpLtU32 .. | .sCmpLgZeroU32 ..
+  | .sCbranchScc1 .. | .sCbranchScc0 .. | .sBranch ..
+  | .sWaitcnt .. | .sWaitcntVscnt .. | .sBarrier | .sEndpgm | .sNop => some 4
+
+private theorem rdna3InstrByteSizeFast_eq (ins : Cdna3Instr) :
+    rdna3InstrByteSizeFast ins = rdna3InstrByteSize ins := by
+  cases ins <;> simp [rdna3InstrByteSizeFast, rdna3InstrByteSize, lowerCdna3InstrRdna3, Rdna3DecodedWord.byteSize] <;>
+    first
+    | simp [encodeBranchSimm16]
+    | (rename_i m _ _ _ _; cases rdna3WmmaOpcode? m <;> rfl)
+    | (rename_i op _ _; cases op <;> rfl)
+
+private theorem rdna3InstrByteSizeFast_mod4 {ins : Cdna3Instr} {sz : Nat}
+    (h : rdna3InstrByteSizeFast ins = some sz) : sz % 4 = 0 ∧ 0 < sz := by
+  cases ins <;> simp [rdna3InstrByteSizeFast] at h <;>
+    first
+    | (subst h; decide)
+    | (rcases h with ⟨_, rfl⟩; decide)
+    | (rename_i op _ _; cases op <;> simp at h <;> subst h <;> decide)
+
+private theorem lowerCdna3InstrRdna3_byteSize {pc : Nat} {tp? : Option Nat}
+    {ins : Cdna3Instr} {w : Rdna3DecodedWord}
+    (h : lowerCdna3InstrRdna3 pc tp? ins = some w) :
+    rdna3InstrByteSizeFast ins = some w.byteSize := by
+  cases ins <;> simp [lowerCdna3InstrRdna3] at h <;>
+    first
+    | (subst h; rfl)
+    | (rcases h with ⟨_, hop, rfl⟩; simp [rdna3InstrByteSizeFast, hop, Rdna3DecodedWord.byteSize])
+    | (rename_i op _ _; cases op <;> simp at h <;> subst h <;> rfl)
+    | (cases tp? with
+       | none => simp at h
+       | some _ => simp only [Option.bind_some, Option.map_eq_some_iff] at h; rcases h with ⟨_, _, rfl⟩; rfl)
+
+/-- O(1) instruction encodability check independent of branch-target offset table. -/
+def checkCdna3InstrRdna3Linear : Cdna3Instr → Bool
+  | .bufferLoad .. | .bufferLoadLds .. | .bufferStore .. | .vMfma .. => false
+  | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 && vaddr < 256 && saddr < 128
+  | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 && vaddr < 256 && saddr < 128
+  | .sLoad _ sdst sbase offset => sdst < 128 && sbase < 128 && offset < 2 ^ 21
+  | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
+  | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
+  | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
+  | .vWmma m vdst srcA srcB accSrc =>
+      (rdna3WmmaOpcode? m).isSome && vdst.base < 256 &&
+      checkGRegSpan512OkBool srcA && checkGRegSpan512OkBool srcB && checkGRegSpan512OkBool accSrc
+  | .vAlu op dst srcs =>
+      dst.base < 256 &&
+      checkGRegSpan512OkBool (srcs[0]?.getD (GRegSpan.v 0)) &&
+      (match op with
+       | .mov | .exp | .frcp => true
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
+       | .fma | .perm | .lshlAdd | .madU24 =>
+           checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
+           checkGRegSpan512OkBool (srcs[2]?.getD (GRegSpan.v 0)))
+  | .vAluOp op dst srcs =>
+      dst.base < 256 &&
+      checkGValuSrcOkBool (srcs[0]?.getD (.imm 0)) &&
+      (match op with
+       | .mov | .exp | .frcp => true
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax => checkValuVsrc1OkBool (srcs[1]?.getD (.imm 0))
+       | .mulLo => checkGValuSrcOkBool (srcs[1]?.getD (.imm 0))
+       | .fma | .perm | .lshlAdd | .madU24 =>
+           checkGValuSrcOkBool (srcs[1]?.getD (.imm 0)) &&
+           checkGValuSrcOkBool (srcs[2]?.getD (.imm 0)))
+  | .sMovB32 dst src0 => dst < 128 && src0 < 256
+  | .sMovkI32 dst _ => dst < 128
+  | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
+      dst < 128 && src0 < 256 && src1 < 256
+  | .sAddImm1U32 dst src0 => dst < 128 && src0 < 256
+  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 && src0 < 256 && imm < 128
+  | .sCmpLtU32 src0 src1 => src0 < 256 && src1 < 256
+  | .sCmpLgZeroU32 src0 => src0 < 256
+  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => true
+  | .sWaitcnt _ _ | .sWaitcntVscnt _ | .sBarrier | .sEndpgm | .sNop => true
+
+def checkInstrsLinearRdna3 (pc maxTgt : Nat) : List Cdna3Instr → Option (Nat × Nat)
+  | [] => some (pc, maxTgt)
+  | ins :: rest =>
+      if checkCdna3InstrRdna3Linear ins then
+        let maxTgt' := match branchTargetId? ins with
+          | some tgt => max maxTgt (tgt + 1)
+          | none => maxTgt
+        match rdna3InstrByteSizeFast ins with
+        | some sz => checkInstrsLinearRdna3 (pc + sz) maxTgt' rest
+        | none => none
+      else none
+
+def checkBlocksLinearRdna3 (nextId pc maxTgt : Nat) : List Cdna3Block → Option (Nat × Nat)
+  | [] => if maxTgt ≤ nextId && pc < 131072 then some (nextId, pc) else none
+  | blk :: rest =>
+      if blk.id == nextId then
+        match checkInstrsLinearRdna3 pc maxTgt blk.instrs with
+        | some (pcNext, maxTgt') => checkBlocksLinearRdna3 (nextId + 1) pcNext maxTgt' rest
+        | none => none
+      else none
+
 def checkProgramRdna3EncodeBool (prog : Cdna3Program) : Bool :=
-  match computeBlockPcsPure rdna3InstrByteSize prog.blocks with
-  | some tbl =>
-      checkBlocksRdna3OkBool tbl 0 prog.blocks &&
-      (lowerBlocksRdna3 tbl 0 prog.blocks).isSome
-  | none => false
+  match checkBlocksLinearRdna3 0 0 0 prog.blocks with
+  | some _ => true
+  | none =>
+      match computeBlockPcsPure rdna3InstrByteSize prog.blocks with
+      | some tbl =>
+          checkBlocksRdna3OkBool tbl 0 prog.blocks &&
+          (lowerBlocksRdna3 tbl 0 prog.blocks).isSome
+      | none => false
 
 def checkInstrsCdna3OkBool (tbl : List (Nat × Nat)) : Nat → List Cdna3Instr → Bool
   | _, [] => true
@@ -529,6 +662,173 @@ private theorem checkBlocksCdna3OkBool_sound (tbl : List (Nat × Nat)) (pc : Nat
         exact ih pcNext h
       · cases h
 
+private theorem checkInstrsLinearRdna3_info (pc maxTgt : Nat) (instrs : List Cdna3Instr)
+    {pcEnd maxTgt' : Nat} (h : checkInstrsLinearRdna3 pc maxTgt instrs = some (pcEnd, maxTgt')) :
+    maxTgt ≤ maxTgt' ∧
+    ∃ sz, instrListByteSize rdna3InstrByteSizeFast instrs = some sz ∧ pcEnd = pc + sz ∧ sz % 4 = 0 := by
+  induction instrs generalizing pc maxTgt with
+  | nil =>
+      simp [checkInstrsLinearRdna3] at h
+      rcases h with ⟨rfl, rfl⟩
+      exact ⟨le_rfl, 0, rfl, rfl, rfl⟩
+  | cons ins rest ih =>
+      unfold checkInstrsLinearRdna3 at h
+      split at h
+      · next hLin =>
+        dsimp only at h
+        cases hsz : rdna3InstrByteSizeFast ins with
+        | none => simp [hsz] at h
+        | some sz =>
+            simp only [hsz] at h
+            obtain ⟨hMax, sr, hSr, hPcEnd, hSr4⟩ := ih _ _ h
+            obtain ⟨hSz4, _⟩ := rdna3InstrByteSizeFast_mod4 hsz
+            refine ⟨le_trans ?_ hMax, sz + sr, ?_, ?_, ?_⟩
+            · cases branchTargetId? ins <;> simp [Nat.le_max_left]
+            · simp [instrListByteSize, hsz, hSr]
+            · omega
+            · omega
+      · cases h
+
+private theorem checkBlocksLinearRdna3_info (nextId pc maxTgt : Nat) (blks : List Cdna3Block)
+    {totalIds totalPc : Nat} (h : checkBlocksLinearRdna3 nextId pc maxTgt blks = some (totalIds, totalPc))
+    (hpc4 : pc % 4 = 0) :
+    maxTgt ≤ totalIds ∧ totalPc < 131072 ∧ pc ≤ totalPc ∧
+    ∃ tbl, computeBlockPcsAux rdna3InstrByteSizeFast pc blks = some tbl ∧
+      ∀ tgt, nextId ≤ tgt → tgt < totalIds →
+        ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp % 4 = 0 ∧ tp < 131072 := by
+  induction blks generalizing nextId pc maxTgt with
+  | nil =>
+      unfold checkBlocksLinearRdna3 at h
+      split at h
+      · next hBnd =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hBnd
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨rfl, rfl⟩
+        exact ⟨hBnd.1, hBnd.2, le_rfl, [], rfl, fun tgt h1 h2 => by omega⟩
+      · cases h
+  | cons blk rest ih =>
+      unfold checkBlocksLinearRdna3 at h
+      split at h
+      · next hId =>
+        simp only [beq_iff_eq] at hId
+        cases hIns : checkInstrsLinearRdna3 pc maxTgt blk.instrs with
+        | none => simp [hIns] at h
+        | some res =>
+            rcases res with ⟨pcNext, maxTgt'⟩
+            simp only [hIns] at h
+            obtain ⟨hMax', sz, hSz, hPcNext, hSz4⟩ := checkInstrsLinearRdna3_info pc maxTgt blk.instrs hIns
+            have hNext4 : pcNext % 4 = 0 := by omega
+            obtain ⟨hTotMax, hTotPc, hPcLe, tblTail, hTblTail, hLookupTail⟩ :=
+              ih (nextId + 1) pcNext maxTgt' h hNext4
+            have hTgtMax : maxTgt ≤ totalIds := le_trans hMax' hTotMax
+            have hPcLeTot : pc ≤ totalPc := by omega
+            refine ⟨hTgtMax, hTotPc, hPcLeTot, (blk.id, pc) :: tblTail, ?_, ?_⟩
+            · simp [computeBlockPcsAux, hSz, ← hPcNext, hTblTail]
+            · intro tgt h1 h2
+              by_cases ht : tgt = nextId
+              · subst ht
+                refine ⟨pc, ?_, hpc4, by omega⟩
+                simp [lookupBlockPc, hId]
+              · obtain ⟨tp, hLk, hTp4, hTpB⟩ := hLookupTail tgt (by omega) h2
+                refine ⟨tp, ?_, hTp4, hTpB⟩
+                simp [lookupBlockPc, hId, show (nextId == tgt) = false by simp [beq_iff_eq]; omega]
+                exact hLk
+      · cases h
+
+private theorem checkCdna3InstrRdna3Linear_imp_okBool (tbl : List (Nat × Nat)) (totalIds pc : Nat)
+    (ins : Cdna3Instr)
+    (hTbl : ∀ tgt, tgt < totalIds → ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp % 4 = 0 ∧ tp < 131072)
+    (hpc4 : pc % 4 = 0) (hpc : pc < 131072)
+    (hLin : checkCdna3InstrRdna3Linear ins = true)
+    (hTgt : ∀ tgt, branchTargetId? ins = some tgt → tgt < totalIds) :
+    checkCdna3InstrRdna3OkBool tbl pc ins = true := by
+  cases ins with
+  | sCbranchScc1 tgt =>
+      have hLt : tgt < totalIds := hTgt tgt rfl
+      obtain ⟨tp, hLk, hTp4, hTpB⟩ := hTbl tgt hLt
+      simp [checkCdna3InstrRdna3OkBool, hLk, encodeBranchSimm16_isSome_of_bounds hpc4 hTp4 hpc hTpB]
+  | sCbranchScc0 tgt =>
+      have hLt : tgt < totalIds := hTgt tgt rfl
+      obtain ⟨tp, hLk, hTp4, hTpB⟩ := hTbl tgt hLt
+      simp [checkCdna3InstrRdna3OkBool, hLk, encodeBranchSimm16_isSome_of_bounds hpc4 hTp4 hpc hTpB]
+  | sBranch tgt =>
+      have hLt : tgt < totalIds := hTgt tgt rfl
+      obtain ⟨tp, hLk, hTp4, hTpB⟩ := hTbl tgt hLt
+      simp [checkCdna3InstrRdna3OkBool, hLk, encodeBranchSimm16_isSome_of_bounds hpc4 hTp4 hpc hTpB]
+  | _ => exact hLin
+
+private theorem checkInstrsLinearRdna3_sound (tbl : List (Nat × Nat)) (totalIds : Nat)
+    (hTbl : ∀ tgt, tgt < totalIds → ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp % 4 = 0 ∧ tp < 131072)
+    (pc maxTgt : Nat) (instrs : List Cdna3Instr) {pcEnd maxTgt' : Nat}
+    (hpc4 : pc % 4 = 0) (hEnd : pcEnd < 131072) (hMax : maxTgt' ≤ totalIds)
+    (h : checkInstrsLinearRdna3 pc maxTgt instrs = some (pcEnd, maxTgt')) :
+    InstrsRdna3Ok tbl pc instrs ∧ ∃ ws, lowerInstrsRdna3 tbl pc instrs = some (ws, pcEnd) := by
+  induction instrs generalizing pc maxTgt with
+  | nil =>
+      simp [checkInstrsLinearRdna3] at h
+      rcases h with ⟨rfl, _⟩
+      exact ⟨trivial, [], rfl⟩
+  | cons ins rest ih =>
+      unfold checkInstrsLinearRdna3 at h
+      split at h
+      · next hLin =>
+        dsimp only at h
+        cases hsz : rdna3InstrByteSizeFast ins with
+        | none => simp [hsz] at h
+        | some sz =>
+            simp only [hsz] at h
+            obtain ⟨hMaxRest, szR, hSzR, hPcEnd, hSr4⟩ := checkInstrsLinearRdna3_info _ _ rest h
+            obtain ⟨hSz4, hSzPos⟩ := rdna3InstrByteSizeFast_mod4 hsz
+            have hTgt : ∀ tgt, branchTargetId? ins = some tgt → tgt < totalIds := by
+              intro tgt ht
+              have hLe : tgt + 1 ≤ match branchTargetId? ins with | some t => max maxTgt (t + 1) | none => maxTgt := by
+                simp [ht, Nat.le_max_right]
+              omega
+            have hOkBool := checkCdna3InstrRdna3Linear_imp_okBool tbl totalIds pc ins hTbl
+              hpc4 (by omega) hLin hTgt
+            obtain ⟨tp?, w₀, htp, hOk, hLw⟩ := checkCdna3InstrRdna3OkBool_sound tbl pc ins hOkBool
+            have hWsz : w₀.byteSize = sz := by
+              have hb := lowerCdna3InstrRdna3_byteSize hLw
+              rw [hsz] at hb
+              exact Option.some.inj hb.symm
+            obtain ⟨hRestOk, wsRest, hRestLw⟩ := ih (pc + sz) _ (by omega) h
+            refine ⟨⟨tp?, w₀, htp, hOk, hLw, hWsz ▸ hRestOk⟩, w₀ :: wsRest, ?_⟩
+            unfold lowerInstrsRdna3
+            cases hbr : branchTargetId? ins <;> rw [hbr] at htp
+            · subst htp; simp [hLw, hWsz, hRestLw]
+            · obtain ⟨tp, hlk, hEq⟩ := htp
+              subst hEq; simp [hlk, hLw, hWsz, hRestLw]
+      · cases h
+
+private theorem checkBlocksLinearRdna3_sound (tbl : List (Nat × Nat)) (totalIds : Nat)
+    (hTbl : ∀ tgt, tgt < totalIds → ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp % 4 = 0 ∧ tp < 131072)
+    (nextId pc maxTgt : Nat) (blks : List Cdna3Block) {totalPc : Nat}
+    (hpc4 : pc % 4 = 0)
+    (h : checkBlocksLinearRdna3 nextId pc maxTgt blks = some (totalIds, totalPc)) :
+    BlocksRdna3Ok tbl pc blks ∧ ∃ ws offs, lowerBlocksRdna3 tbl pc blks = some (ws, offs) := by
+  induction blks generalizing nextId pc maxTgt with
+  | nil =>
+      exact ⟨trivial, [], [], rfl⟩
+  | cons blk rest ih =>
+      unfold checkBlocksLinearRdna3 at h
+      split at h
+      · next _ =>
+        cases hIns : checkInstrsLinearRdna3 pc maxTgt blk.instrs with
+        | none => simp [hIns] at h
+        | some res =>
+            rcases res with ⟨pcNext, maxTgt'⟩
+            simp only [hIns] at h
+            obtain ⟨_, sz, _, hPcNext, hSz4⟩ := checkInstrsLinearRdna3_info pc maxTgt blk.instrs hIns
+            have hNext4 : pcNext % 4 = 0 := by omega
+            obtain ⟨hTotMax, hTotPc, hPcLe, _, _, _⟩ :=
+              checkBlocksLinearRdna3_info (nextId + 1) pcNext maxTgt' rest h hNext4
+            obtain ⟨hInsOk, ws1, hInsLw⟩ := checkInstrsLinearRdna3_sound tbl totalIds hTbl pc maxTgt
+              blk.instrs hpc4 (by omega) hTotMax hIns
+            obtain ⟨hRestOk, ws2, offs2, hRestLw⟩ := ih (nextId + 1) pcNext maxTgt' hNext4 h
+            refine ⟨⟨hInsOk, by rw [hInsLw]; exact hRestOk⟩, ws1 ++ ws2, (blk.label, pc) :: offs2, ?_⟩
+            simp [lowerBlocksRdna3, hInsLw, hRestLw]
+      · cases h
+
 /-- Whole-program RDNA3 encoding soundness: `checkProgramRdna3EncodeBool prog = true` proves
 `encodeProgramRdna3Verified prog = some (bs, ws, offs)` and stream decode recovery
 `decodeRdna3Stream bs = some ws`. -/
@@ -539,18 +839,38 @@ theorem checkProgramRdna3EncodeBool_sound (prog : Cdna3Program)
       decodeRdna3Stream bs = some ws ∧
       (∀ w ∈ ws, w.WellFormed) := by
   unfold checkProgramRdna3EncodeBool at h
-  cases htbl : computeBlockPcsPure rdna3InstrByteSize prog.blocks with
-  | none => simp [htbl] at h
-  | some tbl =>
-      simp only [htbl, Bool.and_eq_true] at h
-      obtain ⟨hblks, hsome⟩ := h
-      obtain ⟨⟨ws, offs⟩, hlo⟩ := isSome_eq_exists hsome
-      have hok := checkBlocksRdna3OkBool_sound tbl 0 prog.blocks hblks
+  cases hLin : checkBlocksLinearRdna3 0 0 0 prog.blocks with
+  | some res =>
+      rcases res with ⟨totalIds, totalPc⟩
+      obtain ⟨_, _, _, tbl, htblFast, hLookup⟩ :=
+        checkBlocksLinearRdna3_info 0 0 0 prog.blocks hLin (by decide)
+      have hSzEq : rdna3InstrByteSizeFast = rdna3InstrByteSize := funext rdna3InstrByteSizeFast_eq
+      have htbl : computeBlockPcsPure rdna3InstrByteSize prog.blocks = some tbl := by
+        simpa [computeBlockPcsPure, hSzEq] using htblFast
+      have hTblAll : ∀ tgt, tgt < totalIds →
+          ∃ tp, lookupBlockPc tbl tgt = some tp ∧ tp % 4 = 0 ∧ tp < 131072 :=
+        fun tgt ht => hLookup tgt (Nat.zero_le _) ht
+      obtain ⟨hok, ws, offs, hlo⟩ :=
+        checkBlocksLinearRdna3_sound tbl totalIds hTblAll 0 0 0 prog.blocks (by decide) hLin
       have hwf := lowerBlocksRdna3_wf tbl 0 prog.blocks hok hlo
       have hEnc : encodeProgramRdna3Verified prog = some (encodeWordsRdna3 ws, ws, offs) := by
         simp [encodeProgramRdna3Verified, htbl, hlo]
       exact ⟨encodeWordsRdna3 ws, ws, offs, hEnc,
         encodeProgramRdna3Verified_ok_sound prog htbl hok hEnc, hwf⟩
+  | none =>
+      simp only [hLin] at h
+      cases htbl : computeBlockPcsPure rdna3InstrByteSize prog.blocks with
+      | none => simp [htbl] at h
+      | some tbl =>
+          simp only [htbl, Bool.and_eq_true] at h
+          obtain ⟨hblks, hsome⟩ := h
+          obtain ⟨⟨ws, offs⟩, hlo⟩ := isSome_eq_exists hsome
+          have hok := checkBlocksRdna3OkBool_sound tbl 0 prog.blocks hblks
+          have hwf := lowerBlocksRdna3_wf tbl 0 prog.blocks hok hlo
+          have hEnc : encodeProgramRdna3Verified prog = some (encodeWordsRdna3 ws, ws, offs) := by
+            simp [encodeProgramRdna3Verified, htbl, hlo]
+          exact ⟨encodeWordsRdna3 ws, ws, offs, hEnc,
+            encodeProgramRdna3Verified_ok_sound prog htbl hok hEnc, hwf⟩
 
 /-- Whole-program CDNA3 encoding soundness: `checkProgramCdna3EncodeBool prog = true` proves
 `encodeProgramCdna3Verified prog = some (bs, ws, offs)` and stream decode recovery

@@ -32,6 +32,7 @@ inductive Cdna3Instr where
   | sLoad (count sdst sbase offset : Nat)
   | dsRead (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
   | dsWrite (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
+  | dsSwizzle (vdst : GRegSpan) (addr offset : Nat)
   | vMfma (mnemonic : String) (vdst srcA srcB accSrc : GRegSpan)
   | vWmma (mnemonic : String) (vdst srcA srcB accSrc : GRegSpan)
   | vAlu (op : GValuOp) (dst : GRegSpan) (srcs : List GRegSpan)
@@ -71,6 +72,11 @@ def valuMnemonic : GValuOp → String
   | .mulLo => "v_mul_lo_u32"
   | .lshlAdd => "v_lshl_add_u32"
   | .madU24 => "v_mad_u32_u24"
+  | .fadd => "v_add_f32"
+  | .fsub => "v_sub_f32"
+  | .fmul => "v_mul_f32"
+  | .fmax => "v_max_f32"
+  | .frcp => "v_rcp_f32"
 
 /-- Official GPUOpen CDNA3 instruction mnemonic. -/
 def mnemonic : Cdna3Instr → String
@@ -98,6 +104,7 @@ def mnemonic : Cdna3Instr → String
   | .dsWrite .b32 .. => "ds_write_b32"
   | .dsWrite .b64 .. => "ds_write_b64"
   | .dsWrite .b128 .. => "ds_write_b128"
+  | .dsSwizzle .. => "ds_swizzle_b32"
   | .vMfma m .. => m
   | .vWmma m .. => m
   | .vAlu op .. => valuMnemonic op
@@ -170,6 +177,8 @@ def toSbOpFor (arch : String) : Cdna3Instr → SbOp
       .issueLgkm [addr] vdst.toSbRegs true false
   | .dsWrite _ addr src _ =>
       .issueLgkm (addr :: src.toSbRegs) [] false true
+  | .dsSwizzle vdst addr _ =>
+      .issueLgkm [addr] vdst.toSbRegs false false
   | .vMfma _ vdst srcA srcB accSrc =>
       .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
   | .vWmma _ vdst srcA srcB accSrc =>
@@ -261,6 +270,8 @@ def compileAtomicInstr? : GStmt → Option Cdna3Instr
       some (.dsRead width dst addrVgpr offset)
   | .ldsWrite addrVgpr src offset width _ _ =>
       some (.dsWrite width addrVgpr src offset)
+  | .dsSwizzle dst srcVgpr offset =>
+      some (.dsSwizzle dst srcVgpr offset)
   | .waitVm k => some (.sWaitcnt k 65535)
   | .waitLgkm k => some (.sWaitcnt 65535 k)
   | .waitBoth vm lgkm => some (.sWaitcnt vm lgkm)
@@ -308,6 +319,8 @@ theorem compileAtomicInstr?_sound_for (arch : String) (s : GStmt) (op : SbOp)
   | ldsRead dst addr off width _ _ =>
       simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | ldsWrite addr src off width _ _ =>
+      simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
+  | dsSwizzle dst addr off =>
       simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | waitVm k =>
       simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩

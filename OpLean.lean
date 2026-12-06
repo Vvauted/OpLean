@@ -92,3 +92,6 @@ public import OpLean.High.MultiWaveGemmCert
 public import OpLean.High.MultiWaveGemmFastDefs
 public import OpLean.High.MultiWaveGemmFast
 public import OpLean.High.MultiWaveGemmFastCert
+public import OpLean.High.FlashAttentionRdna3Defs
+public import OpLean.High.FlashAttentionRdna3
+public import OpLean.High.FlashAttentionRdna3Cert

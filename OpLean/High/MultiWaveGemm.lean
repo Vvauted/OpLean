@@ -375,12 +375,14 @@ private lemma mw_storeSubTile_step {NW : Nat} {hk : HKernel}
             C = 16 * (NW * wgX + waveGridCol w.val lay) + c) →
           ptrC + BitVec.ofNat 64 (4 * (R * N + C)) ≠ a) →
         stF.hbm a = hbmInit a) →
-      Q stF) :
+      Q stF)
+    (hRowMode : lay.rowMode = .byWg := by rfl) :
     HWgMatrixExecWP hk NW (.storeMatrixTile acc 2 1 32 32 .b32 lay) st Q := by
-  refine HWgMatrixExecWP.storeMatrixTile acc 2 1 32 32 .b32 lay st
-    ⟨by simpa [hWgX, hU32N] using hColBound,
-     by simpa [hWgY, hWgX, hU32N] using hBound,
-     hCont _ hWgX hWgY hPtrC rfl rfl ?_ ?_⟩
+  refine HWgMatrixExecWP.storeMatrixTile acc 2 1 32 32 .b32 lay st ?_
+  rw [hRowMode]
+  refine ⟨by simpa [hWgX, hU32N] using hColBound,
+    by simpa [hWgY, hWgX, hU32N] using hBound,
+    hCont _ hWgX hWgY hPtrC rfl rfl ?_ ?_⟩
   · intro R C hRC hCN hCB
     dsimp only
     rcases hRC with hW | ⟨w, r, c, hr, hc, rfl, rfl⟩

@@ -502,7 +502,7 @@ private lemma stmtCost_takeSeqWith (env : String → Nat) (n : Nat) (s tail : GS
 private def stmtEnvFree : GStmt → Bool
   | .skip | .comment _ | .letScalar .. | .sLoad .. | .valu .. | .valuOp ..
   | .mfma .. | .wmma .. | .hbmLoad .. | .hbmLoadToLds .. | .hbmStore ..
-  | .globalLoad .. | .globalStore .. | .ldsRead .. | .ldsWrite ..
+  | .globalLoad .. | .globalStore .. | .ldsRead .. | .ldsWrite .. | .dsSwizzle ..
   | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => true
   | .seq s₁ s₂ | .ifScalar _ _ s₁ s₂ | .predSplit _ _ s₁ s₂ =>
       stmtEnvFree s₁ && stmtEnvFree s₂
@@ -526,7 +526,7 @@ private lemma stmtCost_envFree (env : String → Nat) :
   | .ctaGrid .., h => by simp [stmtEnvFree] at h
   | .skip, _ | .comment _, _ | .letScalar .., _ | .sLoad .., _ | .valu .., _ | .valuOp .., _
   | .mfma .., _ | .wmma .., _ | .hbmLoad .., _ | .hbmLoadToLds .., _ | .hbmStore .., _
-  | .globalLoad .., _ | .globalStore .., _ | .ldsRead .., _ | .ldsWrite .., _
+  | .globalLoad .., _ | .globalStore .., _ | .ldsRead .., _ | .ldsWrite .., _ | .dsSwizzle .., _
   | .waitVm _, _ | .waitLgkm _, _ | .waitBoth .., _ | .waitVs _, _ | .barrier, _ => rfl
 
 /-- Verified resource, alignment, swizzle, and operand-encoding safety for `gfx1100` Wave32 WMMA. -/

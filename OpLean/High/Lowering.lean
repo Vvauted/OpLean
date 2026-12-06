@@ -106,16 +106,22 @@ def lowerMapOp : HMapOp → GValuOp
   | .fma => .fma
   | .exp => .exp
   | .xor => .xor
+  | .fadd => .fadd
+  | .fsub => .fsub
+  | .fmul => .fmul
+  | .fmax => .fmax
+  | .frcp => .frcp
+  | .perm => .perm
 
 def padMapSrcs (op : HMapOp) (srcs : List GRegSpan) : List GRegSpan :=
   let fallback := GRegSpan.v 8 1
   let s0 := srcs.headD fallback
   match op with
-  | .mov | .exp => if srcs.length ≥ 1 then srcs else [s0]
-  | .add | .mul | .xor =>
+  | .mov | .exp | .frcp => if srcs.length ≥ 1 then srcs else [s0]
+  | .add | .mul | .xor | .fadd | .fsub | .fmul | .fmax =>
       let s1 := (srcs.drop 1).headD s0
       if srcs.length ≥ 2 then srcs else [s0, s1]
-  | .fma =>
+  | .fma | .perm =>
       let s1 := (srcs.drop 1).headD s0
       let s2 := (srcs.drop 2).headD s1
       if srcs.length ≥ 3 then srcs else [s0, s1, s2]
@@ -276,9 +282,25 @@ def emitMatrixTileAddrSpec (layout : MatrixTileSpec)
             (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v 4 1)] 0)))))))
     .seq sRow (.seq sKCol (.seq sByte vByte))
   else
+    let hpSgpr := fun hp => 20 + hp % 16
     let sRow :=
-      .seq (.letScalar 36 (.shl (Nat.log2 layout.ctaTileWaves + layout.rowShift)) wgSgpr 0)
-           (.letScalar 36 .mul 36 ldSgpr)
+      match layout.rowMode with
+      | .byWg =>
+          .seq (.letScalar 36 (.shl (Nat.log2 layout.ctaTileWaves + layout.rowShift)) wgSgpr 0)
+               (.letScalar 36 .mul 36 ldSgpr)
+      | .batchedWgY hp =>
+          .seq (.letScalar 36 (.shl (Nat.log2 layout.ctaTileWaves + layout.rowShift)) 3 0)
+          (.seq (.letScalar 38 .mul 2 (hpSgpr hp))
+          (.seq (.letScalar 36 .add 36 38)
+                (.letScalar 36 .mul 36 ldSgpr)))
+      | .batchedLoop hp =>
+          .seq (.letScalar 36 (.shl (Nat.log2 layout.ctaTileWaves + layout.rowShift)) (physLoopIterSgpr iterId) 0)
+          (.seq (.letScalar 38 .mul 2 (hpSgpr hp))
+          (.seq (.letScalar 36 .add 36 38)
+                (.letScalar 36 .mul 36 ldSgpr)))
+      | .batchedZero hp =>
+          .seq (.letScalar 36 .mul 2 (hpSgpr hp))
+               (.letScalar 36 .mul 36 ldSgpr)
     let vByte :=
       .seq (.valuOp (GRegSpan.v 7 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
       (.seq (.valuOp (GRegSpan.v 7 1) .shl [.imm layout.rowShift, .reg (GRegSpan.v 7 1)] 0)
@@ -317,11 +339,19 @@ def emitMatrixStoreAddrSpec (layout : MatrixTileSpec) (ldParamId : Nat) : GStmt 
   else
     let ctaShift := Nat.log2 layout.ctaTileWaves
     let sBase :=
-      .seq (.letScalar 36 (.shl (ctaShift + layout.rowShift)) 3 0)
-      (.seq (.letScalar 36 .mul 36 ldSgpr)
-      (.seq (.letScalar 37 (.shl (ctaShift + layout.colShift)) 2 0)
-      (.seq (.letScalar 36 .add 36 37)
-            (.letScalar 36 (.shl layout.elemByteShift) 36 0))))
+      match layout.rowMode with
+      | .byWg =>
+          .seq (.letScalar 36 (.shl (ctaShift + layout.rowShift)) 3 0)
+          (.seq (.letScalar 36 .mul 36 ldSgpr)
+          (.seq (.letScalar 37 (.shl (ctaShift + layout.colShift)) 2 0)
+          (.seq (.letScalar 36 .add 36 37)
+                (.letScalar 36 (.shl layout.elemByteShift) 36 0))))
+      | .batchedWgY hp | .batchedLoop hp | .batchedZero hp =>
+          .seq (.letScalar 36 (.shl (ctaShift + layout.rowShift)) 3 0)
+          (.seq (.letScalar 38 .mul 2 (20 + hp % 16))
+          (.seq (.letScalar 36 .add 36 38)
+          (.seq (.letScalar 36 .mul 36 ldSgpr)
+                (.letScalar 36 (.shl layout.elemByteShift) 36 0))))
     let addSubRow :=
       if layout.subTileRow == 0 then .skip
       else .valuOp (GRegSpan.v 6 1) .add [.imm layout.subTileRow, .reg (GRegSpan.v 6 1)] 0
@@ -619,6 +649,89 @@ def lowerTileTailStore (arch : String) (ctaThreads : Nat) (tensors : List Tensor
           (.predSplit "tail_store_split" 83 partialPath fastPath)))
   .seq sBase (.seq sHasTail (.predSplit "tail_store_nonempty" 83 nonEmptyPath .skip))
 
+/-- Lowers an elementwise tile source operand `HTileSrc` at dword offset `ele`. -/
+def lowerTileSrc (arch : String) (src : HTileSrc) (ele : Nat) : GValuSrc :=
+  match src with
+  | .reg tr => .reg (GRegSpan.v ((physTileReg arch tr).base + ele) 1)
+  | .u32Param paramId => .reg (GRegSpan.s (20 + paramId % 16) 1)
+  | .negInf => .reg (GRegSpan.s 38 1)
+
+def emitTileMapElemAux (arch : String) (dstBase : Nat) (op : HMapOp) (src0 src1 : HTileSrc)
+    (flopsPerElem : Nat) : Nat → Nat → GStmt
+  | _, 0 => .skip
+  | ele, n + 1 =>
+      let srcsEle : List GValuSrc :=
+        match op with
+        | .mov | .exp | .frcp => [lowerTileSrc arch src0 ele]
+        | _ => [lowerTileSrc arch src0 ele, lowerTileSrc arch src1 ele]
+      .seq (.valuOp (GRegSpan.v (dstBase + ele) 1) (lowerMapOp op) srcsEle flopsPerElem)
+           (emitTileMapElemAux arch dstBase op src0 src1 flopsPerElem (ele + 1) n)
+
+/-- Emits elementwise FP32/VALU map across all `dst.dwords` elements (`0xFF800000` in `s[38]` when `.negInf` used). -/
+def emitTileMapElem (arch : String) (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc)
+    (flopsPerElem : Nat) : GStmt :=
+  let setupNegInf : GStmt :=
+    if src0 == .negInf || src1 == .negInf then
+      .seq (.letScalar 38 (.movk 0xFF80) 0 0) (.letScalar 38 (.shl 16) 38 0)
+    else .skip
+  .seq setupNegInf (emitTileMapElemAux arch (physTileReg arch dst).base op src0 src1 flopsPerElem 0 dst.dwords)
+
+def emitTileRowReduce16Aux (dstBase : Nat) (op : GValuOp) (flopsPerElem : Nat) : Nat → Nat → GStmt
+  | _, 0 => .skip
+  | ele, n + 1 =>
+      let step := fun mask =>
+        .seq (.dsSwizzle (GRegSpan.v 5 1) (dstBase + ele) mask)
+             (.valuOp (GRegSpan.v (dstBase + ele) 1) op
+               [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v (dstBase + ele) 1)] flopsPerElem)
+      let body :=
+        .seq (step 0x041F)
+        (.seq (step 0x081F)
+        (.seq (step 0x101F)
+              (step 0x201F)))
+      .seq body (emitTileRowReduce16Aux dstBase op flopsPerElem (ele + 1) n)
+
+/-- Emits intra-wave 16-lane XOR-butterfly row reduction (`ds_swizzle_b32` xor `1,2,4,8`) over each element of `dst`. -/
+def emitTileRowReduce16 (arch : String) (dst : TileReg) (op : HMapOp) (flopsPerElem : Nat) : GStmt :=
+  emitTileRowReduce16Aux (physTileReg arch dst).base (lowerMapOp op) flopsPerElem 0 dst.dwords
+
+def emitTilePackBf16ElemsAux (srcBase stageOff : Nat) (sw : GSwizzle) (rep : Nat) : Nat → Nat → GStmt
+  | _, 0 => .skip
+  | ele, n + 1 =>
+      let step :=
+        .seq (.dsSwizzle (GRegSpan.v 5 1) (srcBase + ele) 0x041F)
+        (.seq (.valuOp (GRegSpan.v 6 1) .perm
+                [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v (srcBase + ele) 1), .reg (GRegSpan.s 38 1)] 0)
+              (.ldsWrite 4 (GRegSpan.v 6 1) (stageOff + 64 * ele) .b32 sw rep))
+      .seq step (emitTilePackBf16ElemsAux srcBase stageOff sw rep (ele + 1) n)
+
+/-- Emits zero-conflict FP32→BF16 pack + transpose from WMMA C-fragment `src` into XOR-swizzled SMEM `spec`. -/
+def emitTilePackBf16ToSmem (arch : String) (spec : SmemTileSpec) (src : TileReg) (stageIdx : Nat) : GStmt :=
+  let srcBase := (physTileReg arch src).base
+  let shadowOff := (512 * spec.waveSlices + 64) % 65536
+  let selSetup : GStmt :=
+    .seq (.letScalar 38 (.movk 0x0706) 0 0)
+    (.seq (.letScalar 38 (.shl 16) 38 0)
+    (.seq (.letScalar 39 (.movk 0x0302) 0 0)
+          (.letScalar 38 .add 38 39)))
+  let addrSetup : GStmt :=
+    .seq (.valuOp (GRegSpan.v 7 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shr [.imm 4, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .shr [.imm 3, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.imm 1, .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .xor [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .shl [.imm 4, .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .lshlAdd [.reg (GRegSpan.v 5 1), .imm 5, .reg (GRegSpan.v 6 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shr [.imm 1, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .and_ [.imm 3, .reg (GRegSpan.v 5 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .lshlAdd [.reg (GRegSpan.v 5 1), .imm 2, .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 5 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 4 1) .lshlAdd [.reg (GRegSpan.v 5 1), .imm 9, .reg (GRegSpan.v 4 1)] 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .and_ [.imm 1, .reg (GRegSpan.v 7 1)] 0)
+    (.seq (.letScalar 39 (.movk shadowOff) 0 0)
+    (.seq (.valuOp (GRegSpan.v 6 1) .mulLo [.reg (GRegSpan.s 39 1), .reg (GRegSpan.v 6 1)] 0)
+          (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 4 1)] 0)))))))))))))))
+  .seq selSetup (.seq addrSetup (emitTilePackBf16ElemsAux srcBase (spec.stageOffset stageIdx) spec.swizzle spec.bankReplays 0 8))
+
 -- ===========================================================================
 -- 3. Structural High -> Low Lowering + ABI Prologue
 -- ===========================================================================
@@ -740,6 +853,13 @@ def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLa
   | .tileMap dst op srcs flops =>
       let vSrcs := padMapSrcs op (srcs.map physVec1)
       .valu (physVec1 dst) (lowerMapOp op) vSrcs flops
+  | .tileMapElem dst op src0 src1 flopsPerElem =>
+      emitTileMapElem arch dst op src0 src1 flopsPerElem
+  | .tileRowReduce16 dst op flopsPerElem =>
+      emitTileRowReduce16 arch dst op flopsPerElem
+  | .tilePackBf16ToSmem smemId src stageIdx =>
+      let spec := lookupSmemTile smems smemId
+      emitTilePackBf16ToSmem arch spec src stageIdx
   | .tileContract accDst srcA srcB accSrc kind =>
       match kind with
       | .mfmaBf16 m n k mn =>
@@ -986,8 +1106,13 @@ private theorem emitMatrixTileAddrSpec_zero_io_flops (env : String → Nat)
   unfold emitMatrixTileAddrSpec
   rcases io_zero_unpack (emitScalarMulConst_zero_io_flops env 37 (physLoopIterSgpr iterId) iterScale)
     with ⟨a1, a2, a3, a4, a5, a6⟩
-  by_cases hmw : layout.ctaTileWaves ≤ 1 <;> by_cases hsc : (iterScale == 0) = true <;>
-    simp [hmw, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+  by_cases hmw : layout.ctaTileWaves ≤ 1 <;> by_cases hsc : (iterScale == 0) = true
+  · simp [hmw, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  · simp [hmw, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+  · cases layout.rowMode <;>
+      simp [hmw, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  · cases layout.rowMode <;>
+      simp [hmw, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
 
 private theorem emitMatrixStoreAddrSpec_zero_io_flops (env : String → Nat)
     (layout : MatrixTileSpec) (ldParamId : Nat) :
@@ -995,8 +1120,70 @@ private theorem emitMatrixStoreAddrSpec_zero_io_flops (env : String → Nat)
   unfold emitMatrixStoreAddrSpec
   by_cases hmw : layout.ctaTileWaves ≤ 1
   · simp [hmw, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
-  · by_cases hsr : (layout.subTileRow == 0) = true <;> by_cases hsc : (layout.subTileCol == 0) = true <;>
-      simp [hmw, hsr, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  · cases layout.rowMode <;>
+      by_cases hsr : (layout.subTileRow == 0) = true <;> by_cases hsc : (layout.subTileCol == 0) = true <;>
+        simp [hmw, hsr, hsc, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private theorem emitTileMapElemAux_cost_eq (env : String → Nat) (arch : String) (dstBase : Nat)
+    (op : HMapOp) (src0 src1 : HTileSrc) (flopsPerElem ele n : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitTileMapElemAux arch dstBase op src0 src1 flopsPerElem ele n))
+      { HardwareCost.zero with flops := n * (64 * flopsPerElem), span := n } := by
+  induction n generalizing ele with
+  | zero => simp [emitTileMapElemAux, IoFlopsBarrierEq, stmtCost, HardwareCost.zero]
+  | succ k ih =>
+      rcases ih (ele + 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+      dsimp only [emitTileMapElemAux, stmtCost]
+      simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, b1, b2, b3, b4, b5, b6,
+        Nat.succ_mul, Nat.add_comm]
+
+private theorem emitTileMapElem_cost_eq (env : String → Nat) (arch : String) (dst : TileReg)
+    (op : HMapOp) (src0 src1 : HTileSrc) (flopsPerElem : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitTileMapElem arch dst op src0 src1 flopsPerElem))
+      { HardwareCost.zero with flops := dst.dwords * (64 * flopsPerElem), span := dst.dwords } := by
+  unfold emitTileMapElem
+  rcases emitTileMapElemAux_cost_eq env arch (physTileReg arch dst).base op src0 src1 flopsPerElem 0 dst.dwords
+    with ⟨b1, b2, b3, b4, b5, b6⟩
+  by_cases hinf : (src0 == .negInf || src1 == .negInf) = true <;>
+    simp [hinf, IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, b1, b2, b3, b4, b5, b6]
+
+private theorem emitTileRowReduce16Aux_cost_eq (env : String → Nat) (dstBase : Nat)
+    (op : GValuOp) (flopsPerElem ele n : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitTileRowReduce16Aux dstBase op flopsPerElem ele n))
+      { HardwareCost.zero with flops := n * 4 * (64 * flopsPerElem), span := n * 8 } := by
+  induction n generalizing ele with
+  | zero => simp [emitTileRowReduce16Aux, IoFlopsBarrierEq, stmtCost, HardwareCost.zero]
+  | succ k ih =>
+      rcases ih (ele + 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+      dsimp only [emitTileRowReduce16Aux, stmtCost]
+      simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, b1, b2, b3, b4, b5, b6]
+      ring
+
+private theorem emitTileRowReduce16_cost_eq (env : String → Nat) (arch : String) (dst : TileReg)
+    (op : HMapOp) (flopsPerElem : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitTileRowReduce16 arch dst op flopsPerElem))
+      { HardwareCost.zero with flops := dst.dwords * 4 * (64 * flopsPerElem), span := dst.dwords * 8 } :=
+  emitTileRowReduce16Aux_cost_eq env (physTileReg arch dst).base (lowerMapOp op) flopsPerElem 0 dst.dwords
+
+private theorem emitTilePackBf16ElemsAux_cost_eq (env : String → Nat) (srcBase stageOff : Nat)
+    (sw : GSwizzle) (rep ele n : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitTilePackBf16ElemsAux srcBase stageOff sw rep ele n))
+      { HardwareCost.zero with smemExtraReplays := n * rep, span := n * (1 + rep) } := by
+  induction n generalizing ele with
+  | zero => simp [emitTilePackBf16ElemsAux, IoFlopsBarrierEq, stmtCost, HardwareCost.zero]
+  | succ k ih =>
+      rcases ih (ele + 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+      dsimp only [emitTilePackBf16ElemsAux, stmtCost]
+      simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, b1, b2, b3, b4, b5, b6]
+      ring
+
+private theorem emitTilePackBf16ToSmem_cost_eq (env : String → Nat) (arch : String)
+    (spec : SmemTileSpec) (src : TileReg) (stageIdx : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitTilePackBf16ToSmem arch spec src stageIdx))
+      { HardwareCost.zero with smemExtraReplays := 8 * spec.bankReplays, span := 8 * (1 + spec.bankReplays) } := by
+  unfold emitTilePackBf16ToSmem
+  rcases emitTilePackBf16ElemsAux_cost_eq env (physTileReg arch src).base (spec.stageOffset stageIdx)
+      spec.swizzle spec.bankReplays 0 8 with ⟨b1, b2, b3, b4, b5, b6⟩
+  simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, b1, b2, b3, b4, b5, b6]
 
 private theorem emitMatrixSmemWriteAddrSpec_zero_io_flops (env : String → Nat)
     (spec : SmemTileSpec) (width : GWidth) :
@@ -1328,6 +1515,12 @@ theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : S
               · simpa [hCond] using hUn
   | tileMap _ _ _ _ | syncThreads =>
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | tileMapElem dst op src0 src1 flopsPerElem =>
+      exact emitTileMapElem_cost_eq env arch dst op src0 src1 flopsPerElem
+  | tileRowReduce16 dst op flopsPerElem =>
+      exact emitTileRowReduce16_cost_eq env arch dst op flopsPerElem
+  | tilePackBf16ToSmem smemId src stageIdx =>
+      exact emitTilePackBf16ToSmem_cost_eq env arch (lookupSmemTile smems smemId) src stageIdx
   | tileContract _ _ _ _ kind =>
       cases kind <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   | tileReduce dst src kind flops stages =>

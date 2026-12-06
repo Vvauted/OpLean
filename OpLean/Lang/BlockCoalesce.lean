@@ -95,7 +95,7 @@ private lemma dropTrailingBranch_toSbOps (arch : String) (nid : Nat) (instrs : L
         have hbeq : (tgt == nid) = false := beq_false_of_ne heq
         simp [dropTrailingBranch, hbeq]
   | [.bufferLoad ..] | [.bufferLoadLds ..] | [.bufferStore ..] | [.globalLoad ..]
-  | [.globalStore ..] | [.sLoad ..] | [.dsRead ..] | [.dsWrite ..] | [.vMfma ..]
+  | [.globalStore ..] | [.sLoad ..] | [.dsRead ..] | [.dsWrite ..] | [.dsSwizzle ..] | [.vMfma ..]
   | [.vWmma ..] | [.vAlu ..] | [.vAluOp ..] | [.sMovB32 ..] | [.sMovkI32 ..]
   | [.sAddU32 ..] | [.sAddImm1U32 ..] | [.sAddImmU32 ..] | [.sSubU32 ..] | [.sMulI32 ..]
   | [.sLshlB32 ..] | [.sCmpLtU32 ..] | [.sCmpLgZeroU32 ..] | [.sCbranchScc1 ..]
@@ -491,6 +491,7 @@ private lemma compileStmtAux_blocks_ids :
   | .globalStore .., base, exitId, i, hi
   | .ldsRead .., base, exitId, i, hi
   | .ldsWrite .., base, exitId, i, hi
+  | .dsSwizzle .., base, exitId, i, hi
   | .waitVm .., base, exitId, i, hi
   | .waitLgkm .., base, exitId, i, hi
   | .waitBoth .., base, exitId, i, hi

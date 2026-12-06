@@ -21,6 +21,7 @@ import OpLean.High.Examples
 import OpLean.High.LowerToHopper
 import OpLean.High.MultiWaveGemmDefs
 import OpLean.High.MultiWaveGemmFastDefs
+import OpLean.High.FlashAttentionRdna3Defs
 
 namespace OpLeanTool
 
@@ -45,7 +46,9 @@ private def highKernelCatalog :
   , ("multi_wave_wmma_gemm128_rdna3", OpLean.High.multiWaveWmmaGemm128Rdna3HK,
       some OpLean.High.multiWaveWmmaGemm128Rdna3Verified)
   , ("multi_wave_wmma_gemm128_fast_rdna3", OpLean.High.multiWaveWmmaGemm128FastRdna3HK,
-      some OpLean.High.multiWaveWmmaGemm128FastRdna3Verified) ]
+      some OpLean.High.multiWaveWmmaGemm128FastRdna3Verified)
+  , ("flash_attn2_rdna3", OpLean.High.flashAttn2Rdna3HK,
+      some OpLean.High.flashAttn2Rdna3Verified) ]
 
 private def findHighKernel? (name : String) :
     Option (String × OpLean.High.HKernel × Option OpLean.Lang.VerifiedKernel) :=

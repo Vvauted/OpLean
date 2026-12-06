@@ -331,6 +331,163 @@ def f32Add (a b : BitVec 32) : BitVec 32 :=
       else
         f32FromDyadic sb (bb - aa) minE
 
+/-- IEEE-754 binary32 subtraction `a - b = f32Add a (-b)` (exact sign-bit flip). -/
+@[inline] def f32Sub (a b : BitVec 32) : BitVec 32 :=
+  f32Add a (b ^^^ 0x80000000#32)
+
+/-- IEEE-754 binary32 maximum (`v_max_f32`: non-NaN wins over NaN; `+0.0` ≥ `-0.0`). -/
+def f32Max (a b : BitVec 32) : BitVec 32 :=
+  if f32IsNan a then
+    if f32IsNan b then 0x7FC00000#32 else b
+  else if f32IsNan b then
+    a
+  else
+    let sa := f32Sign a
+    let sb := f32Sign b
+    let magA := a.toNat % 2 ^ 31
+    let magB := b.toNat % 2 ^ 31
+    if magA == 0 && magB == 0 then
+      if sa && sb then 0x80000000#32 else 0#32
+    else if sa != sb then
+      if sa then b else a
+    else if !sa then
+      if magA ≥ magB then a else b
+    else
+      if magA ≤ magB then a else b
+
+/-- Computable IEEE-754 binary32 reciprocal `1 / a` (with sticky remainder into round-to-nearest-even). -/
+def f32Rcp (a : BitVec 32) : BitVec 32 :=
+  if f32IsNan a then 0x7FC00000#32
+  else
+    let (sa, siga, ea) := f32ToDyadic a
+    if f32IsInf a then
+      if sa then 0x80000000#32 else 0#32
+    else if siga == 0 then
+      if sa then 0xFF800000#32 else 0x7F800000#32
+    else
+      let num := 1 <<< 52
+      let q := num / siga
+      let rem := num % siga
+      let sigSticky := if rem == 0 then q <<< 1 else (q <<< 1) ||| 1
+      f32FromDyadic sa sigSticky (-ea - 53)
+
+/-- Pure `BitVec 32` base-2 exponential `2^a` (`v_exp_f32`): exact `2^n` on integers and Q30 degree-9
+Horner minimax/Taylor expansion on fractional part `f ∈ [0, 1)` (`< 0.5` ULP error). -/
+def f32Exp2 (a : BitVec 32) : BitVec 32 :=
+  if f32IsNan a then 0x7FC00000#32
+  else if f32IsInf a then
+    if f32Sign a then 0#32 else 0x7F800000#32
+  else if a.toNat % 2 ^ 31 == 0 then
+    0x3F800000#32
+  else
+    let (sa, siga, ea) := f32ToDyadic a
+    let k : Int := (Nat.log2 siga : Int)
+    if 8 ≤ ea + k then
+      if sa then 0#32 else 0x7F800000#32
+    else
+      let mag24 : Nat :=
+        if -24 ≤ ea then siga <<< (ea + 24).toNat
+        else
+          let sh := (-24 - ea).toNat
+          if sh < 32 then siga >>> sh else 0
+      let x24 : Int := if sa then -(mag24 : Int) else (mag24 : Int)
+      let scale24 : Int := (2 ^ 24 : Int)
+      let nInt : Int := x24.ediv scale24
+      let f24 : Nat := (x24.emod scale24).toNat
+      if f24 == 0 then
+        f32FromDyadic false 1 nInt
+      else
+        let acc := 109
+        let acc := 1419 + ((f24 * acc) >>> 24)
+        let acc := 16377 + ((f24 * acc) >>> 24)
+        let acc := 165394 + ((f24 * acc) >>> 24)
+        let acc := 1431680 + ((f24 * acc) >>> 24)
+        let acc := 10327387 + ((f24 * acc) >>> 24)
+        let acc := 59597083 + ((f24 * acc) >>> 24)
+        let acc := 257941248 + ((f24 * acc) >>> 24)
+        let acc := 744261118 + ((f24 * acc) >>> 24)
+        let res := 1073741824 + ((f24 * acc) >>> 24)
+        f32FromDyadic false res (nInt - 30)
+
+/-- Hardware 8-byte mux selector for one output byte of `v_perm_b32(src0, src1, src2)`. -/
+@[inline] def vPermByte (src0 src1 : BitVec 32) (sel : Nat) : Nat :=
+  let s := sel &&& 0xFF
+  if s < 4 then (src1.toNat >>> (8 * s)) &&& 0xFF
+  else if s < 8 then (src0.toNat >>> (8 * (s - 4))) &&& 0xFF
+  else if s == 8 then if ((src1.toNat >>> 15) &&& 1) == 1 then 0xFF else 0
+  else if s == 9 then if ((src1.toNat >>> 31) &&& 1) == 1 then 0xFF else 0
+  else if s == 10 then if ((src0.toNat >>> 15) &&& 1) == 1 then 0xFF else 0
+  else if s == 11 then if ((src0.toNat >>> 31) &&& 1) == 1 then 0xFF else 0
+  else if s == 12 then 0
+  else 0xFF
+
+/-- Exact RDNA3/CDNA3 `v_perm_b32(src0, src1, src2)` 8-byte permutation. -/
+def vPermB32 (src0 src1 src2 : BitVec 32) : BitVec 32 :=
+  let s := src2.toNat
+  let b0 := vPermByte src0 src1 s
+  let b1 := vPermByte src0 src1 (s >>> 8)
+  let b2 := vPermByte src0 src1 (s >>> 16)
+  let b3 := vPermByte src0 src1 (s >>> 24)
+  BitVec.ofNat 32 (b0 ||| (b1 <<< 8) ||| (b2 <<< 16) ||| (b3 <<< 24))
+
+theorem vPermB32_packBf16Pair (sOdd sEven : BitVec 32) :
+    vPermB32 sOdd sEven 0x07060302#32 =
+      packBf16Pair (sEven.extractLsb' 16 16) (sOdd.extractLsb' 16 16) := by
+  have hMod : (0x07060302#32 : BitVec 32).toNat = 0x07060302 := by decide
+  have h255 : ∀ k : Nat, k < 8 → Nat.testBit 255 k = true := fun k hk => by
+    match k with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide
+    | _ + 8 => omega
+  have h255_ge : ∀ k : Nat, 8 ≤ k → Nat.testBit 255 k = false := fun k hk =>
+    Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by decide : 255 < 2 ^ 8) (Nat.pow_le_pow_right (by omega) hk))
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  unfold vPermB32 vPermByte packBf16Pair
+  simp only [hMod]
+  have h16e : sEven.extractLsb' 16 16 = (sEven >>> 16).truncate 16 := rfl
+  have h16o : sOdd.extractLsb' 16 16 = (sOdd >>> 16).truncate 16 := rfl
+  rw [h16e, h16o]
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ofNat,
+    BitVec.getLsbD_setWidth,
+    Nat.testBit_or, Nat.testBit_shiftLeft,
+    hi, decide_true, Bool.true_and]
+  rcases Nat.lt_or_ge i 8 with h8 | h8
+  · have ht := h255 i h8
+    have h16 : i < 16 := by omega
+    have h1 : ¬ 8 ≤ i := by omega
+    have h2 : ¬ 16 ≤ i := by omega
+    have h3 : ¬ 24 ≤ i := by omega
+    simp [h16, h1, h2, h3, ht, Nat.add_comm, BitVec.getLsbD]
+  · rcases Nat.lt_or_ge i 16 with h16 | h16
+    · have ht := h255 (i - 8) (by omega)
+      have hf0 := h255_ge i h8
+      have h1 : ¬ 16 ≤ i := by omega
+      have h2 : ¬ 24 ≤ i := by omega
+      have hsub : 24 + (i - 8) = 16 + i := by omega
+      simp [h8, h16, h1, h2, ht, hf0, hsub, Nat.add_comm, BitVec.getLsbD]
+    · rcases Nat.lt_or_ge i 24 with h24 | h24
+      · have ht := h255 (i - 16) (by omega)
+        have hf0 := h255_ge i (by omega)
+        have hf1 := h255_ge (i - 8) (by omega)
+        have h3 : ¬ 24 ≤ i := by omega
+        have hnot16 : ¬ i < 16 := by omega
+        have hlt16 : i - 16 < 16 := by omega
+        have hsub32 : i - 16 < 32 := by omega
+        simp [h8, h16, h3, hnot16, hlt16, hsub32, ht, hf0, hf1, BitVec.getLsbD]
+      · have ht := h255 (i - 24) (by omega)
+        have hf0 := h255_ge i (by omega)
+        have hf1 := h255_ge (i - 8) (by omega)
+        have hf2 := h255_ge (i - 16) (by omega)
+        have hnot16 : ¬ i < 16 := by omega
+        have hlt16 : i - 16 < 16 := by omega
+        have hsub32 : i - 16 < 32 := by omega
+        have hsub : 24 + (i - 24) = 16 + (i - 16) := by omega
+        simp [h8, h16, h24, hnot16, hlt16, hsub32, ht, hf0, hf1, hf2, hsub, BitVec.getLsbD]
+
+/-- RDNA3/CDNA3 `ds_swizzle_b32` bit-mode lane permutation (offset bits `[14:0]` = `(xor << 10) | (or << 5) | and`). -/
+@[inline] def dsSwizzleBitMode (offset l : Nat) : Nat :=
+  ((l &&& (offset &&& 0x1F)) ||| ((offset >>> 5) &&& 0x1F)) ^^^ ((offset >>> 10) &&& 0x1F)
+
 private theorem natToF32Bits_fields {n : Nat} (hn0 : 0 < n) (hn : n < 2 ^ 24) :
     let e := Nat.log2 n
     let expField := 127 + e
@@ -932,14 +1089,19 @@ def bvWriteSpanDwords {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (count : Na
   | .add => s0 + s1
   | .xor => s0 ^^^ s1
   | .fma => f32Add (f32Mul s0 s1) s2
-  | .exp => s0
-  | .perm => s0
+  | .exp => f32Exp2 s0
+  | .perm => vPermB32 s0 s1 s2
   | .and_ => s0 &&& s1
   | .shr => s1 >>> (s0.toNat &&& 31)
   | .shl => s1 <<< (s0.toNat &&& 31)
   | .mulLo => s0 * s1
   | .lshlAdd => (s0 <<< (s1.toNat &&& 31)) + s2
   | .madU24 => ((s0 &&& 0xFFFFFF#32) * (s1 &&& 0xFFFFFF#32)) + s2
+  | .fadd => f32Add s0 s1
+  | .fsub => f32Sub s0 s1
+  | .fmul => f32Mul s0 s1
+  | .fmax => f32Max s0 s1
+  | .frcp => f32Rcp s0
 
 /-- Read `count` scalar dwords from `kernarg`. -/
 def bvLoadKernargs {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
@@ -1041,6 +1203,11 @@ def execBvInstr {W : Nat} (ins : Cdna3Instr) (st : BvWaveState W) : BvWaveState 
         (fun l => (st.vgprs l addr).toNat + offset)
         (fun l d => bvReadSpanDword st src l d)
       { st with lds := nextLds }
+  | .dsSwizzle vdst addr offset =>
+      bvWriteSpanDwords st vdst 1 (fun l _ =>
+        if hW : 0 < W then
+          st.vgprs ⟨dsSwizzleBitMode offset l.val % W, Nat.mod_lt _ hW⟩ addr
+        else 0#32)
   | .sWaitcnt .. | .sWaitcntVscnt _ | .sBarrier | .sNop | .sEndpgm
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => st
 

@@ -138,6 +138,8 @@ def stmtCost (env : String → ℕ) : GStmt → HardwareCost
       { HardwareCost.zero with smemExtraReplays := replays, span := 1 + replays }
   | .ldsWrite _ _ _ _ _ replays =>
       { HardwareCost.zero with smemExtraReplays := replays, span := 1 + replays }
+  | .dsSwizzle .. =>
+      { HardwareCost.zero with span := 1 }
   | .barrier =>
       { HardwareCost.zero with syncBarriers := 1, span := 1 }
   | .ifScalar _ _ t e => HardwareCost.maxCost (stmtCost env t) (stmtCost env e)

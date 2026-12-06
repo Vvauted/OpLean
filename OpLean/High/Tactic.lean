@@ -759,13 +759,29 @@ private def stepWgMatCore : TacticM Bool := withMainContext do
       evalTactic (← `(tactic| refine OpLean.High.wgMat_seq_loadFromSmem _ _ _ _ _ _ _ ?_))
       evalTactic (← `(tactic| intros))
       return true
+    else if s1Name == ``OpLean.High.HStmt.tileMapElem then
+      evalTactic (← `(tactic| refine OpLean.High.wgMat_seq_tileMapElem _ _ _ _ _ _ _ ?_))
+      evalTactic (← `(tactic| intros))
+      return true
+    else if s1Name == ``OpLean.High.HStmt.tileRowReduce16 then
+      evalTactic (← `(tactic| refine OpLean.High.wgMat_seq_tileRowReduce16 _ _ _ _ _ ?_))
+      evalTactic (← `(tactic| intros))
+      return true
+    else if s1Name == ``OpLean.High.HStmt.tilePackBf16ToSmem then
+      evalTactic (← `(tactic| refine OpLean.High.wgMat_seq_tilePackBf16ToSmem _ _ _ _ _ ?_))
+      evalTactic (← `(tactic| intros))
+      return true
     else if s1Name == ``OpLean.High.HStmt.tileContract then
       evalTactic (← `(tactic| refine OpLean.High.wgMat_seq_tileContract _ _ _ _ _ _ _ ?_))
       evalTactic (← `(tactic| intros))
       return true
     else if s1Name == ``OpLean.High.HStmt.loadMatrixTile then
-      evalTactic (← `(tactic|
-        refine OpLean.High.wgMat_seq_loadMatrixTile _ _ _ _ _ _ _ _ _ _ _ _ _ ?_ ?_))
+      try
+        evalTactic (← `(tactic|
+          refine OpLean.High.wgMat_seq_loadMatrixTile _ _ _ _ _ _ _ _ _ _ _ _ _ ?_ ?_))
+      catch _ =>
+        evalTactic (← `(tactic|
+          refine OpLean.High.wgMat_seq_loadMatrixTile_row _ _ _ _ _ _ _ _ _ _ _ _ _ ?_ ?_))
       let gs ← getUnsolvedGoals
       match gs with
       | gBound :: gCont :: rest =>

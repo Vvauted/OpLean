@@ -257,6 +257,12 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (arch : String) (pc : Nat)
       q := setField enc q "OFFSET0" (offset &&& 0xFF)
       q := setField enc q "OFFSET1" ((offset >>> 8) &&& 0xFF)
       q := setField enc q "ACC" (if src.kind == .agpr then 1 else 0)
+  | .dsSwizzle vdst addr offset =>
+      q := setField enc q "VDST" vdst.base
+      q := setField enc q "ADDR" addr
+      q := setField enc q "OFFSET0" (offset &&& 0xFF)
+      q := setField enc q "OFFSET1" ((offset >>> 8) &&& 0xFF)
+      q := setField enc q "ACC" (if vdst.kind == .agpr then 1 else 0)
   | .vMfma _ vdst srcA srcB accSrc =>
       q := setField enc q "VDST" vdst.base
       q := setField enc q "SRC0" (encodeSrc512 srcA)
@@ -282,9 +288,10 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (arch : String) (pc : Nat)
       let s1 := srcs[1]?.getD (GRegSpan.v 0)
       let s2 := srcs[2]?.getD (GRegSpan.v 0)
       match op with
-      | .mov | .exp =>
+      | .mov | .exp | .frcp =>
           q := setField enc q "SRC0" (encodeSrc512 s0)
-      | .add | .xor | .and_ | .shr | .shl =>
+      | .add | .xor | .and_ | .shr | .shl
+      | .fadd | .fsub | .fmul | .fmax =>
           q := setField enc q "SRC0" (encodeSrc512 s0)
           q := setField enc q "VSRC1" s1.base
       | .mulLo =>
@@ -300,9 +307,10 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (arch : String) (pc : Nat)
       let s1 := srcs[1]?.getD (.imm 0)
       let s2 := srcs[2]?.getD (.imm 0)
       match op with
-      | .mov | .exp =>
+      | .mov | .exp | .frcp =>
           q := setField enc q "SRC0" (encodeValuSrc s0)
-      | .add | .xor | .and_ | .shr | .shl =>
+      | .add | .xor | .and_ | .shr | .shl
+      | .fadd | .fsub | .fmul | .fmax =>
           q := setField enc q "SRC0" (encodeValuSrc s0)
           let v1 := match s1 with | .reg r => r.base | .imm _ => 0
           q := setField enc q "VSRC1" v1

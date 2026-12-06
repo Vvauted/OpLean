@@ -75,9 +75,28 @@ def maxSafeKeep (len : Nat) (pred : Nat → Bool) : Option Nat :=
     | k + 1 => if pred (k + 1) then some (k + 1) else go k
   go len
 
+def absLgkmSgprPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
+  regs.any (fun r => r ≥ 2000 && absRegPending r a.lgkm)
+
+def absSmemPending (a : AbsScoreboard) : Bool :=
+  a.lgkm.front.any (fun p => p.writtenRegs.any (· ≥ 2000)) ||
+  a.lgkm.overflow.writtenRegs.any (· ≥ 2000)
+
+def sbOpAllRegs : SbOp → List Nat
+  | .issueVm rs ws _ | .issueLgkm rs ws _ _ | .valuOrMfma rs ws => rs ++ ws
+  | .issueVmLds rs | .issueVs rs => rs
+  | .waitcnt _ _ | .waitVscnt _ | .sBarrier => []
+
 /-- Finds minimal wait statement (largest remaining queue depth `k`) making `absStepSafe` true. -/
 def minimalWaitForOp (sb : AbsScoreboard) (op : SbOp) : GStmt × AbsScoreboard :=
-  if absStepSafe sb op then
+  let needSmemDrain : Bool := absLgkmSgprPending (sbOpAllRegs op) sb
+  let opSafe (s : AbsScoreboard) : Bool :=
+    absStepSafe s op &&
+    (!needSmemDrain || !absSmemPending s) &&
+    match op with
+    | .issueVm _ writeRegs _ => writeRegs.isEmpty || !absLdsWritePending s
+    | _ => true
+  if opSafe sb then
     (.skip, sb)
   else
     let vmLen := sb.vm.front.length
@@ -85,26 +104,26 @@ def minimalWaitForOp (sb : AbsScoreboard) (op : SbOp) : GStmt × AbsScoreboard :
     let vsLen := sb.vs.front.length
     match maxSafeKeep vsLen (fun k =>
       let sb' := { sb with vs := absWaitQueue k sb.vs }
-      absStepSafe sb' op) with
+      opSafe sb') with
     | some k =>
         (.waitVs k, { sb with vs := absWaitQueue k sb.vs })
     | none =>
         match maxSafeKeep vmLen (fun k =>
           let sb' := { sb with vm := absWaitQueue k sb.vm }
-          absStepSafe sb' op) with
+          opSafe sb') with
         | some k =>
             (.waitVm k, { sb with vm := absWaitQueue k sb.vm })
         | none =>
             match maxSafeKeep lgLen (fun k =>
               let sb' := { sb with lgkm := absWaitQueue k sb.lgkm }
-              absStepSafe sb' op) with
+              opSafe sb') with
             | some k =>
                 (.waitLgkm k, { sb with lgkm := absWaitQueue k sb.lgkm })
             | none =>
                 let tryBoth := (List.range (vmLen + 1)).reverse.findSome? fun vk =>
                   let sb1 := { sb with vm := absWaitQueue vk sb.vm }
                   (maxSafeKeep lgLen (fun lk =>
-                    absStepSafe { sb1 with lgkm := absWaitQueue lk sb.lgkm } op)).map fun lk =>
+                    opSafe { sb1 with lgkm := absWaitQueue lk sb.lgkm })).map fun lk =>
                       (vk, lk)
                 match tryBoth with
                 | some (vk, lk) =>
@@ -661,15 +680,17 @@ def checkLayoutSafeBool : GStmt → Bool
   | .valu dst op srcs _ =>
       dst.kind == .vgpr && dst.count == 1 && dst.base < 256 &&
       (match op with
-       | .mov | .exp => 1 ≤ srcs.length
-       | .add | .xor | .and_ | .shr | .shl | .mulLo => 2 ≤ srcs.length
+       | .mov | .exp | .frcp => 1 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl | .mulLo
+       | .fadd | .fsub | .fmul | .fmax => 2 ≤ srcs.length
        | .fma | .perm | .lshlAdd | .madU24 => 3 ≤ srcs.length)
   | .valuOp dst op srcs _ =>
       dst.kind == .vgpr && dst.count == 1 && dst.base < 256 &&
       allValidValuSrcsBool srcs &&
       (match op with
-       | .mov | .exp => 1 ≤ srcs.length
-       | .add | .xor | .and_ | .shr | .shl =>
+       | .mov | .exp | .frcp => 1 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax =>
            match srcs with
            | _ :: s1 :: _ => isVgprSrcBool s1
            | _ => false
@@ -709,6 +730,9 @@ def checkLayoutSafeBool : GStmt → Bool
   | .ldsWrite addrVgpr src offset width _ replays =>
       replays == 0 && src.kind != .sgpr && src.count == width.dwords &&
       src.base + src.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax
+  | .dsSwizzle dst srcVgpr offset =>
+      dst.kind != .sgpr && dst.count == 1 &&
+      dst.base + 1 ≤ 256 && srcVgpr < 256 && offset < 65536
   | .seq s₁ s₂ => checkLayoutSafeBool s₁ && checkLayoutSafeBool s₂
   | .ifScalar _ cond t e => cond ≤ 101 && checkLayoutSafeBool t && checkLayoutSafeBool e
   | .predSplit _ cond t e => cond ≤ 101 && checkLayoutSafeBool t && checkLayoutSafeBool e
@@ -746,10 +770,10 @@ theorem checkLayoutSafeBool_sound (s : GStmt) :
       rcases h with ⟨⟨⟨⟨hk, hc⟩, hb⟩, hvs⟩, hrest⟩
       refine ⟨hk, hc, hb, allValidValuSrcsBool_sound srcs hvs, ?_⟩
       cases op with
-      | mov | exp => simpa using hrest
+      | mov | exp | frcp => simpa using hrest
       | mulLo => simpa [Bool.and_eq_true, decide_eq_true_eq] using hrest
       | fma | perm | lshlAdd | madU24 => simpa [Bool.and_eq_true, decide_eq_true_eq] using hrest
-      | add | xor | and_ | shr | shl =>
+      | add | xor | and_ | shr | shl | fadd | fsub | fmul | fmax =>
           cases srcs with
           | nil => simp at hrest
           | cons _ r =>
@@ -797,6 +821,11 @@ theorem checkLayoutSafeBool_sound (s : GStmt) :
         beq_iff_eq, decide_eq_true_eq, and_assoc] at h ⊢
       exact h
   | ldsWrite addrVgpr src offset width _ replays =>
+      intro h
+      simp only [checkLayoutSafeBool, GLayoutSafe, Bool.and_eq_true, bne_iff_ne, ne_eq,
+        beq_iff_eq, decide_eq_true_eq, and_assoc] at h ⊢
+      exact h
+  | dsSwizzle dst srcVgpr offset =>
       intro h
       simp only [checkLayoutSafeBool, GLayoutSafe, Bool.and_eq_true, bne_iff_ne, ne_eq,
         beq_iff_eq, decide_eq_true_eq, and_assoc] at h ⊢

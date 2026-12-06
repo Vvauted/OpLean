@@ -63,15 +63,17 @@ def GLayoutSafe : GStmt → Prop
   | .valu dst op srcs _ =>
       dst.kind = .vgpr ∧ dst.count = 1 ∧ dst.base < 256 ∧
       (match op with
-       | .mov | .exp => 1 ≤ srcs.length
-       | .add | .xor | .and_ | .shr | .shl | .mulLo => 2 ≤ srcs.length
+       | .mov | .exp | .frcp => 1 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl | .mulLo
+       | .fadd | .fsub | .fmul | .fmax => 2 ≤ srcs.length
        | .fma | .perm | .lshlAdd | .madU24 => 3 ≤ srcs.length)
   | .valuOp dst op srcs _ =>
       dst.kind = .vgpr ∧ dst.count = 1 ∧ dst.base < 256 ∧
       allValidValuSrcs srcs ∧
       (match op with
-       | .mov | .exp => 1 ≤ srcs.length
-       | .add | .xor | .and_ | .shr | .shl =>
+       | .mov | .exp | .frcp => 1 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax =>
            match srcs with
            | _ :: s1 :: _ => isVgprSrc s1
            | _ => False
@@ -111,6 +113,9 @@ def GLayoutSafe : GStmt → Prop
   | .ldsWrite addrVgpr src offset width _ replays =>
       replays = 0 ∧ src.kind ≠ .sgpr ∧ src.count = width.dwords ∧
       src.base + src.count ≤ 256 ∧ addrVgpr < 256 ∧ offset < cdna3LdsBytesMax
+  | .dsSwizzle dst srcVgpr offset =>
+      dst.kind ≠ .sgpr ∧ dst.count = 1 ∧
+      dst.base + 1 ≤ 256 ∧ srcVgpr < 256 ∧ offset < 65536
   | .seq s₁ s₂ => GLayoutSafe s₁ ∧ GLayoutSafe s₂
   | .ifScalar _ cond t e => cond ≤ 101 ∧ GLayoutSafe t ∧ GLayoutSafe e
   | .predSplit _ cond t e => cond ≤ 101 ∧ GLayoutSafe t ∧ GLayoutSafe e

@@ -164,6 +164,19 @@ inductive HMapOp where
   | fma
   | exp
   | xor
+  | fadd
+  | fsub
+  | fmul
+  | fmax
+  | frcp
+  | perm
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Operand source for multi-dword elementwise tile operations (`tileMapElem`). -/
+inductive HTileSrc where
+  | reg (tr : TileReg)
+  | u32Param (paramId : Nat)
+  | negInf
   deriving Repr, DecidableEq, Inhabited
 
 /-- Tensor-core contraction kind. -/
@@ -192,6 +205,14 @@ inductive HScanKind where
   | onlineLseScan
   deriving Repr, DecidableEq, Inhabited
 
+/-- Row-index batching mode for matrix HBM tile loads and stores (`wgY`, loop iter, or head batch `wgX`). -/
+inductive MatrixRowMode where
+  | byWg
+  | batchedWgY (headRowsParamId : Nat)
+  | batchedLoop (headRowsParamId : Nat)
+  | batchedZero (headRowsParamId : Nat)
+  deriving Repr, DecidableEq, Inhabited
+
 /-- Structured geometry and fragment descriptor for high-level matrix HBM tile operations. -/
 structure MatrixTileSpec where
   rows : Nat := 16
@@ -204,6 +225,7 @@ structure MatrixTileSpec where
   waveColsPerWave : Nat := 1
   subTileRow : Nat := 0
   subTileCol : Nat := 0
+  rowMode : MatrixRowMode := .byWg
   deriving Repr, DecidableEq, Inhabited
 
 namespace MatrixTileSpec
@@ -242,6 +264,9 @@ inductive HStmt where
   | loadFromSmem (dst : TileReg) (smemId : Nat) (stageIdx : Nat := 0) (width : GWidth := .b32)
       (waveSel : SmemWaveSel := .single)
   | tileMap (dst : TileReg) (op : HMapOp) (srcs : List TileReg) (flopsPerLane : Nat := 1)
+  | tileMapElem (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc) (flopsPerElem : Nat := 1)
+  | tileRowReduce16 (dst : TileReg) (op : HMapOp) (flopsPerElem : Nat := 1)
+  | tilePackBf16ToSmem (smemId : Nat) (src : TileReg) (stageIdx : Nat := 0)
   | tileContract (accDst srcA srcB accSrc : TileReg) (kind : HContractKind)
   | tileReduce (dst src : TileReg) (kind : HReduceKind) (flopsPerLane : Nat := 1) (stages : Nat := 6)
   | tileScan (dst src : TileReg) (kind : HScanKind) (flopsPerLane : Nat := 2) (stages : Nat := 6)
@@ -367,6 +392,13 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
         { HardwareCost.zero with smemExtraReplays := r, span := 1 + r }
   | .tileMap _ _ _ flopsPerLane =>
       { HardwareCost.zero with flops := 64 * flopsPerLane, span := 1 }
+  | .tileMapElem dst _ _ _ flopsPerElem =>
+      { HardwareCost.zero with flops := dst.dwords * (64 * flopsPerElem), span := dst.dwords }
+  | .tileRowReduce16 dst _ flopsPerElem =>
+      { HardwareCost.zero with flops := dst.dwords * 4 * (64 * flopsPerElem), span := dst.dwords * 8 }
+  | .tilePackBf16ToSmem smemId _ _ =>
+      let r := (lookupSmemTile smems smemId).bankReplays
+      { HardwareCost.zero with smemExtraReplays := 8 * r, span := 8 * (1 + r) }
   | .tileContract _ _ _ _ kind =>
       match kind with
       | .mfmaBf16 m n k _ | .wmmaBf16 m n k _ =>

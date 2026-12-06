@@ -2251,6 +2251,8 @@ def emitUniversalCertLean (res : UniversalAuditResult) (trie? : Option (PosTrie 
     "@[expose] public section",
     "",
     "set_option linter.all false",
+    "set_option maxRecDepth 65536",
+    "set_option maxHeartbeats 0",
     "",
     s!"namespace OpLean.Generated.Universal.{stem}",
     "",

@@ -62,7 +62,9 @@ def lowerHStmtToHopperOps : HStmt → List HopperInstr
   | .storeMatrixTile srcAcc .. =>
       [.wgmmaWait 0, .simtAlu (1 <<< (srcAcc.id % 4)) 0]
   | .loadTile .. | .loadTileTail .. => []
-  | .tileMap .. => []
+  | .tileMap .. | .tileMapElem .. | .tileRowReduce16 .. => []
+  | .tilePackBf16ToSmem smemId _ stageIdx =>
+      [.ctaBarrier, .smemWrite (1 <<< ((smemId + stageIdx) % 4))]
   | .tileReduce .. | .tileScan .. => [.ctaBarrier]
   | .storeTile .. | .storeTileTail .. => [.ctaBarrier]
 

@@ -291,7 +291,7 @@ private lemma insertAutoSyncAux_atomic (arch : String) (sb : AbsScoreboard) {s :
   | sLoad _ _ _ _ | valu _ _ _ _ | valuOp _ _ _ _ | mfma _ _ _ _ _ _ _ _
   | wmma _ _ _ _ _ _ _ _ | hbmLoad _ _ _ _ _ _ _ | hbmLoadToLds _ _ _ _ _ _ _
   | hbmStore _ _ _ _ _ _ _ | globalLoad _ _ _ _ _ _ _ | ldsRead _ _ _ _ _ _
-  | ldsWrite _ _ _ _ _ _ | waitVm _ | waitLgkm _ | waitBoth _ _ | waitVs _ | barrier =>
+  | ldsWrite _ _ _ _ _ _ | dsSwizzle _ _ _ | waitVm _ | waitLgkm _ | waitBoth _ _ | waitVs _ | barrier =>
       dsimp only [insertAutoSyncAux, GStmt.atomicSbOpFor?]
       exact ⟨_, minimalWaitForOp_isWait _ _, rfl⟩
   | _ => simp [GStmt.atomicSbOp?, GStmt.atomicSbOpFor?] at hop
@@ -1485,9 +1485,9 @@ def HStmt.wfRef (stg ptrLen u32Len : Nat) : HStmt → Bool
   | .tileMap dst op srcs _ =>
       let arityOk :=
         match op with
-        | .mov | .exp => srcs.length ≥ 1
-        | .add | .mul | .xor => srcs.length ≥ 2
-        | .fma => srcs.length ≥ 3
+        | .mov | .exp | .frcp => srcs.length ≥ 1
+        | .add | .mul | .xor | .fadd | .fsub | .fmul | .fmax => srcs.length ≥ 2
+        | .fma | .perm => srcs.length ≥ 3
       !dst.isAccum && dst.id < 40 && arityOk &&
         srcs.all (fun s => !s.isAccum && s.id < 40)
   | .tileReduce dst src _ _ stages =>
@@ -2473,9 +2473,9 @@ private lemma HExec_wgX_eq {hk : HKernel} {loopOff : Nat} {s : HStmt}
 private lemma bvEval_tileMap_word {W : Nat} (bv : BvWaveState W)
     (dst : TileReg) (op : HMapOp) (srcs : List TileReg)
     (hArity : (match op with
-      | .mov | .exp => decide (srcs.length ≥ 1)
-      | .add | .mul | .xor => decide (srcs.length ≥ 2)
-      | .fma => decide (srcs.length ≥ 3)) = true)
+      | .mov | .exp | .frcp => decide (srcs.length ≥ 1)
+      | .add | .mul | .xor | .fadd | .fsub | .fmul | .fmax => decide (srcs.length ≥ 2)
+      | .fma | .perm => decide (srcs.length ≥ 3)) = true)
     (hsrcs : srcs.all (fun s => !s.isAccum && s.id < 40) = true)
     (tregs : Fin W → Nat → BitVec 32)
     (ht : ∀ l : Fin W, ∀ r : Nat, r < 40 → bv.vgprs l (8 + 4 * r) = tregs l r) (l : Fin W) :
@@ -2494,50 +2494,35 @@ private lemma bvEval_tileMap_word {W : Nat} (bv : BvWaveState W)
     have hp := List.all_eq_true.mp hsrcs s hs
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hp
     exact hp.2
-  cases op <;> simp only [lowerMapOp, evalHMapWord, padMapSrcs]
-  · rcases srcs with _ | ⟨s0, rest⟩
-    · simp at hArity
-    · have h0 := ht l s0.id (hall s0 (by simp))
-      simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
-        bvReadSpanDword, bvEvalValuOp, h0]
-  · rcases srcs with _ | ⟨s0, _ | ⟨s1, rest⟩⟩
-    · simp at hArity
-    · simp at hArity
-    · have h0 := ht l s0.id (hall s0 (by simp))
-      have h1 := ht l s1.id (hall s1 (by simp))
-      simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
-        Nat.mod_eq_of_lt (hall s1 (by simp)), bvReadSpanDword, bvEvalValuOp, h0, h1]
-
-  · rcases srcs with _ | ⟨s0, _ | ⟨s1, rest⟩⟩
-    · simp at hArity
-    · simp at hArity
-    · have h0 := ht l s0.id (hall s0 (by simp))
-      have h1 := ht l s1.id (hall s1 (by simp))
-      simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
-        Nat.mod_eq_of_lt (hall s1 (by simp)), bvReadSpanDword, bvEvalValuOp, h0, h1]
-
-  · rcases srcs with _ | ⟨s0, _ | ⟨s1, _ | ⟨s2, rest⟩⟩⟩
-    · simp at hArity
-    · simp at hArity
-    · simp at hArity
-    · have h0 := ht l s0.id (hall s0 (by simp))
-      have h1 := ht l s1.id (hall s1 (by simp))
-      have h2 := ht l s2.id (hall s2 (by simp))
-      simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
-        Nat.mod_eq_of_lt (hall s1 (by simp)), Nat.mod_eq_of_lt (hall s2 (by simp)),
-        bvReadSpanDword, bvEvalValuOp, h0, h1, h2]
-  · rcases srcs with _ | ⟨s0, rest⟩
-    · simp at hArity
-    · have h0 := ht l s0.id (hall s0 (by simp))
-      simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
-        bvReadSpanDword, bvEvalValuOp, h0]
-  · rcases srcs with _ | ⟨s0, _ | ⟨s1, rest⟩⟩
-    · simp at hArity
-    · simp at hArity
-    · have h0 := ht l s0.id (hall s0 (by simp))
-      have h1 := ht l s1.id (hall s1 (by simp))
-      simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
-        Nat.mod_eq_of_lt (hall s1 (by simp)), bvReadSpanDword, bvEvalValuOp, h0, h1]
+  cases op with
+  | mov | exp | frcp =>
+      simp only [lowerMapOp, evalHMapWord, padMapSrcs]
+      rcases srcs with _ | ⟨s0, rest⟩
+      · simp at hArity
+      · have h0 := ht l s0.id (hall s0 (by simp))
+        simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
+          bvReadSpanDword, bvEvalValuOp, h0]
+  | add | mul | xor | fadd | fsub | fmul | fmax =>
+      simp only [lowerMapOp, evalHMapWord, padMapSrcs]
+      rcases srcs with _ | ⟨s0, _ | ⟨s1, rest⟩⟩
+      · simp at hArity
+      · simp at hArity
+      · have h0 := ht l s0.id (hall s0 (by simp))
+        have h1 := ht l s1.id (hall s1 (by simp))
+        simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
+          Nat.mod_eq_of_lt (hall s1 (by simp)), bvReadSpanDword, bvEvalValuOp, h0, h1]
+  | fma | perm =>
+      simp only [lowerMapOp, evalHMapWord, padMapSrcs]
+      rcases srcs with _ | ⟨s0, _ | ⟨s1, _ | ⟨s2, rest⟩⟩⟩
+      · simp at hArity
+      · simp at hArity
+      · simp at hArity
+      · have h0 := ht l s0.id (hall s0 (by simp))
+        have h1 := ht l s1.id (hall s1 (by simp))
+        have h2 := ht l s2.id (hall s2 (by simp))
+        simp [padMapSrcs, physVec1, GRegSpan.v, Nat.mod_eq_of_lt (hall s0 (by simp)),
+          Nat.mod_eq_of_lt (hall s1 (by simp)), Nat.mod_eq_of_lt (hall s2 (by simp)),
+          bvReadSpanDword, bvEvalValuOp, h0, h1, h2]
 
 private lemma bvWriteLanesWidth_b32_const {W : Nat} (hW : 0 < W)
     (mem : BitVec 64 → BitVec 32) (a₀ : BitVec 64) (v₀ : BitVec 32)
