@@ -1393,7 +1393,7 @@ structure HWgMatrixMatchesBv (hk : HKernel) (NW : Nat) (ptrs : Nat → BitVec 64
   hoist_ok : hoistLive = true → HoistAddrsOk hk NW hst bv := by exact fun h => False.elim (Bool.noConfusion h)
 
 def HStmt.wfHoistSpec (hs : MatrixAddrHoistSpec) (smems : List SmemTileSpec) (allowMat : Bool) : HStmt → Bool
-  | .skip | .syncThreads | .tileZero _ | .tileContract .. => true
+  | .skip | .syncThreads | .tileZero _ | .tileContract .. | .tileMapElem .. => true
   | .seq a b =>
       a.wfHoistSpec hs smems allowMat &&
       b.wfHoistSpec hs smems (allowMat && !a.hasStoreMatrixTile)
@@ -1540,6 +1540,76 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
       epilog.wfWgMatRef NW ptrLen u32Len smems false
   | _ => false
 
+abbrev SmemEpochState := List (Nat × Nat) × List (Nat × Nat)
+
+@[inline] def smemTagIn (t : Nat × Nat) (xs : List (Nat × Nat)) : Bool :=
+  xs.any (· == t)
+
+@[inline] def smemAddTag (t : Nat × Nat) (xs : List (Nat × Nat)) : List (Nat × Nat) :=
+  if smemTagIn t xs then xs else t :: xs
+
+@[inline] def smemMergeTags (xs ys : List (Nat × Nat)) : List (Nat × Nat) :=
+  ys.foldl (fun acc t => smemAddTag t acc) xs
+
+/-- Decidable cross-wave barrier-epoch staging-buffer discipline checker.
+Tracks `(writtenSmemStages, readSmemStages)` of `(smemId, stageIdx)` pairs within each
+barrier-free epoch, resets only on `.syncThreads`, and rejects any same-epoch RAW (`write -> read`)
+or WAR (`read -> write`) on a shared staging slot (including across `forLoop` and
+`pipelinedLoop` backedges). -/
+def HStmt.checkBarrierEpoch : SmemEpochState → HStmt → Option SmemEpochState
+  | _, .syncThreads => some ([], [])
+  | (ws, rs), .stageToSmem smemId _ stageIdx _ =>
+      let tag := (smemId, stageIdx)
+      if smemTagIn tag rs then none else some (smemAddTag tag ws, rs)
+  | (ws, rs), .tilePackBf16ToSmem smemId _ stageIdx =>
+      let tag := (smemId, stageIdx)
+      if smemTagIn tag rs then none else some (smemAddTag tag ws, rs)
+  | (ws, rs), .loadFromSmem _ smemId stageIdx _ _ =>
+      let tag := (smemId, stageIdx)
+      if smemTagIn tag ws then none else some (ws, smemAddTag tag rs)
+  | st, .seq a b =>
+      match a.checkBarrierEpoch st with
+      | none => none
+      | some st1 => b.checkBarrierEpoch st1
+  | st, .parGrid _ _ _ b => b.checkBarrierEpoch st
+  | st, .condBranch _ _ t e =>
+      match t.checkBarrierEpoch st, e.checkBarrierEpoch st with
+      | some stT, some stE => some (smemMergeTags stT.1 stE.1, smemMergeTags stT.2 stE.2)
+      | _, _ => none
+  | st, .forLoop _ _ _ body =>
+      match body.checkBarrierEpoch st with
+      | none => none
+      | some st1 =>
+          match body.checkBarrierEpoch st1 with
+          | none => none
+          | some st2 => some (smemMergeTags st.1 st2.1, smemMergeTags st.2 st2.2)
+  | st, .pipelinedLoop _ _ _ prolog s0 s1 epilog =>
+      match prolog.checkBarrierEpoch st with
+      | none => none
+      | some stP =>
+          match s0.checkBarrierEpoch stP with
+          | none => none
+          | some st0a =>
+              match s1.checkBarrierEpoch st0a with
+              | none => none
+              | some st1a =>
+                  match s0.checkBarrierEpoch st1a with
+                  | none => none
+                  | some st0b =>
+                      match s1.checkBarrierEpoch st0b with
+                      | none => none
+                      | some st1b =>
+                          match epilog.checkBarrierEpoch stP, epilog.checkBarrierEpoch st1b with
+                          | some stE0, some stE1 =>
+                              some (smemMergeTags stE0.1 stE1.1, smemMergeTags stE0.2 stE1.2)
+                          | _, _ => none
+  | st, _ => some st
+
+/-- True iff every staging buffer read/write pair across all barrier-free epochs and loop
+backedges is separated by an intervening `.syncThreads`. -/
+def HStmt.checkBarrierDiscipline (s : HStmt) : Bool :=
+  (s.checkBarrierEpoch ([], [])).isSome
+
 def HKernel.wfForWgMatrixRefinement (hk : HKernel) (NW : Nat) : Bool :=
   let abi := buildAbiConfig hk
   let hoistOk :=
@@ -1559,6 +1629,7 @@ def HKernel.wfForWgMatrixRefinement (hk : HKernel) (NW : Nat) : Bool :=
   abi.enableWgIdX && abi.enableWgIdY &&
   !hk.smemTiles.isEmpty &&
   hk.body.wfWgMatRef NW hk.tensors.length hk.u32Params.length hk.smemTiles true &&
+  hk.body.checkBarrierDiscipline &&
   hoistOk
 
 /-- High-level weakest-precondition semantics for cooperative `NW`-wave double-buffered RDNA3
@@ -2737,7 +2808,7 @@ lemma abi_init_wgMatrix_prologue {NW : Nat} (hk : HKernel)
   have hwf' := hwf
   simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
     beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hNw1⟩, hNwLe⟩, hNwPow⟩, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, hEnX⟩, hEnY⟩, hSmemEmpty⟩, hBodyWf⟩, hHoistOk⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hNw1⟩, hNwLe⟩, hNwPow⟩, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, hEnX⟩, hEnY⟩, hSmemEmpty⟩, hBodyWf⟩, _⟩, hHoistOk⟩
   let ptrList := (List.range hk.tensors.length).map (fun i => GStmt.sLoad (physPtrSaddr i) 2 0 (8 * i))
   let u32List := (List.range hk.u32Params.length).map
     (fun j => GStmt.sLoad (20 + j % 16) 1 0 (8 * hk.tensors.length + 4 * j))
@@ -5573,7 +5644,7 @@ private lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKe
   have hwf' := hwf
   simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
     beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hArch, hNw1⟩, hNwLe⟩, hNwPow⟩, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, _⟩, _⟩, hHoistOk⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hArch, hNw1⟩, hNwLe⟩, hNwPow⟩, _⟩, _⟩, hPtrLen⟩, hU32Len⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hHoistOk⟩
   induction hExec generalizing allow hoistLive with
   | skip st hq =>
       intro _ bv₀ hMatch
@@ -7425,7 +7496,7 @@ theorem lowerHKernel_wgMatrix_refines_bvWgExec_wp {NW : Nat} (hk : HKernel) (vk 
   have hwf' := hwf
   simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
     beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, hHoistOk⟩
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, _⟩, hHoistOk⟩
   let initBv := abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
     (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
   have hAbiWP := abi_init_wgMatrix_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
@@ -7460,5 +7531,26 @@ theorem lowerHKernel_wgMatrix_refines_bvWgExec_wp {NW : Nat} (hk : HKernel) (vk 
         (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF := by
     simpa [hComp, hAbiEq] using hExecWg
   exact ⟨stF, hExecFinal, hstF, hmF.hbm_eq, hmF.lds_eq, hmF.vregs_eq, hqF⟩
+
+
+/-- Negative barrier-discipline witness: omitting `.syncThreads` between `stageToSmem` and
+`loadFromSmem` on the same `(smemId, stageIdx)` is rejected by `checkBarrierDiscipline` and
+therefore rejected by `HKernel.wfForWgMatrixRefinement`. -/
+def missingSyncThreadsTestStmt : HStmt :=
+  .seq (.stageToSmem 0 (.vec 0 4) 0 .b128)
+       (.loadFromSmem (.vec 18 8) 0 0 .b128 (.waveRow 1 2 0))
+
+theorem missingSyncThreads_fails_barrierDiscipline :
+    missingSyncThreadsTestStmt.checkBarrierDiscipline = false := by
+  decide
+
+def restoredSyncThreadsTestStmt : HStmt :=
+  .seq (.stageToSmem 0 (.vec 0 4) 0 .b128)
+    (.seq .syncThreads
+      (.loadFromSmem (.vec 18 8) 0 0 .b128 (.waveRow 1 2 0)))
+
+theorem restoredSyncThreads_passes_barrierDiscipline :
+    restoredSyncThreadsTestStmt.checkBarrierDiscipline = true := by
+  decide
 
 end OpLean.High

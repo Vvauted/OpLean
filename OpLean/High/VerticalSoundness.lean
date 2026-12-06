@@ -8,7 +8,9 @@ module
 public import OpLean.AMDGPU.ElfCoSound
 public import OpLean.High.Refinement
 public import OpLean.High.MatrixRefinement
+public import OpLean.Lang.BarrierReduction
 public import OpLean.High.MultiWaveMatrixRefinement
+public import OpLean.High.BarrierBridge
 public import OpLean.High.Examples
 
 /-!
@@ -1017,46 +1019,59 @@ theorem abiInitBvWorkgroupState_aligns_descriptor {NW W : Nat} (prog : Cdna3Prog
 -- 3. Unified `VerifiedKernel → EncodeSound → ElfDescriptorSound → ELF64 .co` Certificate
 -- ===========================================================================
 
-/-- Complete machine-checked certificate connecting a `VerifiedKernel` to the emitted ELF64 `.co`
-bytes (`coBytes`) and its extracted `.text` & `.rodata` (`.kd`) hardware sections. -/
-structure VerticalElfCoCert (vk : VerifiedKernel) (noteBytes : ByteArray) : Type where
+/-- Complete machine-checked certificate connecting any compiled `Cdna3Program` (`vk.compiled` or
+`vk.compiledOptimized`) to the emitted ELF64 `.co` bytes (`coBytes`) and its extracted `.text` &
+`.rodata` (`.kd`) hardware sections. -/
+structure VerticalElfCoCertFor (prog : Cdna3Program) (noteBytes : ByteArray) : Type where
   textBytes : ByteArray
   blockOffsets : List (String × Nat)
   coBytes : ByteArray
   layout : ElfCoLayout
   desc : UnpackedKernelDescriptor
-  elfLinkEq : (coBytes, layout) = assembleAmdgpuCoBytes vk.compiled noteBytes textBytes blockOffsets
-  cfgSafe : CfgSafe vk.compiled.toSbCfg
-  cfgRegSafe : CfgRegSafe vk.compiled.toSbCfg
-  ldsFit : vk.compiled.ldsBytes ≤ cdna3LdsBytesMax
+  elfLinkEq : (coBytes, layout) = assembleAmdgpuCoBytes prog noteBytes textBytes blockOffsets
+  cfgSafe : CfgSafe prog.toSbCfg
+  cfgRegSafe : CfgRegSafe prog.toSbCfg
+  ldsFit : prog.ldsBytes ≤ cdna3LdsBytesMax
   ehdrMagic : coBytes.extract 0 4 = ByteArray.mk #[0x7F, 69, 76, 70]
   textSliceEq : coBytes.extract layout.textOff (layout.textOff + textBytes.size) = textBytes
-  textDecodedOk : EncodedTextMatchesElf vk.compiled
+  textDecodedOk : EncodedTextMatchesElf prog
     (coBytes.extract layout.textOff (layout.textOff + textBytes.size)) blockOffsets
   rodataSliceEq : coBytes.extract layout.rodataOff (layout.rodataOff + 64) =
-    packKernelDescriptor vk.compiled layout.kdDelta
+    packKernelDescriptor prog layout.kdDelta
   descUnpackedEq : unpackKernelDescriptor (coBytes.extract layout.rodataOff (layout.rodataOff + 64)) = some desc
-  abiAligned : AbiInitDescriptorAligned vk.compiled desc layout
+  abiAligned : AbiInitDescriptorAligned prog desc layout
 
-/-- **Core Lower-Half Vertical Bridge (`verifiedKernel_elfCo_sound`)**:
-Any `VerifiedKernel` whose compiled `Cdna3Program` passes `checkProgramEncodeBool` produces a full
-ELF64 `.co` binary certificate linking `CfgSafe`, `EncodeSound`, `ElfDescriptorSound`, and `GAbiConfig`. -/
-theorem verifiedKernel_elfCo_sound (vk : VerifiedKernel) (noteBytes : ByteArray)
-    (hEnc : checkProgramEncodeBool vk.compiled = true)
-    (hKa32 : vk.compiled.abi.kernargBytes < 2 ^ 32)
-    (hWf : vk.compiled.wavefrontSize = 32 ∨ vk.compiled.wavefrontSize = 64) :
-    Nonempty (VerticalElfCoCert vk noteBytes) := by
-  obtain ⟨textBytes, offs, _, hTextOk⟩ := checkProgramEncodeBool_sound vk.compiled hEnc
-  have hCfgSafe := vk.compiled_cfgSafe
-  have hCfgReg := vk.compiled_cfgRegSafe
-  have hZeroScr := vk.compiled_zeroSpill
-  have hLdsFit := vk.compiled_ldsFit
-  have hLds32 : vk.compiled.ldsBytes < 2 ^ 32 := by
+/-- Machine-checked ELF64 `.co` certificate for `vk.compiled`. -/
+abbrev VerticalElfCoCert (vk : VerifiedKernel) (noteBytes : ByteArray) : Type :=
+  VerticalElfCoCertFor vk.compiled noteBytes
+
+/-- Machine-checked ELF64 `.co` certificate for the fallthrough-elided program
+`vk.compiledOptimized` actually emitted by `emit-high-co`. -/
+abbrev VerticalElfCoCertOptimized (vk : VerifiedKernel) (noteBytes : ByteArray) : Type :=
+  VerticalElfCoCertFor vk.compiledOptimized noteBytes
+
+private theorem mkVerticalElfCoCert (vk : VerifiedKernel) (prog : Cdna3Program)
+    (noteBytes : ByteArray)
+    (hEnc : checkProgramEncodeBool prog = true)
+    (hCfgSafe : CfgSafe prog.toSbCfg)
+    (hCfgReg : CfgRegSafe prog.toSbCfg)
+    (hLdsFit : prog.ldsBytes ≤ cdna3LdsBytesMax)
+    (hZeroScr : prog.scratchBytes = 0)
+    (hAbiEq : prog.abi = vk.compiled.abi)
+    (hVgEq : prog.vgprCount = vk.compiled.vgprCount)
+    (hAgEq : prog.agprCount = vk.compiled.agprCount)
+    (hSgEq : prog.sgprCount = vk.compiled.sgprCount)
+    (hKa32 : prog.abi.kernargBytes < 2 ^ 32)
+    (hWf : prog.wavefrontSize = 32 ∨ prog.wavefrontSize = 64) :
+    Nonempty (VerticalElfCoCertFor prog noteBytes) := by
+  obtain ⟨textBytes, offs, _, hTextOk⟩ := checkProgramEncodeBool_sound prog hEnc
+  have hLds32 : prog.ldsBytes < 2 ^ 32 := by
     have := hLdsFit; unfold cdna3LdsBytesMax at this; omega
-  have hScr32 : vk.compiled.scratchBytes < 2 ^ 32 := by rw [hZeroScr]; decide
+  have hScr32 : prog.scratchBytes < 2 ^ 32 := by rw [hZeroScr]; decide
   have hReal := vk.realizeProof
-  have hVg : vk.compiled.vgprCount ≤ 256 := hReal.2.2.2.2.2.1
-  have hAg : vk.compiled.agprCount ≤ 256 := by
+  have hVgVk : vk.compiled.vgprCount ≤ 256 := hReal.2.2.2.2.2.1
+  have hVg : prog.vgprCount ≤ 256 := hVgEq ▸ hVgVk
+  have hAgVk : vk.compiled.agprCount ≤ 256 := by
     have hr := hReal.2.2.2.2.2.2
     by_cases ha : (vk.kernel.arch == "gfx1100") = true
     · have hrr : vk.kernel.agprCount = 0 ∧ vk.kernel.sgprCount ≤ rdna3MaxSgprs ∧
@@ -1071,7 +1086,8 @@ theorem verifiedKernel_elfCo_sound (vk : VerifiedKernel) (noteBytes : ByteArray)
           vk.minWaves ≤ cdna3WavesPerSimd vk.kernel.vgprCount vk.kernel.agprCount vk.kernel.sgprCount := by
         simpa [hbf] using hr
       exact hrr.1
-  have hSg : vk.compiled.sgprCount ≤ 128 := by
+  have hAg : prog.agprCount ≤ 256 := hAgEq ▸ hAgVk
+  have hSgVk : vk.compiled.sgprCount ≤ 128 := by
     have hr := hReal.2.2.2.2.2.2
     have hR : rdna3MaxSgprs ≤ 128 := by decide
     have hC : cdna3MaxSgprs ≤ 128 := by decide
@@ -1089,64 +1105,66 @@ theorem verifiedKernel_elfCo_sound (vk : VerifiedKernel) (noteBytes : ByteArray)
         simpa [hbf] using hr
       change vk.kernel.sgprCount ≤ 128
       exact Nat.le_trans hrr.2.2.1 hC
-  let res := assembleAmdgpuCoBytes vk.compiled noteBytes textBytes offs
+  have hSg : prog.sgprCount ≤ 128 := hSgEq ▸ hSgVk
+  let res := assembleAmdgpuCoBytes prog noteBytes textBytes offs
   let coBytes := res.1
   let lay := res.2
-  have hEhdr := assembleAmdgpuCoBytes_ehdr vk.compiled noteBytes textBytes offs
+  have hEhdr := assembleAmdgpuCoBytes_ehdr prog noteBytes textBytes offs
   have hMagic : coBytes.extract 0 4 = ByteArray.mk #[0x7F, 69, 76, 70] := hEhdr.2
   have hTxt : coBytes.extract lay.textOff (lay.textOff + textBytes.size) = textBytes :=
-    assembleAmdgpuCoBytes_text_extract vk.compiled noteBytes textBytes offs
+    assembleAmdgpuCoBytes_text_extract prog noteBytes textBytes offs
   have hRo : coBytes.extract lay.rodataOff (lay.rodataOff + 64) =
-      packKernelDescriptor vk.compiled lay.kdDelta :=
-    assembleAmdgpuCoBytes_rodata_extract vk.compiled noteBytes textBytes offs
-  have hKd := assembleAmdgpuCoBytes_kdDelta_bounds vk.compiled.name noteBytes.size textBytes.size
+      packKernelDescriptor prog lay.kdDelta :=
+    assembleAmdgpuCoBytes_rodata_extract prog noteBytes textBytes offs
+  have hKd := assembleAmdgpuCoBytes_kdDelta_bounds prog.name noteBytes.size textBytes.size
   let desc : UnpackedKernelDescriptor := {
-    ldsBytes := vk.compiled.ldsBytes
-    scratchBytes := vk.compiled.scratchBytes
-    kernargBytes := vk.compiled.abi.kernargBytes
+    ldsBytes := prog.ldsBytes
+    scratchBytes := prog.scratchBytes
+    kernargBytes := prog.abi.kernargBytes
     kdDelta := lay.kdDelta
-    rsrc3 := packRsrc3For vk.compiled
-    rsrc1 := packRsrc1For vk.compiled
-    rsrc2 := packRsrc2 vk.compiled.abi
-    kernelProps := packKernelPropsFor vk.compiled
+    rsrc3 := packRsrc3For prog
+    rsrc1 := packRsrc1For prog
+    rsrc2 := packRsrc2 prog.abi
+    kernelProps := packKernelPropsFor prog
   }
   have hUnpack : unpackKernelDescriptor (coBytes.extract lay.rodataOff (lay.rodataOff + 64)) = some desc := by
     rw [hRo]
-    exact unpackKernelDescriptor_packKernelDescriptor vk.compiled lay.kdDelta
+    exact unpackKernelDescriptor_packKernelDescriptor prog lay.kdDelta
       hLds32 hScr32 hKa32 hKd.1 hKd.2 hVg hAg hSg hWf
   have hAbi := vk.abiProof
-  have hKaNonEmpty : (!vk.compiled.abi.args.isEmpty) = true := by
+  have hKaNonEmpty : (!prog.abi.args.isEmpty) = true := by
     have hne : vk.kernel.abi.args ≠ [] := hAbi.1
-    change (!vk.kernel.abi.args.isEmpty) = true
-    cases hargs : vk.kernel.abi.args with
+    rw [hAbiEq]
+    change (!vk.compiled.abi.args.isEmpty) = true
+    cases hargs : vk.compiled.abi.args with
     | nil => exact absurd hargs hne
     | cons _ _ => rfl
-  have hWiMode : vk.compiled.abi.vgprWorkitemIdMode ≤ 2 := hAbi.2.2.1
-  have hR2 := decodeRsrc2_pack vk.compiled.abi hWiMode
-  have hKp := decodeKernelProps_pack vk.compiled.arch (!vk.compiled.abi.args.isEmpty)
-    vk.compiled.wavefrontSize hWf
-  have hKp' : decodeKernelPropsKernarg (packKernelPropsFor vk.compiled) = true ∧
-      decodeKernelPropsWave32 (packKernelPropsFor vk.compiled) =
-        (vk.compiled.arch == "gfx1100" && vk.compiled.wavefrontSize == 32) := by
+  have hWiMode : prog.abi.vgprWorkitemIdMode ≤ 2 := hAbiEq ▸ hAbi.2.2.1
+  have hR2 := decodeRsrc2_pack prog.abi hWiMode
+  have hKp := decodeKernelProps_pack prog.arch (!prog.abi.args.isEmpty)
+    prog.wavefrontSize hWf
+  have hKp' : decodeKernelPropsKernarg (packKernelPropsFor prog) = true ∧
+      decodeKernelPropsWave32 (packKernelPropsFor prog) =
+        (prog.arch == "gfx1100" && prog.wavefrontSize == 32) := by
     simpa [packKernelPropsFor, hKaNonEmpty] using hKp
-  have hR2' : decodeRsrc2UserSgprs (packRsrc2 vk.compiled.abi) = 2 ∧
-      decodeRsrc2WgIdX (packRsrc2 vk.compiled.abi) = vk.compiled.abi.enableWgIdX ∧
-      decodeRsrc2WgIdY (packRsrc2 vk.compiled.abi) = vk.compiled.abi.enableWgIdY ∧
-      decodeRsrc2WgIdZ (packRsrc2 vk.compiled.abi) = vk.compiled.abi.enableWgIdZ ∧
-      decodeRsrc2WiMode (packRsrc2 vk.compiled.abi) = vk.compiled.abi.vgprWorkitemIdMode := by
+  have hR2' : decodeRsrc2UserSgprs (packRsrc2 prog.abi) = 2 ∧
+      decodeRsrc2WgIdX (packRsrc2 prog.abi) = prog.abi.enableWgIdX ∧
+      decodeRsrc2WgIdY (packRsrc2 prog.abi) = prog.abi.enableWgIdY ∧
+      decodeRsrc2WgIdZ (packRsrc2 prog.abi) = prog.abi.enableWgIdZ ∧
+      decodeRsrc2WiMode (packRsrc2 prog.abi) = prog.abi.vgprWorkitemIdMode := by
     simpa [hKaNonEmpty] using hR2
-  have hR1 : vk.compiled.arch = "gfx1100" →
-      decodeRsrc1Rdna3VgprGranule (packRsrc1For vk.compiled) =
-        (if vk.compiled.vgprCount == 0 then 0
-         else (vk.compiled.vgprCount - 1) / rdna3VgprEncodingGranule vk.compiled.wavefrontSize) := by
+  have hR1 : prog.arch = "gfx1100" →
+      decodeRsrc1Rdna3VgprGranule (packRsrc1For prog) =
+        (if prog.vgprCount == 0 then 0
+         else (prog.vgprCount - 1) / rdna3VgprEncodingGranule prog.wavefrontSize) := by
     intro hArch
-    have hEq : (vk.compiled.arch == "gfx1100") = true := beq_iff_eq.mpr hArch
+    have hEq : (prog.arch == "gfx1100") = true := beq_iff_eq.mpr hArch
     simp only [packRsrc1For, hEq, ↓reduceIte]
-    exact decodeRsrc1Rdna3_pack vk.compiled.vgprCount vk.compiled.wavefrontSize hVg hWf
-  have hAlign : AbiInitDescriptorAligned vk.compiled desc lay :=
+    exact decodeRsrc1Rdna3_pack prog.vgprCount prog.wavefrontSize hVg hWf
+  have hAlign : AbiInitDescriptorAligned prog desc lay :=
     ⟨rfl, hZeroScr, rfl, rfl, hKd.1, hKd.2, hKp'.1, hKp'.2,
      hR2'.1, hR2'.2.1, hR2'.2.2.1, hR2'.2.2.2.1, hR2'.2.2.2.2, hR1⟩
-  have hTxtOk' : EncodedTextMatchesElf vk.compiled
+  have hTxtOk' : EncodedTextMatchesElf prog
       (coBytes.extract lay.textOff (lay.textOff + textBytes.size)) offs := by
     simpa [hTxt] using hTextOk
   exact ⟨{
@@ -1166,6 +1184,30 @@ theorem verifiedKernel_elfCo_sound (vk : VerifiedKernel) (noteBytes : ByteArray)
     descUnpackedEq := hUnpack
     abiAligned := hAlign
   }⟩
+
+/-- **Core Lower-Half Vertical Bridge (`verifiedKernel_elfCo_sound`)**:
+Any `VerifiedKernel` whose compiled `Cdna3Program` passes `checkProgramEncodeBool` produces a full
+ELF64 `.co` binary certificate linking `CfgSafe`, `EncodeSound`, `ElfDescriptorSound`, and `GAbiConfig`. -/
+theorem verifiedKernel_elfCo_sound (vk : VerifiedKernel) (noteBytes : ByteArray)
+    (hEnc : checkProgramEncodeBool vk.compiled = true)
+    (hKa32 : vk.compiled.abi.kernargBytes < 2 ^ 32)
+    (hWf : vk.compiled.wavefrontSize = 32 ∨ vk.compiled.wavefrontSize = 64) :
+    Nonempty (VerticalElfCoCert vk noteBytes) :=
+  mkVerticalElfCoCert vk vk.compiled noteBytes hEnc
+    vk.compiled_cfgSafe vk.compiled_cfgRegSafe vk.compiled_ldsFit vk.compiled_zeroSpill
+    rfl rfl rfl rfl hKa32 hWf
+
+/-- **Optimized-Binary Vertical Bridge (`verifiedKernel_elfCo_sound_opt`)**:
+Directly certifies the fallthrough-elided `vk.compiledOptimized` emitted by `emit-high-co`. -/
+theorem verifiedKernel_elfCo_sound_opt (vk : VerifiedKernel) (noteBytes : ByteArray)
+    (hEnc : checkProgramEncodeBool vk.compiledOptimized = true)
+    (hKa32 : vk.compiledOptimized.abi.kernargBytes < 2 ^ 32)
+    (hWf : vk.compiledOptimized.wavefrontSize = 32 ∨ vk.compiledOptimized.wavefrontSize = 64) :
+    Nonempty (VerticalElfCoCertOptimized vk noteBytes) :=
+  mkVerticalElfCoCert vk vk.compiledOptimized noteBytes hEnc
+    vk.compiledOptimized_cfgSafe vk.compiledOptimized_cfgRegSafe
+    vk.compiledOptimized_ldsFit vk.compiledOptimized_zeroSpill
+    rfl rfl rfl rfl hKa32 hWf
 
 theorem lowerHKernel_wavefrontSize_ok (hk : HKernel) :
     (compileKernel (lowerHKernel hk)).wavefrontSize = 32 ∨
@@ -1330,6 +1372,52 @@ theorem strongIR_wgMatrix_to_elfCo_sound {NW : Nat} (hk : HKernel) (vk : Verifie
     lowerHKernel_wgMatrix_refines_bvWgExec_wp hk vk hVk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
   exact ⟨cert, stF, hWg, hMatchQ, cert.abiAligned.2.2.2.2.2.2.1, cert.abiAligned.2.2.2.2.2.2.2.2.1⟩
 
+/-- **Top-to-Bottom Fallthrough-Elided Multi-Wave Vertical Soundness (`strongIR_wgMatrix_to_elfCo_opt_sound`)**:
+Combines `strongIR_wgMatrix_to_elfCo_sound`, `compiledOptimized_bvWgExec_iff`, and `verifiedKernel_elfCo_sound_opt`
+to certify the exact fallthrough-elided program `vk.compiledOptimized` emitted to `.co` bytes. -/
+theorem strongIR_wgMatrix_to_elfCo_opt_sound {NW : Nat} (hk : HKernel) (vk : VerifiedKernel)
+    (noteBytes : ByteArray)
+    (hVk : vk.kernel = lowerHKernel hk)
+    (hwf : hk.wfForWgMatrixRefinement NW = true)
+    (hEnc : checkProgramEncodeBool vk.compiledOptimized = true)
+    (hKa32 : vk.compiledOptimized.abi.kernargBytes < 2 ^ 32)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches hk ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    {Q : HWgMatrixState NW → Prop}
+    (hExecWP : HWgMatrixExecWP hk NW hk.body
+      { hbm := hbmInit
+        lds := fun _ => 0#32
+        wgX := wgX
+        wgY := wgY
+        ptrs := ptrs
+        u32s := u32s
+        loopIters := fun _ => 0#32
+        loopLims := collectPipelinedLoopLims hk.u32Params u32s hk.body (fun _ => 0#32)
+        vregs := fun _ _ _ => 0#32 } Q) :
+    ∃ (cert : VerticalElfCoCertOptimized vk noteBytes) (stF : BvWorkgroupState NW 32),
+      BvWgFallthroughExec vk.compiledOptimized
+        (abiInitBvWorkgroupState NW 32 vk.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      (∃ hstF : HWgMatrixState NW,
+        stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧
+        (∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (stF.waves w).vgprs l r = hstF.vregs w l r) ∧
+        Q hstF) ∧
+      decodeKernelPropsKernarg cert.desc.kernelProps = true ∧
+      decodeRsrc2UserSgprs cert.desc.rsrc2 = 2 := by
+  have hWfSz : vk.compiledOptimized.wavefrontSize = 32 ∨ vk.compiledOptimized.wavefrontSize = 64 := by
+    change vk.compiled.wavefrontSize = 32 ∨ vk.compiled.wavefrontSize = 64
+    rw [VerifiedKernel.compiled, hVk]
+    exact lowerHKernel_wavefrontSize_ok hk
+  obtain ⟨cert⟩ := verifiedKernel_elfCo_sound_opt vk noteBytes hEnc hKa32 hWfSz
+  obtain ⟨stF, hWg, hMatchQ⟩ :=
+    lowerHKernel_wgMatrix_refines_bvWgExec_wp hk vk hVk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
+  have hOpt : BvWgFallthroughExec vk.compiledOptimized
+      (abiInitBvWorkgroupState NW 32 vk.kernel.abi hbmInit kernarg
+        (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF :=
+    (vk.compiledOptimized_bvWgExec_iff _ stF).mp hWg
+  exact ⟨cert, stF, hOpt, hMatchQ, cert.abiAligned.2.2.2.2.2.2.1, cert.abiAligned.2.2.2.2.2.2.2.2.1⟩
+
 -- ===========================================================================
 -- 5. Zero-Sorry Concrete Flagship ELF64 `.co` Certificates (RDNA3 & CDNA3)
 -- ===========================================================================
@@ -1395,5 +1483,49 @@ theorem doubleBufSwizzledGemm_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert doubleBufSwizzledGemmVerified noteBytes) :=
   verifiedKernel_elfCo_sound doubleBufSwizzledGemmVerified noteBytes
     doubleBufSwizzledGemm_encode_ok (by decide) (Or.inr rfl)
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 8000000 in
+theorem doubleBufWmmaGemmRdna3_opt_encode_ok :
+    checkProgramEncodeBool doubleBufWmmaGemmRdna3Verified.compiledOptimized = true := by decide
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 8000000 in
+theorem predicatedTailReduceRdna3_opt_encode_ok :
+    checkProgramEncodeBool predicatedTailReduceRdna3Verified.compiledOptimized = true := by decide
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 8000000 in
+theorem dualPathReduceRdna3_opt_encode_ok :
+    checkProgramEncodeBool dualPathReduceRdna3Verified.compiledOptimized = true := by decide
+
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 8000000 in
+theorem multiWaveFmaReduceRdna3_opt_encode_ok :
+    checkProgramEncodeBool multiWaveFmaReduceRdna3Verified.compiledOptimized = true := by decide
+
+/-- Flagship 1 optimized ELF64 `.co` vertical certificate. -/
+theorem doubleBufWmmaGemmRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertOptimized doubleBufWmmaGemmRdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound_opt doubleBufWmmaGemmRdna3Verified noteBytes
+    doubleBufWmmaGemmRdna3_opt_encode_ok (by decide) (Or.inl rfl)
+
+/-- Flagship 2 optimized ELF64 `.co` vertical certificate. -/
+theorem predicatedTailReduceRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertOptimized predicatedTailReduceRdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound_opt predicatedTailReduceRdna3Verified noteBytes
+    predicatedTailReduceRdna3_opt_encode_ok (by decide) (Or.inl rfl)
+
+/-- Flagship 3 optimized ELF64 `.co` vertical certificate. -/
+theorem dualPathReduceRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertOptimized dualPathReduceRdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound_opt dualPathReduceRdna3Verified noteBytes
+    dualPathReduceRdna3_opt_encode_ok (by decide) (Or.inl rfl)
+
+/-- Flagship 4 optimized ELF64 `.co` vertical certificate. -/
+theorem multiWaveFmaReduceRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertOptimized multiWaveFmaReduceRdna3Verified noteBytes) :=
+  verifiedKernel_elfCo_sound_opt multiWaveFmaReduceRdna3Verified noteBytes
+    multiWaveFmaReduceRdna3_opt_encode_ok (by decide) (Or.inl rfl)
 
 end OpLean.High
