@@ -129,6 +129,9 @@ public import OpLean.Lang.InflightDefs
 public import OpLean.Lang.InflightFrame
 public import OpLean.Lang.InflightCross
 public import OpLean.Lang.InflightWave
+public import OpLean.Lang.InflightGroup
+public import OpLean.High.InflightCrossCerts
+public import OpLean.High.InflightAuto
 public import OpLean.High.SuiteAuto
 public import OpLean.High.SuiteNormReduce
 public import OpLean.High.SuiteTailCond
