@@ -8,11 +8,12 @@ module
 public import OpLean.Lang.InflightGroup
 public import OpLean.High.CfgAsyncElided
 public import OpLean.High.InflightCrossCerts
+public import OpLean.Lang.InflightWgp
 
 /-!
 # In-Flight Memory Operations on the Compiled Kernels (`OpLean.High.InflightAuto`)
 
-Plugs the workgroup link `inflightWorkgroupLink'` (`OpLean.Lang.InflightGroup`) into the kernel
+Plugs the workgroup link `inflightWorkgroupLink` (`OpLean.Lang.InflightGroup`) into the kernel
 theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`.
 
 * `InflightFtStep`, `InflightFtExec`, `InflightFtRun`: the in-flight semantics with hardware
@@ -22,7 +23,10 @@ theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`.
   `elideFallthrough prog` is a complete `InflightRun` of `prog` (blocks ending in `s_endpgm` or
   `s_branch`, in particular every `compileKernel k`);
 * `HKernel.inflightCheck`: `HKernel.cfgAsyncCheck` plus the decidable side conditions
-  `progInflightWf`, `progSLoadWf`, `crossCheck` of the compiled program;
+  `progInflightWf`, `crossCheck` of the compiled program, and the hardware-coherence condition
+  `wgpTailCheck` (WGP mode: no global load after a global store of an earlier barrier epoch; not
+  used by the proofs, it delimits the kernels for which the coherent-`hbm` model is faithful, see
+  `OpLean.Lang.InflightWgp`);
 * `lockWalk_drf_lockRun`: for a compiled kernel with a race-free structured trace `tr`, the
   lock-step walk of the CFG is race free (`DrfAlongLockstep`) and ends in `MProg.lockRun tr st₀`;
 * `lowerHKernel_inflight_of_check` (generic, compiled CFG), `lowerHKernel_inflightFt_of_check`
@@ -30,7 +34,7 @@ theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`.
   `HKernel.inflightCheck` and `CfgSafe` of the compiled program's scoreboard CFG (which every
   `VerifiedKernel` of the kernel provides: `cfgSafe_of_verified`; or `checkSyncAuto`:
   `cfgSafe_of_checkSyncAuto`), every complete in-flight free-running run satisfies the `StrongIR`
-  postcondition. The proof: `inflightWorkgroupLink'` gives the walk `σ` and, under
+  postcondition. The proof: `inflightWorkgroupLink` gives the walk `σ` and, under
   `DrfInflightAlongLockstep σ`, the lock-step final state; `crossCheck_drfInflight` gives
   `DrfInflightAlongLockstep σ` from `DrfAlongLockstep σ` (`lockWalk_drf_lockRun`);
 * `…_inflightCheck`, `…_cfgSafe`, `…_inflight_refines_hbm_bv`: the eleven hoisted `128×128` GEMM
@@ -227,14 +231,19 @@ open OpLean.AMDGPU
 -- ===========================================================================
 
 /-- `HKernel.cfgAsyncCheck` plus the side conditions of the in-flight link theorems on the
-compiled program: `progInflightWf`, `progSLoadWf`, and the cross-barrier checker `crossCheck`. -/
+compiled program (`progInflightWf` and the cross-barrier checker `crossCheck`), plus the
+hardware-coherence condition `wgpTailCheck`: the descriptor runs the workgroup in WGP mode, where
+a global load may read a stale per-CU L0 line written by another wave's global store (no
+`buffer_gl0_inv`/`glc` is emitted); `wgpTailCheck` (the linear-time sufficient form of `wgpCheck`,
+cheap enough for `decide +kernel`) rejects every program in which a global load may follow a
+global store of an earlier barrier epoch, which is when the model's coherent `hbm` is faithful. -/
 def HKernel.inflightCheck (hk : HKernel) (NW : Nat) : Bool :=
   hk.cfgAsyncCheck NW && progInflightWf (compileKernel (lowerHKernel hk)) &&
-    progSLoadWf (compileKernel (lowerHKernel hk)) && crossCheck (compileKernel (lowerHKernel hk))
+    wgpTailCheck (compileKernel (lowerHKernel hk)) && crossCheck (compileKernel (lowerHKernel hk))
 
 theorem HKernel.inflightCheck_sound {hk : HKernel} {NW : Nat} (h : hk.inflightCheck NW = true) :
     hk.cfgAsyncCheck NW = true ∧ progInflightWf (compileKernel (lowerHKernel hk)) = true ∧
-      progSLoadWf (compileKernel (lowerHKernel hk)) = true ∧
+      wgpTailCheck (compileKernel (lowerHKernel hk)) = true ∧
       crossCheck (compileKernel (lowerHKernel hk)) = true := by
   unfold HKernel.inflightCheck at h
   simp only [Bool.and_eq_true] at h
@@ -243,7 +252,7 @@ theorem HKernel.inflightCheck_sound {hk : HKernel} {NW : Nat} (h : hk.inflightCh
 /-- Assemble `HKernel.inflightCheck` from its four parts. -/
 theorem HKernel.inflightCheck_of {hk : HKernel} {NW : Nat} (hC : hk.cfgAsyncCheck NW = true)
     (hW : progInflightWf (compileKernel (lowerHKernel hk)) = true)
-    (hS : progSLoadWf (compileKernel (lowerHKernel hk)) = true)
+    (hS : wgpTailCheck (compileKernel (lowerHKernel hk)) = true)
     (hX : crossCheck (compileKernel (lowerHKernel hk)) = true) : hk.inflightCheck NW = true := by
   unfold HKernel.inflightCheck
   rw [hC, hW, hS, hX]
@@ -274,13 +283,13 @@ from `(0, 0)` is race free along its lock-step run and ends in `MProg.lockRun tr
 theorem lockWalk_drf_lockRun {NW : Nat} (hNW : 0 < NW) (k : GKernel)
     {st₀ : BvWorkgroupState NW 32} {tr : MProg 32}
     (hT : GTrace k.body st₀ tr) (hD : DrfAlongLockstep tr st₀)
-    (hP : k.body.checkAll (fun ins => !instrSetsScc ins) (fun _ => true) = true)
+    (hP : k.body.checkAll instrCtrlPure (fun _ => true) = true)
     (hU : ∀ w w' : Fin NW, (st₀.waves w).sgprs = (st₀.waves w').sgprs ∧
       (st₀.waves w).scc = (st₀.waves w').scc)
     {σ : List Cdna3Instr} (hW : LockWalk (compileKernel k) (some (0, 0)) st₀ σ) :
     DrfAlongLockstep (σ.map (cfgItem (W := 32))) st₀ ∧
       MProg.lockRun (σ.map (cfgItem (W := 32))) st₀ = MProg.lockRun tr st₀ := by
-  have hSU : SccUniform st₀ := ⟨(st₀.waves ⟨0, hNW⟩).scc, fun w => (hU w ⟨0, hNW⟩).2⟩
+  have hSU : CtrlUniform st₀ := hU
   obtain ⟨σ₁, hPath, hRef⟩ := hT.lockPath_of_checkAll (compileKernel k) 0 (compileStmtLen k.body)
     (bvProgBlocksMatch_compileKernel k) hP hSU
   obtain ⟨b, hb⟩ := (hT.sccUniformAlong hP hSU).last
@@ -331,7 +340,7 @@ theorem lowerHKernel_inflight_of_check {hk : HKernel} {NW : Nat} (hI : hk.inflig
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF →
       ∃ hstF : HWgMatrixState NW, stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧ Q hstF := by
   intro stF hRun
-  obtain ⟨hC, hWf, hSl, hX⟩ := HKernel.inflightCheck_sound hI
+  obtain ⟨hC, hWf, _hG, hX⟩ := HKernel.inflightCheck_sound hI
   obtain ⟨hA, hCtrl, hP⟩ := HKernel.cfgAsyncCheck_sound hC
   have hNW : 0 < NW := by
     obtain ⟨_, F⟩ := HKernel.asyncCheck_sound hA
@@ -339,7 +348,7 @@ theorem lowerHKernel_inflight_of_check {hk : HKernel} {NW : Nat} (hI : hk.inflig
     omega
   obtain ⟨tr, hT, hD, hstF, hH, hL, hQ⟩ :=
     lowerHKernel_lockTrace_of_check hA ptrs u32s wgX wgY hBounds kernarg hka hbmInit wgZ hExecWP
-  obtain ⟨σ, hW, hEq⟩ := inflightWorkgroupLink' NW 32 _ hSl hNW hCtrl hSafe hWf _ stF
+  obtain ⟨σ, hW, hEq⟩ := inflightWorkgroupLink NW 32 _ hNW hCtrl hSafe hWf _ stF
     (fun _ _ => ⟨rfl, rfl⟩) hRun
   obtain ⟨hDσ, hLR⟩ := lockWalk_drf_lockRun hNW _ hT hD hP (fun _ _ => ⟨rfl, rfl⟩) hW
   rw [hEq (crossCheck_drfInflight hX hW hDσ), hLR]
@@ -434,7 +443,7 @@ open OpLean.High.Examples
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `gemm128Ablation2x4Hoisted1DeepHK`: `gemm128Ablation2x4Hoisted1Deep_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem gemm128Ablation2x4Hoisted1Deep_inflightCheck : gemm128Ablation2x4Hoisted1DeepHK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of gemm128Ablation2x4Hoisted1Deep_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     gemm128Ablation2x4Hoisted1Deep_crossCheck
@@ -446,7 +455,7 @@ theorem gemm128Ablation2x4Hoisted1Deep_cfgSafe : CfgSafe (compileKernel (lowerHK
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128FastRdna3HK`: `multiWaveWmmaGemm128FastRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128FastRdna3_inflightCheck : multiWaveWmmaGemm128FastRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128FastRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128FastRdna3_crossCheck
@@ -590,7 +599,7 @@ theorem gemm128Epilogue_inflight_refines_hbm_bv {hk : HKernel}
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128ReluRdna3HK`: `multiWaveWmmaGemm128ReluRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128ReluRdna3_inflightCheck : multiWaveWmmaGemm128ReluRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128ReluRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128ReluRdna3_crossCheck
@@ -647,7 +656,7 @@ theorem multiWaveWmmaGemm128ReluRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128ScaleRdna3HK`: `multiWaveWmmaGemm128ScaleRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128ScaleRdna3_inflightCheck : multiWaveWmmaGemm128ScaleRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128ScaleRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128ScaleRdna3_crossCheck
@@ -704,7 +713,7 @@ theorem multiWaveWmmaGemm128ScaleRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128BiasAddRdna3HK`: `multiWaveWmmaGemm128BiasAddRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128BiasAddRdna3_inflightCheck : multiWaveWmmaGemm128BiasAddRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128BiasAddRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128BiasAddRdna3_crossCheck
@@ -759,7 +768,7 @@ theorem multiWaveWmmaGemm128BiasAddRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128ScaleReluRdna3HK`: `multiWaveWmmaGemm128ScaleReluRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128ScaleReluRdna3_inflightCheck : multiWaveWmmaGemm128ScaleReluRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128ScaleReluRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128ScaleReluRdna3_crossCheck
@@ -816,7 +825,7 @@ theorem multiWaveWmmaGemm128ScaleReluRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128AffineRdna3HK`: `multiWaveWmmaGemm128AffineRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128AffineRdna3_inflightCheck : multiWaveWmmaGemm128AffineRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128AffineRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128AffineRdna3_crossCheck
@@ -871,7 +880,7 @@ theorem multiWaveWmmaGemm128AffineRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128AffineReluRdna3HK`: `multiWaveWmmaGemm128AffineReluRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128AffineReluRdna3_inflightCheck : multiWaveWmmaGemm128AffineReluRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128AffineReluRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128AffineReluRdna3_crossCheck
@@ -928,7 +937,7 @@ theorem multiWaveWmmaGemm128AffineReluRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128Exp2Rdna3HK`: `multiWaveWmmaGemm128Exp2Rdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128Exp2Rdna3_inflightCheck : multiWaveWmmaGemm128Exp2Rdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128Exp2Rdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128Exp2Rdna3_crossCheck
@@ -983,7 +992,7 @@ theorem multiWaveWmmaGemm128Exp2Rdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128SquareRdna3HK`: `multiWaveWmmaGemm128SquareRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128SquareRdna3_inflightCheck : multiWaveWmmaGemm128SquareRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128SquareRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128SquareRdna3_crossCheck
@@ -1040,7 +1049,7 @@ theorem multiWaveWmmaGemm128SquareRdna3_inflight_refines_hbm_bv
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 /-- `HKernel.inflightCheck` for `multiWaveWmmaGemm128ClampLowRdna3HK`: `multiWaveWmmaGemm128ClampLowRdna3_cfgAsyncCheck` plus `progInflightWf`,
-`progSLoadWf` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
+`wgpTailCheck` (by kernel evaluation) and `crossCheck` (`…_crossCheck`, `InflightCrossCerts`). -/
 theorem multiWaveWmmaGemm128ClampLowRdna3_inflightCheck : multiWaveWmmaGemm128ClampLowRdna3HK.inflightCheck 8 = true :=
   HKernel.inflightCheck_of multiWaveWmmaGemm128ClampLowRdna3_cfgAsyncCheck (by decide +kernel) (by decide +kernel)
     multiWaveWmmaGemm128ClampLowRdna3_crossCheck

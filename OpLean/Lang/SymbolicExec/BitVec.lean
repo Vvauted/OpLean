@@ -635,25 +635,40 @@ theorem execBvInstr_sMovB32 {W : Nat} (st : BvWaveState W) (dst src0 : Nat) :
     execBvInstr (.sMovB32 dst src0) st = st.updSgpr dst (st.sgprs src0) := rfl
 
 theorem execBvInstr_sMovkI32 {W : Nat} (st : BvWaveState W) (dst imm16 : Nat) :
-    execBvInstr (.sMovkI32 dst imm16) st = st.updSgpr dst (BitVec.ofNat 32 imm16) := rfl
+    execBvInstr (.sMovkI32 dst imm16) st = st.updSgpr dst ((BitVec.ofNat 16 imm16).signExtend 32) := rfl
+
+/-- `s_movk_i32` with an immediate below `0x8000` (sign bit clear) loads the immediate itself. -/
+@[simp, roof_simps] theorem bv_signExtend_ofNat16_lt (k : Nat) (h : k < 32768) :
+    (BitVec.ofNat 16 k).signExtend 32 = BitVec.ofNat 32 k := by
+  have hm : (BitVec.ofNat 16 k).msb = false := by
+    rw [BitVec.msb_eq_decide]; simp [BitVec.toNat_ofNat]; omega
+  rw [BitVec.signExtend_eq_setWidth_of_msb_false hm]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+  omega
 
 theorem execBvInstr_sAddU32 {W : Nat} (st : BvWaveState W) (dst src0 src1 : Nat) :
-    execBvInstr (.sAddU32 dst src0 src1) st = st.updSgpr dst (st.sgprs src0 + st.sgprs src1) := rfl
+    execBvInstr (.sAddU32 dst src0 src1) st = (st.updSgpr dst (st.sgprs src0 + st.sgprs src1)).updScc
+      (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + (st.sgprs src1).toNat)) := rfl
 
 theorem execBvInstr_sAddImm1U32 {W : Nat} (st : BvWaveState W) (dst src0 : Nat) :
-    execBvInstr (.sAddImm1U32 dst src0) st = st.updSgpr dst (st.sgprs src0 + 1#32) := rfl
+    execBvInstr (.sAddImm1U32 dst src0) st = (st.updSgpr dst (st.sgprs src0 + 1#32)).updScc
+      (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + 1)) := rfl
 
 theorem execBvInstr_sAddImmU32 {W : Nat} (st : BvWaveState W) (dst src0 imm : Nat) :
-    execBvInstr (.sAddImmU32 dst src0 imm) st = st.updSgpr dst (st.sgprs src0 + BitVec.ofNat 32 imm) := rfl
+    execBvInstr (.sAddImmU32 dst src0 imm) st = (st.updSgpr dst (st.sgprs src0 + BitVec.ofNat 32 imm)).updScc
+      (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + (BitVec.ofNat 32 imm).toNat)) := rfl
 
 theorem execBvInstr_sSubU32 {W : Nat} (st : BvWaveState W) (dst src0 src1 : Nat) :
-    execBvInstr (.sSubU32 dst src0 src1) st = st.updSgpr dst (st.sgprs src0 - st.sgprs src1) := rfl
+    execBvInstr (.sSubU32 dst src0 src1) st = (st.updSgpr dst (st.sgprs src0 - st.sgprs src1)).updScc
+      (decide (st.sgprs src0 < st.sgprs src1)) := rfl
 
 theorem execBvInstr_sMulI32 {W : Nat} (st : BvWaveState W) (dst src0 src1 : Nat) :
     execBvInstr (.sMulI32 dst src0 src1) st = st.updSgpr dst (st.sgprs src0 * st.sgprs src1) := rfl
 
 theorem execBvInstr_sLshlB32 {W : Nat} (st : BvWaveState W) (dst src0 imm : Nat) :
-    execBvInstr (.sLshlB32 dst src0 imm) st = st.updSgpr dst (st.sgprs src0 <<< (imm &&& 31)) := rfl
+    execBvInstr (.sLshlB32 dst src0 imm) st = (st.updSgpr dst (st.sgprs src0 <<< (imm &&& 31))).updScc
+      (decide (st.sgprs src0 <<< (imm &&& 31) ≠ 0#32)) := rfl
 
 theorem execBvInstr_sLoad {W : Nat} (st : BvWaveState W) (cnt sdst sbase off : Nat) :
     execBvInstr (.sLoad cnt sdst sbase off) st =
@@ -720,7 +735,8 @@ theorem updScc_eq_record {W : Nat} (st : BvWaveState W) (b : Bool) :
     st.updScc b = { st with scc := b } := rfl
 
 theorem execBvInstr_sAddImm1U32_eq {W : Nat} (st : BvWaveState W) (dst src0 : Nat) :
-    execBvInstr (.sAddImm1U32 dst src0) st = st.updSgpr dst (st.sgprs src0 + 1#32) := rfl
+    execBvInstr (.sAddImm1U32 dst src0) st = (st.updSgpr dst (st.sgprs src0 + 1#32)).updScc
+      (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + 1)) := rfl
 
 -- Seal all 8 state combinators @[irreducible] so Lean never unfolds state spines:
 attribute [irreducible]
@@ -1585,7 +1601,8 @@ theorem roofBvWP_sMov {W : Nat} {prog : Cdna3Program} {base exitId dst src0 src1
 theorem roofBvWP_sAdd {W : Nat} {prog : Cdna3Program} {base exitId dst src0 src1 : Nat}
     {v : BitVec 32} {st : BvWaveState W} {Q : BvWaveState W → Prop}
     (hv : st.sgprs src0 + st.sgprs src1 = v)
-    (h : Q (st.updSgpr dst v)) :
+    (h : Q ((st.updSgpr dst v).updScc
+      (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + (st.sgprs src1).toNat)))) :
     RoofBvWP prog base exitId (.letScalar dst .add src0 src1) st Q := by
   subst hv
   exact fun hm => ⟨_, by simpa [execBvInstr_sAddU32] using compileStmtAux_bv_steps_atomicInstr rfl rfl hm st, h⟩
@@ -1593,7 +1610,7 @@ theorem roofBvWP_sAdd {W : Nat} {prog : Cdna3Program} {base exitId dst src0 src1
 theorem roofBvWP_sSub {W : Nat} {prog : Cdna3Program} {base exitId dst src0 src1 : Nat}
     {v : BitVec 32} {st : BvWaveState W} {Q : BvWaveState W → Prop}
     (hv : st.sgprs src0 - st.sgprs src1 = v)
-    (h : Q (st.updSgpr dst v)) :
+    (h : Q ((st.updSgpr dst v).updScc (decide (st.sgprs src0 < st.sgprs src1)))) :
     RoofBvWP prog base exitId (.letScalar dst .sub src0 src1) st Q := by
   subst hv
   exact fun hm => ⟨_, by simpa [execBvInstr_sSubU32] using compileStmtAux_bv_steps_atomicInstr rfl rfl hm st, h⟩
@@ -1608,14 +1625,14 @@ theorem roofBvWP_sMul {W : Nat} {prog : Cdna3Program} {base exitId dst src0 src1
 
 theorem roofBvWP_sMovk {W : Nat} {prog : Cdna3Program} {base exitId dst k src0 src1 : Nat}
     {st : BvWaveState W} {Q : BvWaveState W → Prop}
-    (h : Q (st.updSgpr dst (BitVec.ofNat 32 k))) :
+    (h : Q (st.updSgpr dst ((BitVec.ofNat 16 k).signExtend 32))) :
     RoofBvWP prog base exitId (.letScalar dst (.movk k) src0 src1) st Q :=
   fun hm => ⟨_, by simpa [execBvInstr_sMovkI32] using compileStmtAux_bv_steps_atomicInstr rfl rfl hm st, h⟩
 
 theorem roofBvWP_sShl {W : Nat} {prog : Cdna3Program} {base exitId dst k src0 src1 : Nat}
     {v : BitVec 32} {st : BvWaveState W} {Q : BvWaveState W → Prop}
     (hv : st.sgprs src0 <<< (k &&& 31) = v)
-    (h : Q (st.updSgpr dst v)) :
+    (h : Q ((st.updSgpr dst v).updScc (decide (st.sgprs src0 <<< (k &&& 31) ≠ 0#32)))) :
     RoofBvWP prog base exitId (.letScalar dst (.shl k) src0 src1) st Q := by
   subst hv
   exact fun hm => ⟨_, by simpa [execBvInstr_sLshlB32] using compileStmtAux_bv_steps_atomicInstr rfl rfl hm st, h⟩
@@ -1623,7 +1640,8 @@ theorem roofBvWP_sShl {W : Nat} {prog : Cdna3Program} {base exitId dst k src0 sr
 theorem roofBvWP_sAddImm {W : Nat} {prog : Cdna3Program} {base exitId dst k src0 src1 : Nat}
     {v : BitVec 32} {st : BvWaveState W} {Q : BvWaveState W → Prop}
     (hv : st.sgprs src0 + BitVec.ofNat 32 k = v)
-    (h : Q (st.updSgpr dst v)) :
+    (h : Q ((st.updSgpr dst v).updScc
+      (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + (BitVec.ofNat 32 k).toNat)))) :
     RoofBvWP prog base exitId (.letScalar dst (.addImm k) src0 src1) st Q := by
   subst hv
   exact fun hm => ⟨_, by simpa [execBvInstr_sAddImmU32] using compileStmtAux_bv_steps_atomicInstr rfl rfl hm st, h⟩
@@ -1824,7 +1842,8 @@ theorem roofBvWP_forRange {W : Nat} {prog : Cdna3Program} {base exitId : Nat}
     (hStep : ∀ i < n, ∀ stI, Inv i stI →
       stI.sgprs iter < stI.sgprs lim ∧
       RoofBvWP prog (base + 1) (base + 1 + compileStmtLen body) body (stI.updScc true)
-        (fun stMid => Inv (i + 1) (stMid.updSgpr iter (stMid.sgprs iter + 1#32))))
+        (fun stMid => Inv (i + 1) ((stMid.updSgpr iter (stMid.sgprs iter + 1#32)).updScc
+          (decide (2 ^ 32 ≤ (stMid.sgprs iter).toNat + 1)))))
     (hDone : ∀ stN, Inv n stN → ¬(stN.sgprs iter < stN.sgprs lim) ∧ Q (stN.updScc false)) :
     RoofBvWP prog base exitId (.forRange tag iter lim trips body) st Q := by
   intro hm
@@ -1855,7 +1874,8 @@ theorem roofBvWP_pingPong {W : Nat} {prog : Cdna3Program} {base exitId iter lim 
           RoofBvWP prog (base + compileStmtLen prolog + 1 + compileStmtLen phase0)
             (base + compileStmtLen prolog + 1 + compileStmtLen phase0 + compileStmtLen phase1)
             phase1 stM
-            (fun stN => Inv (i + 1) (stN.updSgpr iter (stN.sgprs iter + 1#32)))))
+            (fun stN => Inv (i + 1) ((stN.updSgpr iter (stN.sgprs iter + 1#32)).updScc
+              (decide (2 ^ 32 ≤ (stN.sgprs iter).toNat + 1))))))
     (hDone : ∀ st, Inv n st → ¬ st.sgprs iter < st.sgprs lim)
     (hEpilog : ∀ stN, Inv n stN →
       RoofBvWP prog

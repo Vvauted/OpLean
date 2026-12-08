@@ -1460,11 +1460,14 @@ theorem roofWgWP_of_hbmWrite {NW W : Nat} {prog : Cdna3Program} {base exitId : N
 @[simp] theorem waveView_setAllWavesScc {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
     (w : Fin NW) : waveView (setAllWavesScc st b) w = { waveView st w with scc := b } := rfl
 
-/-- Uniform workgroup state transformation applying `s_add_u32 iter, iter, 1` to every wave. -/
+/-- Uniform workgroup state transformation applying `s_add_u32 iter, iter, 1` to every wave
+(the carry goes to SCC, as on hardware). -/
 @[inline] def bumpAllWavesIter {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
     BvWorkgroupState NW W :=
   { st with waves := fun w =>
-      { st.waves w with sgprs := bvSetIdx (st.waves w).sgprs iter ((st.waves w).sgprs iter + 1#32) } }
+      { st.waves w with
+        sgprs := bvSetIdx (st.waves w).sgprs iter ((st.waves w).sgprs iter + 1#32)
+        scc := decide (2 ^ 32 ≤ ((st.waves w).sgprs iter).toNat + 1) } }
 
 @[simp] theorem bumpAllWavesIter_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
     (bumpAllWavesIter st iter).hbm = st.hbm := rfl
@@ -1497,7 +1500,8 @@ theorem roofWgWP_of_hbmWrite {NW W : Nat} {prog : Cdna3Program} {base exitId : N
     (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).agprs = (st.waves w).agprs := rfl
 
 @[simp, roof_simps] theorem bumpAllWavesIter_waves_scc {NW W : Nat} (st : BvWorkgroupState NW W)
-    (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).scc = (st.waves w).scc := rfl
+    (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).scc =
+      decide (2 ^ 32 ≤ ((st.waves w).sgprs iter).toNat + 1) := rfl
 
 attribute [roof_simps]
   waveView_hbm waveView_lds waveView_kernarg waveView_sgprs waveView_vgprs waveView_agprs waveView_scc

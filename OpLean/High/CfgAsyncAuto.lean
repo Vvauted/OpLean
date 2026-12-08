@@ -47,11 +47,11 @@ open OpLean.AMDGPU
 the compiled kernel body writes the condition flag only through compiled loop headers. -/
 def HKernel.cfgAsyncCheck (hk : HKernel) (NW : Nat) : Bool :=
   hk.asyncCheck NW && (compileKernel (lowerHKernel hk)).ctrlPure &&
-    (lowerHKernel hk).body.checkAll (fun ins => !instrSetsScc ins) (fun _ => true)
+    (lowerHKernel hk).body.checkAll instrCtrlPure (fun _ => true)
 
 theorem HKernel.cfgAsyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.cfgAsyncCheck NW = true) :
     hk.asyncCheck NW = true ∧ (compileKernel (lowerHKernel hk)).ctrlPure = true ∧
-      (lowerHKernel hk).body.checkAll (fun ins => !instrSetsScc ins) (fun _ => true) = true := by
+      (lowerHKernel hk).body.checkAll instrCtrlPure (fun _ => true) = true := by
   unfold HKernel.cfgAsyncCheck at h
   simp only [Bool.and_eq_true] at h
   exact ⟨h.1.1, h.1.2, h.2⟩
@@ -59,7 +59,7 @@ theorem HKernel.cfgAsyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.cfgAsyncCh
 /-- Assemble `HKernel.cfgAsyncCheck` from its three parts. -/
 theorem HKernel.cfgAsyncCheck_of {hk : HKernel} {NW : Nat} (hA : hk.asyncCheck NW = true)
     (hC : (compileKernel (lowerHKernel hk)).ctrlPure = true)
-    (hP : (lowerHKernel hk).body.checkAll (fun ins => !instrSetsScc ins) (fun _ => true) = true) :
+    (hP : (lowerHKernel hk).body.checkAll instrCtrlPure (fun _ => true) = true) :
     hk.cfgAsyncCheck NW = true := by
   unfold HKernel.cfgAsyncCheck
   rw [hA, hC, hP]
@@ -182,13 +182,13 @@ theorem cfgAsyncRun_eq_lockRun {NW : Nat} (hNW : 0 < NW) (k : GKernel)
     {st₀ : BvWorkgroupState NW 32} {tr : MProg 32}
     (hT : GTrace k.body st₀ tr) (hD : DrfAlongLockstep tr st₀)
     (hCtrl : (compileKernel k).ctrlPure = true)
-    (hP : k.body.checkAll (fun ins => !instrSetsScc ins) (fun _ => true) = true)
+    (hP : k.body.checkAll instrCtrlPure (fun _ => true) = true)
     (hU : ∀ w w' : Fin NW, (st₀.waves w).sgprs = (st₀.waves w').sgprs ∧
       (st₀.waves w).scc = (st₀.waves w').scc)
     {stF : BvWorkgroupState NW 32} (hRun : CfgAsyncRun (compileKernel k) st₀ stF) :
     stF = MProg.lockRun tr st₀ := by
   obtain ⟨σ, hW, hEx⟩ := cfgAsyncRun_lockWalk hNW _ hCtrl hU hRun
-  have hSU : SccUniform st₀ := ⟨(st₀.waves ⟨0, hNW⟩).scc, fun w => (hU w ⟨0, hNW⟩).2⟩
+  have hSU : CtrlUniform st₀ := hU
   obtain ⟨σ₁, hPath, hRef⟩ := hT.lockPath_of_checkAll (compileKernel k) 0 (compileStmtLen k.body)
     (bvProgBlocksMatch_compileKernel k) hP hSU
   obtain ⟨b, hb⟩ := (hT.sccUniformAlong hP hSU).last

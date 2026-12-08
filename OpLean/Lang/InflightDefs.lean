@@ -69,11 +69,12 @@ counters are `queueCount q pend`. Events:
    `waitLgkmQueue` assumes (FIFO only when no SMEM is pending, otherwise only `lgkmcnt(0)` gives
    information).
 5. **Queue assignment (`hwQueue?`).** VMEM loads → `vm`; VMEM stores → `vs` on `gfx1100` (RDNA3),
-   `vm` on `gfx942`; SMEM and DS → `lgkm`. This agrees with `Cdna3Instr.toSbOpFor` except for
-   `buffer_store` on `gfx1100`, which `toSbOpFor` counts in `vm` although RDNA3 counts *every*
-   VMEM store in `vscnt`. With such a `buffer_store` the scoreboard is unsound
-   (`[load, buffer_store, s_waitcnt vmcnt(1)]` is accepted as retiring the load, but on hardware
-   `vmcnt = 1` holds with the load pending), so `progInflightWf` excludes it.
+   `vm` on `gfx942`; SMEM and DS → `lgkm`. This agrees with `Cdna3Instr.toSbOpFor` on both targets
+   (in particular `buffer_store` is counted in `vs` on `gfx1100` by both, as RDNA3 counts every
+   VMEM store in `vscnt`), so `progInflightWf` admits every VMEM store. `s_load` must load 1, 2 or
+   4 dwords (`s_load_b32/b64/b128`, the only encodings): a zero-dword `s_load` would have an empty
+   scoreboard write list, so `pendingHasSmem` would not see it and `waitLgkmQueue` would treat
+   `lgkm` as FIFO although the SMEM entry retires out of order.
 6. **`s_barrier`** only synchronises control (`CfgAsyncStep.barrier`); it does not wait for
    memory. (RDNA3 hardware gives no memory ordering at `s_barrier` without `s_waitcnt`.)
 7. **SMEM** reads `kernarg`, which no instruction writes, so its perform time is irrelevant.
@@ -332,10 +333,12 @@ def valuArity : GValuOp → Nat
 /-- Register-frame well-formedness: every register `execBvInstr` reads (writes) is among the
 `readRegs` (`writeRegs`) that `toSbOpFor` reports, with an injective encoding; LDS-DMA is
 excluded on `gfx1100` (`buffer_store` is counted in `vs` on `gfx1100` by both `hwQueue?` and
-`toSbOpFor`, so it is admitted on both targets). VGPR address
+`toSbOpFor`, so it is admitted on both targets); an `s_load` loads 1, 2 or 4 dwords (the hardware
+encodings; this also makes its scoreboard write list nonempty). VGPR address
 operands are encoded raw by `toSbOpFor`, so they must lie below `1000`; `ds_write` data must be
 VGPR/AGPR (`ldsReadRegPending` only protects encodings `< 2000`). -/
 def instrInflightWf (arch : String) : Cdna3Instr → Bool
+  | .sLoad count _ _ _ => decide (count = 1 ∨ count = 2 ∨ count = 4)
   | .globalLoad w vdst vaddr _ _ => vdst.vecWf w.dwords && decide (vaddr < 1000)
   | .bufferLoad w vdata vaddr _ _ => vdata.vecWf w.dwords && decide (vaddr < 1000)
   | .dsRead w vdst addr _ => vdst.vecWf w.dwords && decide (addr < 1000)
@@ -353,9 +356,16 @@ def instrInflightWf (arch : String) : Cdna3Instr → Bool
       srcs.all (fun s => match s with | .reg r => r.sbWf 1 | .imm _ => true)
   | _ => true
 
+/-- Hardware operand rules not needed by the link proofs but needed for `execBvInstr` to describe
+the instruction: `v_wmma` operand overlap (`GRegSpan.wmmaRegsOk`). -/
+def instrOperandsOk : Cdna3Instr → Bool
+  | .vWmma _ vdst a b c => GRegSpan.wmmaRegsOk vdst a b c
+  | _ => true
+
 /-- Program-level side conditions of the link theorems (all decidable). -/
 def progInflightWf (prog : Cdna3Program) : Bool :=
-  prog.blocks.all (fun b => b.ctrlWf && b.instrs.all (instrInflightWf prog.arch))
+  prog.blocks.all (fun b => b.ctrlWf &&
+    b.instrs.all (fun i => instrInflightWf prog.arch i && instrOperandsOk i))
 
 /-! ## 4. Flight intervals along a lock-step trace -/
 

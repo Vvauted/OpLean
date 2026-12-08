@@ -62,7 +62,7 @@ private theorem foldl_rel2 {α β : Type _} (R : α → α → Prop) (f : α →
   | nil => intro a₁ a₂ ha; exact ha
   | cons b rest ih => intro a₁ a₂ ha; exact ih _ _ (h a₁ a₂ b ha)
 
-private theorem bvWriteSpanDwords_ctrl {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
+theorem bvWriteSpanDwords_ctrl {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) (h : ¬ sp.kind = .sgpr) :
     (bvWriteSpanDwords st sp n vals).sgprs = st.sgprs ∧
       (bvWriteSpanDwords st sp n vals).scc = st.scc := by

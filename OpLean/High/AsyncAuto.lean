@@ -65,6 +65,15 @@ theorem singleStoreTensor_mem {sites : List (Nat × Nat × MatrixTileSpec)}
   have := List.all_eq_true.1 h _ hm
   simpa using this
 
+/-- Launch and LDS-layout conditions under which the model describes the hardware: the argument
+list is non-empty (only then is the kernarg segment pointer passed in `s[0:1]`, so that the
+workgroup IDs start at `s2` as `abiInitBvWaveState` assumes), and every shared-memory tile starts
+and strides at a 4-byte boundary (memory is modelled as one dword per byte address, which matches
+the hardware only for 4-byte-aligned dword accesses). -/
+def HKernel.launchLayoutOk (hk : HKernel) : Bool :=
+  !(buildAbiConfig hk).args.isEmpty &&
+  hk.smemTiles.all (fun s => s.offsetBytes % 4 == 0 && s.singleStageBytes % 4 == 0)
+
 /-- Every static side condition of the free-running-wave theorem, as one decidable check. -/
 def HKernel.asyncCheck (hk : HKernel) (NW : Nat) : Bool :=
   match hk.hoistMatrixAddrs with
@@ -78,7 +87,7 @@ def HKernel.asyncCheck (hk : HKernel) (NW : Nat) : Bool :=
       (emitAbiLoadPrologue hk).checkAll (fun ins => !instrTouchesMem ins) (fun _ => true) &&
       !(emitAbiLoadPrologue hk).hasBarrier &&
       decide (hk.u32Params.length ≤ 16) && decide (1 < NW) && decide (NW ≤ 16) &&
-      singleStoreTensor hk.body.storeSites
+      singleStoreTensor hk.body.storeSites && hk.launchLayoutOk
 
 /-- The facts certified by `HKernel.asyncCheck`. -/
 structure HKernel.AsyncFacts (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec) : Prop where
@@ -94,6 +103,7 @@ structure HKernel.AsyncFacts (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec
   nwGt : 1 < NW
   nwLe : NW ≤ 16
   single : singleStoreTensor hk.body.storeSites = true
+  launch : hk.launchLayoutOk = true
 
 theorem HKernel.asyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.asyncCheck NW = true) :
     ∃ hs, hk.AsyncFacts NW hs := by
@@ -102,8 +112,10 @@ theorem HKernel.asyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.asyncCheck NW
   · exact absurd h Bool.false_ne_true
   · rename_i hs hHoist
     simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hwf, hSafe⟩, hHbm⟩, hLS⟩, hAsync⟩, hPro⟩, hProBar⟩, hU⟩, hGt⟩, hLe⟩, hSingle⟩ := h
-    exact ⟨hs, ⟨hHoist, hwf, hSafe, hHbm, hLS, hAsync, hPro, hProBar, hU, hGt, hLe, hSingle⟩⟩
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hwf, hSafe⟩, hHbm⟩, hLS⟩, hAsync⟩, hPro⟩, hProBar⟩, hU⟩, hGt⟩, hLe⟩, hSingle⟩,
+      hLaunch⟩ := h
+    exact ⟨hs, ⟨hHoist, hwf, hSafe, hHbm, hLS, hAsync, hPro, hProBar, hU, hGt, hLe, hSingle,
+      hLaunch⟩⟩
 
 theorem HKernel.AsyncFacts.ctx {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     (F : hk.AsyncFacts NW hs) : AsyncCtx hk NW hs :=

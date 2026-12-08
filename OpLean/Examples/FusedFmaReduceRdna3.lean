@@ -700,7 +700,7 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
             · subst hr1; roof_bv_peel; exact hShlBv l
             · roof_bv_peel
           · dsimp only [privOutA, st1T, st1, setAllWavesScc]; roof_bv_peel
-          · dsimp only [privOutA, st1T, st1, setAllWavesScc]; roof_bv_peel
+          · dsimp only [privOutA, st1T, st1, setAllWavesScc]; roof_bv_peel; try decide
         · intro a ⟨l₀, hl₀⟩
           subst hl₀
           dsimp only [ldsOutA]
@@ -813,7 +813,7 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
               { sgprs := fun r => if r = 12 then BitVec.ofNat 32 (2 ^ (k + 1)) else ws.sgprs r
                 vgprs := ws.vgprs
                 agprs := ws.agprs
-                scc := ws.scc }
+                scc := decide (ws.sgprs 12 <<< (1 &&& 31) ≠ 0#32) }
             let ldsOutB : Fin 4 → Nat → BitVec 32 := fun w a =>
               if h : ∃ l : Fin 32, a = 4 * (w.val * 32 + l.val) then
                 natToF32Bits (bSum val0 (k + 1) (w.val * 32 + (Classical.choose h).val))
@@ -840,7 +840,7 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
                   · roof_bv_peel
                 · dsimp only [privOutB, stMid]; roof_bv_peel
                 · dsimp only [privOutB, stMid]; roof_bv_peel
-                · dsimp only [privOutB, stMid]; roof_bv_peel
+                · dsimp only [privOutB, stMid]; roof_bv_peel; with_unfolding_all rfl
               · intro a ⟨l₀, hl₀⟩
                 subst hl₀; dsimp only [ldsOutB]
                 have hEx : ∃ l : Fin 32, 4 * (w.val * 32 + l₀.val) = 4 * (w.val * 32 + l.val) := ⟨l₀, rfl⟩

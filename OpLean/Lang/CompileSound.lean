@@ -547,6 +547,6 @@ theorem compileKernel_zero_spill (k : GKernel) {minWaves : ℕ}
 theorem compileKernel_lds_within_mi300x (k : GKernel) {minWaves : ℕ}
     (h : GRealizable k minWaves) :
     (compileKernel k).ldsBytes ≤ cdna3LdsBytesMax :=
-  h.2.1
+  h.2.1.1
 
 end OpLean.Lang

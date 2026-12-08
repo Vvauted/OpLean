@@ -12,10 +12,9 @@ public import OpLean.Lang.AsyncReduction
 /-!
 # The Workgroup Link for In-Flight Memory Operations (`OpLean.Lang.InflightGroup`)
 
-Proves the workgroup link `inflightWorkgroupLink' : InflightWorkgroupLink' NW W prog`, i.e.
-`InflightWorkgroupLink` of `InflightDefs` under the side condition `progSLoadWf prog = true` (as
-in `InflightWave`: with a zero-dword `s_load` the statement is false already for one wave). No
-further hypothesis is needed.
+Proves the workgroup link `inflightWorkgroupLink : InflightWorkgroupLink NW W prog` of
+`InflightDefs` (no hypothesis beyond those of the statement; `progInflightWf` excludes
+zero-dword `s_load`s, see `InflightWave`).
 
 ## Method
 
@@ -45,7 +44,7 @@ further hypothesis is needed.
   acting wave is flushed first: `flushAll_front_eq` with `perform_flush_eq`, `retire_flush_eq`),
   waits and barriers only advance the counters. At the end nothing is in flight and every wave has
   executed all of `σ`, so the final state is the lock-step final state (`minv_final`).
-* `inflightWorkgroupLink'` combines both passes.
+* `inflightWorkgroupLink` combines both passes.
 -/
 
 @[expose] public section
@@ -120,7 +119,7 @@ theorem retire_split {arch : String} {pend : List (InflightOp W)} {i : Nat} {e :
 
 /-- The per-wave invariant is preserved by every step (of any wave). -/
 theorem step_waveInvU {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {s s' : InflightState NW W} (hinv : ∀ u, WaveInvU prog s u) (hst : InflightStep prog s s') :
     ∀ u, WaveInvU prog s' u := by
   intro u
@@ -137,7 +136,7 @@ theorem step_waveInvU {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     by_cases hu : u = w
     · subst hu
       obtain ⟨Q, hsb, hE⟩ := (hinv u).sb p hpos
-      obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hsl hi
+      obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hi
       have hxok : EntryOk prog.arch
           ({ ins := ins, queue := q, issueRegs := s.wg.waves u } : InflightOp W) := ⟨hq, hwfi, hsli⟩
       have hnew := pairOk_new hE (hinv u).ok hxok (sbAt_safe hsafe hsb hi)
@@ -1315,16 +1314,16 @@ theorem flushAux_sgprs_frame {arch : String} {s s' : InflightState NW W} {u : Fi
   exact flushAux_sgprs_congr u _ _ _ hok (by rw [hw]) (by rw [hw]) hk
 
 theorem cstep {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     (hC : prog.ctrlPure = true) {s s' : InflightState NW W} {c : CfgAsyncState NW W}
     (hI : CInv prog s c) (hst : InflightStep prog s s') :
     ∃ c', CInv prog s' c' ∧ (c' = c ∨ CfgAsyncStep prog c c') := by
-  have hwave' := step_waveInvU hsafe hwf hsl hI.wave hst
+  have hwave' := step_waveInvU hsafe hwf hI.wave hst
   have hcpos : ∀ w, c.pos w = s.pos w := fun w => by rw [hI.pos]
   cases hst with
   | exec w p ins hpos hi hq hsync =>
     obtain ⟨Q, hsb, hE⟩ := (hI.wave w).sb p hpos
-    have hwfi := (instr_wf_of_cfgInstrAt hwf hsl hi).1
+    have hwfi := (instr_wf_of_cfgInstrAt hwf hi).1
     have hd := nonMem_disj hE (hI.wave w).ok hq hsync (sbAt_safe hsafe hsb hi)
     have hP := cfgInstrAt_ctrlPure hi hC
     have hne : ins ≠ .sBarrier := by rintro rfl; simp [isSyncInstr] at hsync
@@ -1369,7 +1368,7 @@ theorem cstep {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
         exact hI.sc u
   | issue w p ins q hpos hi hq =>
     obtain ⟨Q, hsb, hE⟩ := (hI.wave w).sb p hpos
-    obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hsl hi
+    obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hi
     have hxok : EntryOk prog.arch
         ({ ins := ins, queue := q, issueRegs := s.wg.waves w } : InflightOp W) := ⟨hq, hwfi, hsli⟩
     have hnew := pairOk_new hE (hI.wave w).ok hxok (sbAt_safe hsafe hsb hi)
@@ -1485,14 +1484,14 @@ theorem cstep {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     exact ⟨hwave', rfl, hI.ker, hI.sg, hI.sc⟩
 
 theorem cexec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     (hC : prog.ctrlPure = true) {s t : InflightState NW W} (h : InflightExec prog s t) :
     ∀ c, CInv prog s c → ∃ c', CInv prog t c' ∧ CfgAsyncExec prog c c' := by
   induction h with
   | refl => exact fun c hc => ⟨c, hc, CfgAsyncExec.refl _⟩
   | step hst _ ih =>
     intro c hc
-    obtain ⟨c₁, hc₁, h₁⟩ := cstep hsafe hwf hsl hC hc hst
+    obtain ⟨c₁, hc₁, h₁⟩ := cstep hsafe hwf hC hc hst
     obtain ⟨c₂, hc₂, h₂⟩ := ih c₁ hc₁
     rcases h₁ with rfl | h₁
     · exact ⟨c₂, hc₂, h₂⟩
@@ -1502,14 +1501,14 @@ theorem cexec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
 control flow; hence (`cfgAsyncRun_lockWalk`) the lock-step walk from `(0, 0)` is finite. -/
 theorem inflightRun_lockWalk {prog : Cdna3Program} (hNW : 0 < NW) (hC : prog.ctrlPure = true)
     (hsafe : CfgSafe prog.toSbCfg) (hwf : progInflightWf prog = true)
-    (hsl : progSLoadWf prog = true) {st₀ stF : BvWorkgroupState NW W}
+    {st₀ stF : BvWorkgroupState NW W}
     (hU : ∀ w w' : Fin NW, (st₀.waves w).sgprs = (st₀.waves w').sgprs ∧
       (st₀.waves w).scc = (st₀.waves w').scc)
     (hrun : InflightRun prog st₀ stF) :
     ∃ σ : List Cdna3Instr, LockWalk prog (some (0, 0)) st₀ σ := by
   have hI : CInv prog ⟨st₀, fun _ => some (0, 0), fun _ => []⟩ ⟨st₀, fun _ => some (0, 0)⟩ :=
     ⟨waveInvU_init prog st₀, rfl, rfl, fun _ => rfl, fun _ => rfl⟩
-  obtain ⟨c', hc', hex⟩ := cexec hsafe hwf hsl hC hrun _ hI
+  obtain ⟨c', hc', hex⟩ := cexec hsafe hwf hC hrun _ hI
   have hpos : c'.pos = fun _ => none := hc'.pos
   obtain ⟨wg', pos'⟩ := c'
   simp only at hpos
@@ -1650,7 +1649,7 @@ theorem flushAll_congr {s s' : InflightState NW W} (hwg : s'.wg = s.wg) (hp : s'
 
 /-- **Exec.** -/
 theorem mstep_exec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {σ : List Cdna3Instr} {st₀ : BvWorkgroupState NW W}
     (hdrf : DrfInflightAlongLockstep prog.arch σ st₀)
     {s s' : InflightState NW W} {n : Fin NW → Nat} {T : Fin NW → List (Nat × InflightOp W)}
@@ -1664,7 +1663,7 @@ theorem mstep_exec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     MInv prog σ st₀ s' (updatePc n w (n w + 1)) T := by
   have hD := drfAlong_of_drfInflight (W := W) hdrf
   obtain ⟨Q, hsb, hE⟩ := (h.wave w).sb p hpos
-  have hwfi := (instr_wf_of_cfgInstrAt hwf hsl hi).1
+  have hwfi := (instr_wf_of_cfgInstrAt hwf hi).1
   have hd := nonMem_disj hE (h.wave w).ok hq hsync (sbAt_safe hsafe hsb hi)
   have hne : ins ≠ .sBarrier := by rintro rfl; simp [isSyncInstr] at hsync
   have hw0 := h.pos w
@@ -1722,7 +1721,7 @@ theorem mstep_exec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
 
 /-- **Issue.** -/
 theorem mstep_issue {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {σ : List Cdna3Instr} {st₀ : BvWorkgroupState NW W}
     (hdrf : DrfInflightAlongLockstep prog.arch σ st₀)
     {s s' : InflightState NW W} {n : Fin NW → Nat} {T : Fin NW → List (Nat × InflightOp W)}
@@ -1737,7 +1736,7 @@ theorem mstep_issue {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
       (updWave T w (T w ++ [(n w, { ins := ins, queue := q, issueRegs := s.wg.waves w })])) := by
   have hD := drfAlong_of_drfInflight (W := W) hdrf
   obtain ⟨Q, hsb, hE⟩ := (h.wave w).sb p hpos
-  obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hsl hi
+  obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hi
   have hxok : EntryOk prog.arch
       ({ ins := ins, queue := q, issueRegs := s.wg.waves w } : InflightOp W) := ⟨hq, hwfi, hsli⟩
   have hnew := pairOk_new hE (h.wave w).ok hxok (sbAt_safe hsafe hsb hi)
@@ -2079,18 +2078,18 @@ theorem mstep_barrier {prog : Cdna3Program} (hNW : 0 < NW)
     exact h.lock.barrierStep hNW hD hk heq
 
 theorem mstep {prog : Cdna3Program} (hNW : 0 < NW) (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {σ : List Cdna3Instr} {st₀ : BvWorkgroupState NW W}
     (hdrf : DrfInflightAlongLockstep prog.arch σ st₀)
     {s s' : InflightState NW W} {n : Fin NW → Nat} {T : Fin NW → List (Nat × InflightOp W)}
     (h : MInv prog σ st₀ s n T) (hst : InflightStep prog s s') :
     ∃ n' T', MInv prog σ st₀ s' n' T' := by
-  have hwave' := step_waveInvU hsafe hwf hsl h.wave hst
+  have hwave' := step_waveInvU hsafe hwf h.wave hst
   cases hst with
   | exec w p ins hpos hi hq hsync =>
-    exact ⟨_, _, mstep_exec hsafe hwf hsl hdrf h hwave' hpos hi hq hsync rfl rfl rfl⟩
+    exact ⟨_, _, mstep_exec hsafe hwf hdrf h hwave' hpos hi hq hsync rfl rfl rfl⟩
   | issue w p ins q hpos hi hq =>
-    exact ⟨_, _, mstep_issue hsafe hwf hsl hdrf h hwave' hpos hi hq rfl rfl rfl⟩
+    exact ⟨_, _, mstep_issue hsafe hwf hdrf h hwave' hpos hi hq rfl rfl rfl⟩
   | waitcnt w p vm lgkm hpos hi hvm hlg =>
     refine ⟨_, _, mstep_wait hdrf h hwave' hpos hi (by simp) (fun _ => rfl) (fun _ => rfl)
       ?_ rfl rfl rfl⟩
@@ -2112,7 +2111,7 @@ theorem mstep {prog : Cdna3Program} (hNW : 0 < NW) (hsafe : CfgSafe prog.toSbCfg
     exact ⟨_, _, hn'⟩
 
 theorem mexec {prog : Cdna3Program} (hNW : 0 < NW) (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {σ : List Cdna3Instr} {st₀ : BvWorkgroupState NW W}
     (hdrf : DrfInflightAlongLockstep prog.arch σ st₀)
     {s t : InflightState NW W} (hex : InflightExec prog s t) :
@@ -2121,7 +2120,7 @@ theorem mexec {prog : Cdna3Program} (hNW : 0 < NW) (hsafe : CfgSafe prog.toSbCfg
   | refl => exact fun n T h => ⟨n, T, h⟩
   | step hst _ ih =>
     intro n T h
-    obtain ⟨n₁, T₁, h₁⟩ := mstep hNW hsafe hwf hsl hdrf h hst
+    obtain ⟨n₁, T₁, h₁⟩ := mstep hNW hsafe hwf hdrf h hst
     exact ih n₁ T₁ h₁
 
 theorem minv_init {prog : Cdna3Program} {σ : List Cdna3Instr} {st₀ : BvWorkgroupState NW W}
@@ -2160,19 +2159,13 @@ end Memory
 
 /-! ## 9. The workgroup link -/
 
-/-- The workgroup link, for programs whose `s_load`s load at least one dword (`progSLoadWf`; the
-statement `InflightWorkgroupLink` is false without it, by the counterexample of `InflightWave`
-run by one wave). -/
-def InflightWorkgroupLink' (NW W : Nat) (prog : Cdna3Program) : Prop :=
-  progSLoadWf prog = true → InflightWorkgroupLink NW W prog
-
 /-- **Workgroup link.** -/
-theorem inflightWorkgroupLink' (NW W : Nat) (prog : Cdna3Program) :
-    InflightWorkgroupLink' NW W prog := by
-  intro hsl hNW hC hsafe hwf st₀ stF hU hrun
-  obtain ⟨σ, hσ⟩ := inflightRun_lockWalk hNW hC hsafe hwf hsl hU hrun
+theorem inflightWorkgroupLink (NW W : Nat) (prog : Cdna3Program) :
+    InflightWorkgroupLink NW W prog := by
+  intro hNW hC hsafe hwf st₀ stF hU hrun
+  obtain ⟨σ, hσ⟩ := inflightRun_lockWalk hNW hC hsafe hwf hU hrun
   refine ⟨σ, hσ, fun hdrf => ?_⟩
-  obtain ⟨n, T, hI⟩ := mexec hNW hsafe hwf hsl hdrf hrun _ _ (minv_init hσ)
+  obtain ⟨n, T, hI⟩ := mexec hNW hsafe hwf hdrf hrun _ _ (minv_init hσ)
   exact minv_final hNW (drfAlong_of_drfInflight hdrf) hI
 
 end OpLean.Lang

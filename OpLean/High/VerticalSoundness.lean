@@ -65,21 +65,24 @@ theorem checkGValuSrcOkBool_sound {s : GValuSrc} (h : checkGValuSrcOkBool s = tr
   | imm k => simpa [checkGValuSrcOkBool, GValuSrcOk] using h
 
 @[inline] def checkValuVsrc1OkBool : GValuSrc → Bool
-  | .reg r => r.base < 256
-  | .imm _ => true
+  | .reg r => r.kind == .vgpr && r.base < 256
+  | .imm _ => false
 
 theorem checkValuVsrc1OkBool_sound {s : GValuSrc} (h : checkValuVsrc1OkBool s = true) :
     ValuVsrc1Ok s := by
   cases s with
   | reg r => simpa [checkValuVsrc1OkBool, ValuVsrc1Ok] using h
-  | imm _ => trivial
+  | imm _ => simp [checkValuVsrc1OkBool] at h
 
 /-- Computable per-instruction RDNA3 (`gfx1100`) encodability checker. -/
 def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr → Bool
   | .bufferLoad .. | .bufferLoadLds .. | .bufferStore .. | .vMfma .. => false
-  | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 && vaddr < 256 && saddr < 128
-  | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 && vaddr < 256 && saddr < 128
-  | .sLoad _ sdst sbase offset => sdst < 128 && sbase < 128 && offset < 2 ^ 21
+  | .globalLoad _ vdst vaddr saddr offset =>
+      vdst.base < 256 && vaddr < 256 && saddr < 128 && offset < 4096
+  | .globalStore _ vsrc vaddr saddr offset =>
+      vsrc.base < 256 && vaddr < 256 && saddr < 128 && offset < 4096
+  | .sLoad count sdst sbase offset =>
+      sdst < 128 && sbase < 128 && offset < 2 ^ 21 && (count == 1 || count == 2 || count == 4)
   | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
   | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
@@ -92,7 +95,8 @@ def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
       (match op with
        | .mov | .exp | .frcp => true
        | .add | .xor | .and_ | .shr | .shl
-       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .fadd | .fsub | .fmul | .fmax =>
+           (srcs[1]?.getD (GRegSpan.v 0)).kind == .vgpr && (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
@@ -113,7 +117,7 @@ def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
   | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
       dst < 128 && src0 < 256 && src1 < 256
   | .sAddImm1U32 dst src0 => dst < 128 && src0 < 256
-  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 && src0 < 256 && imm < 128
+  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 && src0 < 256 && imm ≤ 64
   | .sCmpLtU32 src0 src1 => src0 < 256 && src1 < 256
   | .sCmpLgZeroU32 src0 => src0 < 256
   | .sCbranchScc1 tgt | .sCbranchScc0 tgt | .sBranch tgt =>
@@ -197,10 +201,11 @@ theorem checkCdna3InstrRdna3OkBool_sound (tbl : List (Nat × Nat)) (pc : Nat) (i
   | vMfma _ _ _ _ _ => simp [checkCdna3InstrRdna3OkBool] at h
   | globalLoad _ vdst vaddr saddr _ | globalStore _ vdst vaddr saddr _ =>
       simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
-      exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
+      exact ⟨none, _, rfl, ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩, rfl⟩
   | sLoad _ sdst sbase offset =>
-      simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
-      exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
+      simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at h
+      exact ⟨none, _, rfl, ⟨h.1.1.1, h.1.1.2, h.1.2, by rcases h.2 with (h | h) | h <;> simp [h]⟩, rfl⟩
   | dsRead _ vdst addr_ offset | dsWrite _ vdst addr_ offset =>
       simp only [checkCdna3InstrRdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
@@ -464,9 +469,12 @@ private theorem lowerCdna3InstrRdna3_byteSize {pc : Nat} {tp? : Option Nat}
 /-- O(1) instruction encodability check independent of branch-target offset table. -/
 def checkCdna3InstrRdna3Linear : Cdna3Instr → Bool
   | .bufferLoad .. | .bufferLoadLds .. | .bufferStore .. | .vMfma .. => false
-  | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 && vaddr < 256 && saddr < 128
-  | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 && vaddr < 256 && saddr < 128
-  | .sLoad _ sdst sbase offset => sdst < 128 && sbase < 128 && offset < 2 ^ 21
+  | .globalLoad _ vdst vaddr saddr offset =>
+      vdst.base < 256 && vaddr < 256 && saddr < 128 && offset < 4096
+  | .globalStore _ vsrc vaddr saddr offset =>
+      vsrc.base < 256 && vaddr < 256 && saddr < 128 && offset < 4096
+  | .sLoad count sdst sbase offset =>
+      sdst < 128 && sbase < 128 && offset < 2 ^ 21 && (count == 1 || count == 2 || count == 4)
   | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
   | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
@@ -479,7 +487,8 @@ def checkCdna3InstrRdna3Linear : Cdna3Instr → Bool
       (match op with
        | .mov | .exp | .frcp => true
        | .add | .xor | .and_ | .shr | .shl
-       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .fadd | .fsub | .fmul | .fmax =>
+           (srcs[1]?.getD (GRegSpan.v 0)).kind == .vgpr && (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
@@ -500,7 +509,7 @@ def checkCdna3InstrRdna3Linear : Cdna3Instr → Bool
   | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
       dst < 128 && src0 < 256 && src1 < 256
   | .sAddImm1U32 dst src0 => dst < 128 && src0 < 256
-  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 && src0 < 256 && imm < 128
+  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 && src0 < 256 && imm ≤ 64
   | .sCmpLtU32 src0 src1 => src0 < 256 && src1 < 256
   | .sCmpLgZeroU32 src0 => src0 < 256
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => true

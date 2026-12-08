@@ -2398,10 +2398,11 @@ def GValuSrcOk : GValuSrc → Prop
   | .reg r => GRegSpan512Ok r
   | .imm k => k ≤ 64
 
-/-- Second operand of `VOP2` encodes strictly the 8-bit `VSRC1` field (`< 256`). -/
+/-- Second operand of `VOP2`: the 8-bit `VSRC1` field holds a VGPR index only (`< 256`). An inline
+constant or SGPR cannot be encoded there (the encoder would silently emit `v[base]`/`v0`). -/
 def ValuVsrc1Ok : GValuSrc → Prop
-  | .reg r => r.base < 256
-  | .imm _ => True
+  | .reg r => r.kind = .vgpr ∧ r.base < 256
+  | .imm _ => False
 
 private theorem encodeSrc512Spec_lt512 {r : GRegSpan} (h : GRegSpan512Ok r) :
     encodeSrc512Spec r < 512 := by
@@ -2422,8 +2423,8 @@ private theorem encodeValuSrcSpec_lt512 {s : GValuSrc} (h : GValuSrcOk s) :
 private theorem valuVsrc1_lt256 {s : GValuSrc} (h : ValuVsrc1Ok s) :
     (match s with | .reg r => r.base | .imm _ => 0) < 256 := by
   cases s with
-  | reg r => exact h
-  | imm _ => simp
+  | reg r => exact h.2
+  | imm _ => exact h.elim
 
 private theorem rdna3WaitcntSimm16_lt65536 (vm lgkm : Nat) :
     encodeWaitcntSimm16Rdna3 vm lgkm 7 < 65536 := by
@@ -2576,12 +2577,18 @@ def lowerCdna3InstrRdna3 (pc : Nat) (targetPc? : Option Nat) :
   | .sNop => some (.sopp 0 0)
 
 /-- Hardware field-bounds precondition ensuring `lowerCdna3InstrRdna3` produces a well-formed
-non-aliasing RDNA3 instruction word. -/
+non-aliasing RDNA3 instruction word whose meaning is the one `execBvInstr` gives the instruction:
+the global immediate offset is a non-negative signed 13-bit value (`< 4096`), `s_load` has a
+`b32/b64/b128` encoding (1, 2 or 4 dwords), the `VOP2` `VSRC1` operand is a VGPR, and SALU inline
+constants are `0 … 64`. -/
 def Cdna3InstrRdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
   | .bufferLoad .. | .bufferLoadLds .. | .bufferStore .. | .vMfma .. => False
-  | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 ∧ vaddr < 256 ∧ saddr < 128
-  | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 ∧ vaddr < 256 ∧ saddr < 128
-  | .sLoad _ sdst sbase offset => sdst < 128 ∧ sbase < 128 ∧ offset < 2 ^ 21
+  | .globalLoad _ vdst vaddr saddr offset =>
+      vdst.base < 256 ∧ vaddr < 256 ∧ saddr < 128 ∧ offset < 4096
+  | .globalStore _ vsrc vaddr saddr offset =>
+      vsrc.base < 256 ∧ vaddr < 256 ∧ saddr < 128 ∧ offset < 4096
+  | .sLoad count sdst sbase offset =>
+      sdst < 128 ∧ sbase < 128 ∧ offset < 2 ^ 21 ∧ (count = 1 ∨ count = 2 ∨ count = 4)
   | .dsRead _ vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 ∧ src.base < 256 ∧ offset < 65536
   | .dsSwizzle vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
@@ -2594,7 +2601,8 @@ def Cdna3InstrRdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
       (match op with
        | .mov | .exp | .frcp => True
        | .add | .xor | .and_ | .shr | .shl
-       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .fadd | .fsub | .fmul | .fmax =>
+           (srcs[1]?.getD (GRegSpan.v 0)).kind = .vgpr ∧ (srcs[1]?.getD (GRegSpan.v 0)).base < 256
        | .mulLo => GRegSpan512Ok (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            GRegSpan512Ok (srcs[1]?.getD (GRegSpan.v 0)) ∧
@@ -2615,7 +2623,7 @@ def Cdna3InstrRdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
   | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
       dst < 128 ∧ src0 < 256 ∧ src1 < 256
   | .sAddImm1U32 dst src0 => dst < 128 ∧ src0 < 256
-  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 ∧ src0 < 256 ∧ imm < 128
+  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 128 ∧ src0 < 256 ∧ imm ≤ 64
   | .sCmpLtU32 src0 src1 => src0 < 256 ∧ src1 < 256
   | .sCmpLgZeroU32 src0 => src0 < 256
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ =>
@@ -2631,19 +2639,19 @@ theorem lowerCdna3InstrRdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
   | bufferStore _ _ _ _ _ => exact False.elim hok
   | vMfma _ _ _ _ _ => exact False.elim hok
   | globalLoad width vdst vaddr saddr offset =>
-      obtain ⟨h1, h2, h3⟩ := hok
+      obtain ⟨h1, h2, h3, _⟩ := hok
       unfold lowerCdna3InstrRdna3 at hl
       injection hl with hw; subst hw
       have ho := and_0x1FFF_lt_8192 offset
       cases width <;> simp [Rdna3DecodedWord.WellFormed] <;> omega
   | globalStore width vsrc vaddr saddr offset =>
-      obtain ⟨h1, h2, h3⟩ := hok
+      obtain ⟨h1, h2, h3, _⟩ := hok
       unfold lowerCdna3InstrRdna3 at hl
       injection hl with hw; subst hw
       have ho := and_0x1FFF_lt_8192 offset
       cases width <;> simp [Rdna3DecodedWord.WellFormed] <;> omega
   | sLoad count sdst sbase offset =>
-      obtain ⟨h1, h2, h3⟩ := hok
+      obtain ⟨h1, h2, h3, _⟩ := hok
       simp only [lowerCdna3InstrRdna3] at hl
       injection hl with hw; subst hw
       have hnull : rdna3NullSgpr < 128 := by decide
@@ -2692,7 +2700,7 @@ theorem lowerCdna3InstrRdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
           injection hl with hw; subst hw
           simp [Rdna3DecodedWord.WellFormed]; omega
       | add | xor | and_ | shr | shl | fadd | fsub | fmul | fmax =>
-          have h1 : (srcs[1]?.getD (GRegSpan.v 0)).base < 256 := hrest
+          have h1 : (srcs[1]?.getD (GRegSpan.v 0)).base < 256 := hrest.2
           injection hl with hw; subst hw
           simp [Rdna3DecodedWord.WellFormed]; omega
       | mulLo =>

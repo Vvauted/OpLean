@@ -674,7 +674,7 @@ private lemma isVgprSrcBool_sound (v : GValuSrc) :
 def checkLayoutSafeBool : GStmt → Bool
   | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => true
   | .letScalar dst op src0 src1 =>
-      dst ≤ 101 &&
+      decide (2 ≤ dst ∧ dst ≤ 101) &&
       (match op with
        | .mov => src0 ≤ 101
        | .add | .sub | .cmpLt | .mul => src0 ≤ 101 && src1 ≤ 101
@@ -682,13 +682,16 @@ def checkLayoutSafeBool : GStmt → Bool
        | .movk k => k < 65536)
   | .sLoad sdst count sbase offset =>
       (count == 1 || count == 2 || count == 4) &&
-      sbase % 2 == 0 && sbase + 1 ≤ 101 && sdst + count ≤ 102 && offset % 4 == 0 && offset < 2 ^ 20
+      sbase % 2 == 0 && sbase + 1 ≤ 101 && sdst + count ≤ 102 && offset % 4 == 0 && offset < 2 ^ 20 &&
+      sbase == 0 && 2 ≤ sdst
   | .valu dst op srcs _ =>
       dst.kind == .vgpr && dst.count == 1 && dst.base < 256 &&
       (match op with
        | .mov | .exp | .frcp => 1 ≤ srcs.length
-       | .add | .xor | .and_ | .shr | .shl | .mulLo
-       | .fadd | .fsub | .fmul | .fmax => 2 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax =>
+           2 ≤ srcs.length && (srcs[1]?.getD (GRegSpan.v 0)).kind == .vgpr
+       | .mulLo => 2 ≤ srcs.length
        | .fma | .perm | .lshlAdd | .madU24 => 3 ≤ srcs.length)
   | .valuOp dst op srcs _ =>
       dst.kind == .vgpr && dst.count == 1 && dst.base < 256 &&
@@ -710,14 +713,14 @@ def checkLayoutSafeBool : GStmt → Bool
       dst.kind == .vgpr && srcA.kind == .vgpr && srcB.kind == .vgpr && accSrc.kind == .vgpr &&
       dst.count == 8 && srcA.count == 8 && srcB.count == 8 && accSrc.count == 8 &&
       dst.base + 8 ≤ 256 && srcA.base + 8 ≤ 256 && srcB.base + 8 ≤ 256 && accSrc.base + 8 ≤ 256 &&
-      0 < m && 0 < n && 0 < k
+      0 < m && 0 < n && 0 < k && GRegSpan.wmmaRegsOk dst srcA srcB accSrc
   | .hbmLoad dst addrVgpr srsrc soffset width tx elems =>
       0 < tx && 0 < elems && dst.kind != .sgpr && dst.count == width.dwords &&
       dst.base + dst.count ≤ 256 && addrVgpr < 256 &&
       srsrc % 4 == 0 && srsrc + 3 ≤ 101 && soffset ≤ 101
   | .hbmLoadToLds addrVgpr srsrc soffset ldsOff _ tx elems =>
       0 < tx && 0 < elems && addrVgpr < 256 &&
-      srsrc % 4 == 0 && srsrc + 3 ≤ 101 && soffset ≤ 101 && ldsOff < cdna3LdsBytesMax
+      srsrc % 4 == 0 && srsrc + 3 ≤ 101 && soffset ≤ 101 && ldsOff < cdna3LdsBytesMax && ldsOff % 4 == 0
   | .hbmStore src addrVgpr srsrc soffset width tx elems =>
       0 < tx && 0 < elems && src.kind != .sgpr && src.count == width.dwords &&
       src.base + src.count ≤ 256 && addrVgpr < 256 &&
@@ -725,26 +728,26 @@ def checkLayoutSafeBool : GStmt → Bool
   | .globalLoad dst vaddr saddr offset width tx elems =>
       0 < tx && 0 < elems && dst.kind != .sgpr && dst.count == width.dwords &&
       dst.base + dst.count ≤ 256 && vaddr < 256 &&
-      saddr % 2 == 0 && saddr + 1 ≤ 101 && offset < 4096
+      saddr % 2 == 0 && saddr + 1 ≤ 101 && offset < 4096 && offset % 4 == 0
   | .globalStore src vaddr saddr offset width tx elems =>
       0 < tx && 0 < elems && src.kind != .sgpr && src.count == width.dwords &&
       src.base + src.count ≤ 256 && vaddr < 256 &&
-      saddr % 2 == 0 && saddr + 1 ≤ 101 && offset < 4096
+      saddr % 2 == 0 && saddr + 1 ≤ 101 && offset < 4096 && offset % 4 == 0
   | .ldsRead dst addrVgpr offset width _ replays =>
       replays == 0 && dst.kind != .sgpr && dst.count == width.dwords &&
-      dst.base + dst.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax
+      dst.base + dst.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax && offset % 4 == 0
   | .ldsWrite addrVgpr src offset width _ replays =>
       replays == 0 && src.kind != .sgpr && src.count == width.dwords &&
-      src.base + src.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax
+      src.base + src.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax && offset % 4 == 0
   | .dsSwizzle dst srcVgpr offset =>
       dst.kind != .sgpr && dst.count == 1 &&
       dst.base + 1 ≤ 256 && srcVgpr < 256 && offset < 65536
   | .seq s₁ s₂ => checkLayoutSafeBool s₁ && checkLayoutSafeBool s₂
   | .ifScalar _ cond t e => cond ≤ 101 && checkLayoutSafeBool t && checkLayoutSafeBool e
   | .predSplit _ cond t e => cond ≤ 101 && checkLayoutSafeBool t && checkLayoutSafeBool e
-  | .forRange _ iter lim _ body => iter ≤ 101 && lim ≤ 101 && checkLayoutSafeBool body
+  | .forRange _ iter lim _ body => decide (2 ≤ iter ∧ iter ≤ 101) && lim ≤ 101 && checkLayoutSafeBool body
   | .pingPong _ iter lim _ p p0 p1 e =>
-      iter ≤ 101 && lim ≤ 101 &&
+      decide (2 ≤ iter ∧ iter ≤ 101) && lim ≤ 101 &&
       checkLayoutSafeBool p && checkLayoutSafeBool p0 && checkLayoutSafeBool p1 && checkLayoutSafeBool e
   | .ctaGrid _ _ waves body => 0 < waves && checkLayoutSafeBool body
   | .call _ body => checkLayoutSafeBool body
@@ -761,8 +764,8 @@ theorem checkLayoutSafeBool_sound (s : GStmt) :
       intro h
       simp only [checkLayoutSafeBool, Bool.and_eq_true, Bool.or_eq_true,
         beq_iff_eq, decide_eq_true_eq] at h
-      rcases h with ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-      refine ⟨?_, h2, h3, h4, h5, h6⟩
+      rcases h with ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩
+      refine ⟨?_, h2, h3, h4, h5, h6, h7, h8⟩
       rcases h1 with h1 | h1
       · rcases h1 with h1 | h1 <;> [exact Or.inl h1; exact Or.inr (Or.inl h1)]
       · exact Or.inr (Or.inr h1)
@@ -895,15 +898,17 @@ def checkAbiValidBool (k : GKernel) : Bool :=
   k.abi.vgprWorkitemIdMode ≤ 2 &&
   k.abi.reqdWorkgroupSize.1 * k.abi.reqdWorkgroupSize.2.1 * k.abi.reqdWorkgroupSize.2.2 ≤
     k.maxFlatWorkgroupSize &&
-  allKernArgsValidBool k.abi.kernargBytes k.abi.args
+  allKernArgsValidBool k.abi.kernargBytes k.abi.args &&
+  decide (k.abi.vgprWorkitemIdMode = 0 ∧ k.abi.reqdWorkgroupSize.2.1 = 1 ∧
+    k.abi.reqdWorkgroupSize.2.2 = 1)
 
 theorem checkAbiValidBool_sound (k : GKernel) :
     checkAbiValidBool k = true → GAbiValid k := by
   intro h
   simp only [checkAbiValidBool, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq,
     decide_eq_true_eq] at h
-  rcases h with ⟨⟨⟨⟨hne, hkb⟩, hwi⟩, hwg⟩, hargs⟩
-  refine ⟨?_, hkb, hwi, hwg, allKernArgsValidBool_sound k.abi.kernargBytes k.abi.args hargs⟩
+  rcases h with ⟨⟨⟨⟨⟨hne, hkb⟩, hwi⟩, hwg⟩, hargs⟩, h1d⟩
+  refine ⟨?_, hkb, hwi, hwg, allKernArgsValidBool_sound k.abi.kernargBytes k.abi.args hargs, h1d⟩
   intro hempty
   rw [hempty] at hne
   simp at hne
@@ -911,7 +916,7 @@ theorem checkAbiValidBool_sound (k : GKernel) :
 /-- Executable boolean decision procedure for `GRealizable`. -/
 def checkRealizableBool (k : GKernel) (minWaves : Nat := 1) : Bool :=
   k.scratchBytes == 0 &&
-  k.ldsBytes ≤ cdna3LdsBytesMax &&
+  (k.ldsBytes ≤ cdna3LdsBytesMax && k.body.ldsStaticFit k.ldsBytes) &&
   k.usedVgprs ≤ k.vgprCount &&
   k.usedAgprs ≤ k.agprCount &&
   k.usedSgprs ≤ k.sgprCount &&

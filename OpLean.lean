@@ -130,6 +130,7 @@ public import OpLean.Lang.InflightFrame
 public import OpLean.Lang.InflightCross
 public import OpLean.Lang.InflightWave
 public import OpLean.Lang.InflightGroup
+public import OpLean.Lang.InflightWgp
 public import OpLean.High.InflightCrossCerts
 public import OpLean.High.InflightAuto
 public import OpLean.High.SuiteAuto

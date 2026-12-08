@@ -7,6 +7,7 @@ module
 
 public import OpLean.Lang.CfgAsyncDefs
 public import OpLean.High.AsyncStraight
+public import OpLean.Lang.CfgAsync
 
 /-!
 # Lock-Step Traces of Structured Programs on the Compiled CFG (`OpLean.High.CfgTrace`)
@@ -670,9 +671,11 @@ theorem cfgItem_ops_local {W : Nat} (σ : List Cdna3Instr) :
 -- 7. A Sufficient Condition for a Uniform Condition Flag
 -- ===========================================================================
 
-/-- Instructions that write the condition flag. -/
+/-- Instructions that write the condition flag: `s_cmp…`, and (as on RDNA3 hardware)
+`s_add_u32` (carry), `s_sub_u32` (borrow) and `s_lshl_b32` (result `≠ 0`). -/
 def instrSetsScc : Cdna3Instr → Bool
-  | .sCmpLtU32 .. | .sCmpLgZeroU32 _ => true
+  | .sCmpLtU32 .. | .sCmpLgZeroU32 _ | .sAddU32 .. | .sAddImm1U32 .. | .sAddImmU32 ..
+  | .sSubU32 .. | .sLshlB32 .. => true
   | _ => false
 
 private theorem foldl_scc {W : Nat} {β : Type} (f : BvWaveState W → β → BvWaveState W)
@@ -693,7 +696,7 @@ private theorem bvLoadKernargs_scc {W : Nat} (st : BvWaveState W) (sdst count sb
         ((bvAddr64 (st.sgprs sbase) (st.sgprs (sbase + 1))).toNat + offset + 4 * d)) })
     (fun _ _ => rfl) (List.range count) st
 
-/-- Only `s_cmp…` writes the condition flag. -/
+/-- Only the instructions of `instrSetsScc` write the condition flag. -/
 theorem execBvInstr_scc {W : Nat} (ins : Cdna3Instr) (h : instrSetsScc ins = false)
     (v : BvWaveState W) : (execBvInstr ins v).scc = v.scc := by
   cases ins <;> first
@@ -744,24 +747,114 @@ theorem sccUniformAlong_of {NW W : Nat} (tr : MProg W)
                 exact ⟨b, fun w => (applyWaves_scc o hs _ st w).trans (hb w)⟩
               · rw [MProg.lockRun_setScc]; exact ⟨b, fun _ => rfl⟩
 
-/-- A program without flag-writing instructions (`letScalar … cmpLt`) keeps a uniform initial
-flag uniform along its lock-step run. -/
+/-- Every wave holds the same scalar registers and the same condition flag. -/
+def CtrlUniform {NW W : Nat} (st : BvWorkgroupState NW W) : Prop :=
+  ∀ w w' : Fin NW, (st.waves w).sgprs = (st.waves w').sgprs ∧ (st.waves w).scc = (st.waves w').scc
+
+theorem CtrlUniform.sccUniform {NW W : Nat} {st : BvWorkgroupState NW W} (h : CtrlUniform st) :
+    SccUniform st := by
+  cases NW with
+  | zero => exact ⟨false, fun w => w.elim0⟩
+  | succ n => exact ⟨(st.waves 0).scc, fun w => (h w 0).2⟩
+
+private theorem applyWaves_ctrl {NW W : Nat} (o : WaveOp W)
+    (ho : ∀ v, (o.step v).sgprs = v.sgprs ∧ (o.step v).scc = v.scc) :
+    ∀ (l : List (Fin NW)) (st : BvWorkgroupState NW W) (w : Fin NW),
+      ((applyWaves o.lift l st).waves w).sgprs = (st.waves w).sgprs ∧
+      ((applyWaves o.lift l st).waves w).scc = (st.waves w).scc
+  | [], _, _ => ⟨rfl, rfl⟩
+  | u :: l, st, w => by
+      have ih := applyWaves_ctrl o ho l (applyWaveResult st u (o.step (waveView st u))) w
+      show ((applyWaves o.lift l (applyWaveResult st u (o.step (waveView st u)))).waves w).sgprs =
+          _ ∧ ((applyWaves o.lift l (applyWaveResult st u (o.step (waveView st u)))).waves w).scc = _
+      rw [ih.1, ih.2]
+      by_cases hw : w = u
+      · subst hw; simp only [applyWaveResult]; exact ho _
+      · simp [applyWaveResult, hw]
+
+/-- Trace operations that keep the scalar state uniform: either they leave the scalar registers
+and the flag of every wave unchanged, or they touch no memory (closed-form lock-step effect) and
+compute the new scalar registers and flag from the old ones and the kernel arguments only. -/
+def WaveOpCtrlOk {W : Nat} (o : WaveOp W) : Prop :=
+  (∀ v, (o.step v).sgprs = v.sgprs ∧ (o.step v).scc = v.scc) ∨
+  ((∀ {NW : Nat} (st : BvWorkgroupState NW W), MProg.lockRun [MItem.op o] st =
+      { st with waves := fun w => privOfWaveState (o.step (waveView st w)) }) ∧
+   ∀ v₁ v₂ : BvWaveState W, v₁.sgprs = v₂.sgprs → v₁.scc = v₂.scc → v₁.kernarg = v₂.kernarg →
+     (o.step v₁).sgprs = (o.step v₂).sgprs ∧ (o.step v₁).scc = (o.step v₂).scc)
+
+theorem CtrlUniform.lockRun_op {NW W : Nat} {o : WaveOp W} (ho : WaveOpCtrlOk o)
+    {st : BvWorkgroupState NW W} (hu : CtrlUniform st) :
+    CtrlUniform (MProg.lockRun [MItem.op o] st) := by
+  rcases ho with hf | ⟨hc, hd⟩
+  · intro w w'
+    have h1 := applyWaves_ctrl (NW := NW) o hf (List.finRange NW) st w
+    have h2 := applyWaves_ctrl (NW := NW) o hf (List.finRange NW) st w'
+    exact ⟨h1.1.trans ((hu w w').1.trans h2.1.symm), h1.2.trans ((hu w w').2.trans h2.2.symm)⟩
+  · rw [hc]
+    intro w w'
+    exact hd _ _ (hu w w').1 (hu w w').2 rfl
+
+/-- The scalar state stays uniform along a trace of `CtrlOk` operations. -/
+theorem ctrlUniformAlong_of {NW W : Nat} (tr : MProg W)
+    (hops : ∀ o : WaveOp W, MItem.op o ∈ tr → WaveOpCtrlOk o) :
+    ∀ st : BvWorkgroupState NW W, CtrlUniform st → ∀ k, CtrlUniform (MProg.lockAt tr st k) := by
+  induction tr with
+  | nil => intro st hu k; cases k <;> exact hu
+  | cons x tr ih =>
+      intro st hu k
+      cases k with
+      | zero => exact hu
+      | succ k =>
+          rw [MProg.lockAt_cons_succ]
+          refine ih (fun o ho => hops o (List.mem_cons_of_mem _ ho)) _ ?_ k
+          cases x with
+          | barrier => exact hu
+          | op o => exact CtrlUniform.lockRun_op (hops o List.mem_cons_self) hu
+
+/-- A control-pure memory instruction leaves the scalar registers and the flag unchanged. -/
+theorem execBvInstr_ctrl_frame_of_touchesMem {W : Nat} {ins : Cdna3Instr}
+    (hm : instrTouchesMem ins = true) (h : instrCtrlPure ins = true) (v : BvWaveState W) :
+    (execBvInstr ins v).sgprs = v.sgprs ∧ (execBvInstr ins v).scc = v.scc := by
+  cases ins <;> simp only [instrTouchesMem, Bool.false_eq_true] at hm
+  all_goals first
+    | exact ⟨rfl, rfl⟩
+    | (simp only [instrCtrlPure, bne_iff_ne, ne_eq] at h
+       simp only [execBvInstr]
+       exact bvWriteSpanDwords_ctrl _ _ _ _ h)
+
+theorem instrOp_ctrlOk {W : Nat} {ins : Cdna3Instr} (h : instrCtrlPure ins = true) :
+    WaveOpCtrlOk (instrOp (W := W) ins) := by
+  cases hm : instrTouchesMem ins
+  · exact Or.inr ⟨fun st => MProg.lockRun_instrOp_private ins hm st,
+      fun v₁ v₂ hs hc hk => execBvInstr_ctrl_of_pure h hs hc hk⟩
+  · exact Or.inl (fun v => execBvInstr_ctrl_frame_of_touchesMem hm h v)
+
+theorem privOp_ctrlOk {W : Nat} (f : BvWavePriv W → BvWavePriv W)
+    (hf : ∀ p₁ p₂ : BvWavePriv W, p₁.sgprs = p₂.sgprs → p₁.scc = p₂.scc →
+      (f p₁).sgprs = (f p₂).sgprs ∧ (f p₁).scc = (f p₂).scc) : WaveOpCtrlOk (privOp f) :=
+  Or.inr ⟨fun st => by rw [MProg.lockRun_privOp]; rfl,
+    fun v₁ v₂ hs hc _ => hf (privOfWaveState v₁) (privOfWaveState v₂) hs hc⟩
+
+/-- A control-pure program keeps a uniform initial scalar state uniform along its lock-step run;
+in particular the condition flag is uniform at every point. (The flag-writing `s_add`/`s_sub`/
+`s_lshl`/`s_cmp` compute it from the uniform scalar registers.) -/
 theorem GTrace.sccUniformAlong {NW W : Nat} {g : GStmt} {st : BvWorkgroupState NW W}
     {tr : MProg W} (h : GTrace g st tr)
-    (hP : g.checkAll (fun ins => !instrSetsScc ins) (fun _ => true) = true)
-    (hu : SccUniform st) : SccUniformAlong tr st :=
-  sccUniformAlong_of tr (fun o ho => by
+    (hP : g.checkAll instrCtrlPure (fun _ => true) = true)
+    (hu : CtrlUniform st) : SccUniformAlong tr st := fun k =>
+  (ctrlUniformAlong_of tr (fun o ho => by
     rcases h.ops_checkAll hP o ho with ⟨ins, rfl, hi⟩ | ⟨b, rfl⟩ | ⟨it, rfl, _⟩
-    · exact Or.inl (execBvInstr_scc ins (by simpa using hi))
-    · exact Or.inr ⟨b, rfl⟩
-    · exact Or.inl (fun _ => rfl)) st hu
+    · exact instrOp_ctrlOk hi
+    · exact privOp_ctrlOk _ (fun _ _ hs _ => ⟨hs, rfl⟩)
+    · exact privOp_ctrlOk _ (fun _ _ hs _ =>
+        ⟨by simp only [privBumpIter, hs], by simp only [privBumpIter, hs]⟩)) st hu k).sccUniform
 
 /-- `GTrace.lockPath` under the syntactic condition of `GTrace.sccUniformAlong`. -/
 theorem GTrace.lockPath_of_checkAll {NW W : Nat} {g : GStmt} {st : BvWorkgroupState NW W}
     {tr : MProg W} (hT : GTrace g st tr) (prog : Cdna3Program) (base exitId : Nat)
     (hM : BvProgBlocksMatch prog base (compileStmtAux base exitId g))
-    (hP : g.checkAll (fun ins => !instrSetsScc ins) (fun _ => true) = true)
-    (hu : SccUniform st) :
+    (hP : g.checkAll instrCtrlPure (fun _ => true) = true)
+    (hu : CtrlUniform st) :
     ∃ σ : List Cdna3Instr,
       LockPath prog (base, 0) st σ (exitId, 0) (MProg.lockRun tr st) ∧
       TraceRefines st (σ.map (cfgItem (W := W))) tr :=

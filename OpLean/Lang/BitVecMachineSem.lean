@@ -1134,19 +1134,27 @@ def execBvInstr {W : Nat} (ins : Cdna3Instr) (st : BvWaveState W) : BvWaveState 
   | .sMovB32 dst src0 =>
       { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0) }
   | .sMovkI32 dst imm16 =>
-      { st with sgprs := bvSetIdx st.sgprs dst (BitVec.ofNat 32 imm16) }
+      -- `s_movk_i32` sign-extends its 16-bit immediate (`D = signext(SIMM16)`); SCC unchanged.
+      { st with sgprs := bvSetIdx st.sgprs dst ((BitVec.ofNat 16 imm16).signExtend 32) }
+  -- RDNA3 `s_add_u32` / `s_sub_u32` write the carry / borrow into SCC, `s_lshl_b32` writes
+  -- `result ≠ 0`; `s_mul_i32` and `s_mov*` leave SCC unchanged.
   | .sAddU32 dst src0 src1 =>
-      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 + st.sgprs src1) }
+      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 + st.sgprs src1)
+                scc := decide (2 ^ 32 ≤ (st.sgprs src0).toNat + (st.sgprs src1).toNat) }
   | .sAddImm1U32 dst src0 =>
-      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 + 1#32) }
+      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 + 1#32)
+                scc := decide (2 ^ 32 ≤ (st.sgprs src0).toNat + 1) }
   | .sAddImmU32 dst src0 imm =>
-      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 + BitVec.ofNat 32 imm) }
+      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 + BitVec.ofNat 32 imm)
+                scc := decide (2 ^ 32 ≤ (st.sgprs src0).toNat + (BitVec.ofNat 32 imm).toNat) }
   | .sSubU32 dst src0 src1 =>
-      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 - st.sgprs src1) }
+      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 - st.sgprs src1)
+                scc := decide (st.sgprs src0 < st.sgprs src1) }
   | .sMulI32 dst src0 src1 =>
       { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 * st.sgprs src1) }
   | .sLshlB32 dst src0 imm =>
-      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 <<< (imm &&& 31)) }
+      { st with sgprs := bvSetIdx st.sgprs dst (st.sgprs src0 <<< (imm &&& 31))
+                scc := decide (st.sgprs src0 <<< (imm &&& 31) ≠ 0#32) }
   | .sCmpLtU32 src0 src1 =>
       { st with scc := decide (st.sgprs src0 < st.sgprs src1) }
   | .sCmpLgZeroU32 src0 =>

@@ -865,6 +865,15 @@ private lemma roofBvWP_mono {W : Nat} {prog : Cdna3Program} {base exitId : Nat}
   let ⟨stF, hs, hq⟩ := h hm
   ⟨stF, hs, hQ stF hq⟩
 
+/-- `PingPongInv` does not mention the condition flag (the loop latch `s_add_u32` writes its carry
+there). -/
+private lemma pingPongInv_updScc {bm bn kLoop ti tj : Nat} {aPtr bPtr cPtr : BitVec 64}
+    {A B : Nat → Nat → Nat} {hbmInit : BitVec 64 → BitVec 32} {i : Nat} {st : BvWaveState 32}
+    (h : PingPongInv bm bn kLoop ti tj aPtr bPtr cPtr A B hbmInit i st) (b : Bool) :
+    PingPongInv bm bn kLoop ti tj aPtr bPtr cPtr A B hbmInit i (st.updScc b) := by
+  cases h
+  constructor <;> simp only [updScc_hbm_fn, updScc_sgprs_fn, updScc_vgprs_fn] <;> assumption
+
 private lemma epilog_lin_offset (r c ele stride : Nat) :
     4 * ((r + 2 * ele) * stride + c) = ele * (8 * stride) + 4 * (r * stride + c) := by
   rw [Nat.add_mul, Nat.mul_add, Nat.mul_add, show 4 * (2 * ele * stride) = ele * (8 * stride) by
@@ -1673,7 +1682,9 @@ theorem tiledWmmaGemm_rdna3_bv_refines_hbm
     refine ⟨by rw [hInv.s20, hInv.s13]; roof_bv_word, ?_⟩
     exact roofBvWP_mono
       (phase0_wp bm bn kLoop ti tj i hi aPtr bPtr cPtr hBoundA hBoundB A B hA_val hB_val hAccPref hbmInit hA_mem hB_mem st hInv)
-      (fun stM hMid => phase1_wp bm bn kLoop ti tj i hi aPtr bPtr cPtr hkLlt hBoundA hBoundB A B hA_val hB_val hAccPref hbmInit hA_mem hB_mem stM hMid)
+      (fun stM hMid => roofBvWP_mono
+        (phase1_wp bm bn kLoop ti tj i hi aPtr bPtr cPtr hkLlt hBoundA hBoundB A B hA_val hB_val hAccPref hbmInit hA_mem hB_mem stM hMid)
+        (fun _ h => pingPongInv_updScc h _))
   · intro st hDone
     rw [hDone.s20, hDone.s13]
     roof_bv_word

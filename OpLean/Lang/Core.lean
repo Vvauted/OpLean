@@ -152,6 +152,16 @@ is exactly `r.toSbRegs`; for an AGPR/SGPR span it adds the VGPRs actually read. 
 def maxVgprEnd (r : GRegSpan) : Nat :=
   match r.kind with | .vgpr => r.base + r.count | _ => 0
 
+/-- Two spans share no register: different register files or disjoint index ranges. -/
+def disjointB (a b : GRegSpan) : Bool :=
+  a.kind != b.kind || decide (a.base + a.count ≤ b.base) || decide (b.base + b.count ≤ a.base)
+
+/-- RDNA3 `v_wmma` operand rule: the destination `D` overlaps neither `A` nor `B`, and it is either
+the accumulator source `C` itself or disjoint from it (the ISA leaves partial overlaps undefined;
+`execWmma16x16x16Bf16` reads every source before writing `D`). -/
+def wmmaRegsOk (d a b c : GRegSpan) : Bool :=
+  d.disjointB a && d.disjointB b && (d == c || d.disjointB c)
+
 def maxAgprEnd (r : GRegSpan) : Nat :=
   match r.kind with | .agpr => r.base + r.count | _ => 0
 
@@ -260,6 +270,25 @@ inductive GStmt where
   | ctaGrid (tag : String) (numCtas : GDimExpr) (wavesPerCta : Nat) (body : GStmt)
   | call (calleeName : String) (body : GStmt)
   deriving Repr, DecidableEq, Inhabited
+
+/-- Every LDS access with a static offset fits the LDS allocation (`group_segment_fixed_size`):
+`offset + bytes ≤ ldsBytes` for `ds_read`/`ds_write` and LDS-DMA destinations. The part of the address
+held in a VGPR is not static; for the kernels of `OpLean.High` it is kept inside the declared
+shared-memory tiles (`SmemLayoutSafe`), whose union is the allocation (`totalSmemBytes`). -/
+def GStmt.ldsStaticFit (ldsBytes : Nat) : GStmt → Bool
+  | .ldsRead _ _ offset width _ _ => decide (offset + width.bytes ≤ ldsBytes)
+  | .ldsWrite _ _ offset width _ _ => decide (offset + width.bytes ≤ ldsBytes)
+  | .hbmLoadToLds _ _ _ ldsOff width _ _ => decide (ldsOff + width.bytes ≤ ldsBytes)
+  | .seq a b => a.ldsStaticFit ldsBytes && b.ldsStaticFit ldsBytes
+  | .ifScalar _ _ t e => t.ldsStaticFit ldsBytes && e.ldsStaticFit ldsBytes
+  | .predSplit _ _ t e => t.ldsStaticFit ldsBytes && e.ldsStaticFit ldsBytes
+  | .forRange _ _ _ _ body => body.ldsStaticFit ldsBytes
+  | .pingPong _ _ _ _ p p0 p1 e =>
+      p.ldsStaticFit ldsBytes && p0.ldsStaticFit ldsBytes && p1.ldsStaticFit ldsBytes &&
+        e.ldsStaticFit ldsBytes
+  | .ctaGrid _ _ _ body => body.ldsStaticFit ldsBytes
+  | .call _ body => body.ldsStaticFit ldsBytes
+  | _ => true
 
 /-- Complete GPU kernel declaration in `OpLean.Lang`. -/
 structure GKernel where

@@ -1513,7 +1513,7 @@ def HKernel.wfForRefinement (hk : HKernel) (NW W : Nat) : Bool :=
   isPow2Bool (NW * W) &&
   NW * W == 2 ^ stg &&
   hk.tensors.all (fun t => t.elemBytes == 4) &&
-  stg < 16 &&
+  stg < 15 &&
   (match hk.body with
    | .parGrid _ _ _ (.pipelinedLoop _ _ _ _ _ _ _) | .pipelinedLoop _ _ _ _ _ _ _ => false
    | _ => true) &&
@@ -2054,6 +2054,7 @@ private lemma emitButterflyReduce_bvWP (hk : HKernel)
     BvGStmtWP (emitButterflyReduce hk.ctaThreads dst src kind flopsPerLane stg) bv
       (HWaveMatchesBv hk hk.ctaThreads ptrs u32s hst') := by
   intro stg initFn tree hst'
+  have hStg32k : stg < 32768 := by show Nat.log2 hk.ctaThreads < 32768; omega
   have hStgMax : max 1 stg = stg := Nat.max_eq_right hStgPos
   have hBoundCta : 4 * hk.ctaThreads < 2 ^ 32 := by
     have hlt16 : 2 ^ stg < 2 ^ 16 := Nat.pow_lt_pow_right (by omega : 1 < 2) hStgLt
@@ -2434,9 +2435,9 @@ private lemma emitButterflyReduce_bvWP (hk : HKernel)
     · intro sr hsr
       simp [compileAtomicInstr?, Option.getD, execBvInstr, bvSetIdx_of_ne _ _ (by omega : sr ≠ 77),
         bvSetIdx_of_ne _ _ (by omega : sr ≠ 76), bvSetIdx_of_ne _ _ (by omega : sr ≠ 78), hs3 sr hsr]
-    · simp [compileAtomicInstr?, Option.getD, execBvInstr]
-    · simp [compileAtomicInstr?, Option.getD, execBvInstr]
-    · simp [compileAtomicInstr?, Option.getD, execBvInstr]
+    · simp [compileAtomicInstr?, Option.getD, execBvInstr, bv_signExtend_ofNat16_lt _ hStg32k]
+    · simp [compileAtomicInstr?, Option.getD, execBvInstr, bv_signExtend_ofNat16_lt _ hStg32k]
+    · simp [compileAtomicInstr?, Option.getD, execBvInstr, bv_signExtend_ofNat16_lt _ hStg32k]
   intro sF ⟨fhbm, fka, fs, fs76, fs77, _, flane, _, _, fdst, foth, flds⟩
   refine ⟨?_, ?_⟩
   · rw [fs76, fs77]; simp [BitVec.lt_def]
@@ -2816,7 +2817,7 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
     (hCtaPos : 0 < hk.ctaThreads) (hPow2Cta : isPow2Bool hk.ctaThreads = true)
     (hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads)
-    (hStgLtCta : Nat.log2 hk.ctaThreads < 16)
+    (hStgLtCta : Nat.log2 hk.ctaThreads < 16) (hCta32k : hk.ctaThreads < 32768)
     (dst : TileReg) (hdstAcc : dst.isAccum = false) (hdst40 : dst.id < 40) (hdstDw1 : dst.dwords = 1)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (lenParamId : Nat) (hLen : lenParamId < hk.u32Params.length)
@@ -2897,7 +2898,7 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
         have hlt16 : hk.ctaThreads < 65536 := by
           rw [hStgEqCta]; exact Nat.pow_lt_pow_right (by omega) hStgLtCta
         exact Nat.mod_eq_of_lt hlt16
-      simp [execBvInstr, bvSetIdx_same, hMod65]
+      simp [execBvInstr, bvSetIdx_same, hMod65, bv_signExtend_ofNat16_lt _ hCta32k]
     have hIsPartial := emitScalarLt_bvWP "tail_is_partial" 83 82 81 36 37
       (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
       (by omega) (by omega) (by omega) (by omega)
@@ -3372,7 +3373,7 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
     (hCtaPos : 0 < hk.ctaThreads) (hPow2Cta : isPow2Bool hk.ctaThreads = true)
     (hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads)
-    (hStgLtCta : Nat.log2 hk.ctaThreads < 16)
+    (hStgLtCta : Nat.log2 hk.ctaThreads < 16) (hCta32k : hk.ctaThreads < 32768)
     (src : TileReg) (hsrcAcc : src.isAccum = false) (hsrc40 : src.id < 40) (hsrcDw1 : src.dwords = 1)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (lenParamId : Nat) (hLen : lenParamId < hk.u32Params.length)
@@ -3451,7 +3452,7 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
         have hlt16 : hk.ctaThreads < 65536 := by
           rw [hStgEqCta]; exact Nat.pow_lt_pow_right (by omega) hStgLtCta
         exact Nat.mod_eq_of_lt hlt16
-      simp [execBvInstr, bvSetIdx_same, hMod65]
+      simp [execBvInstr, bvSetIdx_same, hMod65, bv_signExtend_ofNat16_lt _ hCta32k]
     have hIsPartial := emitScalarLt_bvWP "tail_store_is_partial" 83 82 81 36 37
       (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
       (by omega) (by omega) (by omega) (by omega)
@@ -3889,7 +3890,11 @@ private lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
   have hCtaPos : 0 < hk.ctaThreads := hWpos
   have hPow2Cta : isPow2Bool hk.ctaThreads = true := hPow2
   have hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads := hStgEq
-  have hStgLtCta : Nat.log2 hk.ctaThreads < 16 := hStgLt
+  have hStgLtCta : Nat.log2 hk.ctaThreads < 16 := Nat.lt_trans hStgLt (by decide)
+  have hCta32k : hk.ctaThreads < 32768 := by
+    have h1 : 2 ^ Nat.log2 hk.ctaThreads < 2 ^ 15 :=
+      Nat.pow_lt_pow_right (by omega) (show Nat.log2 hk.ctaThreads < 15 from hStgLt)
+    rw [← hStgEqCta] at h1; omega
   induction hExec generalizing bv₀ with
   | skip st =>
       exact .skip bv₀ hMatch
@@ -4041,14 +4046,14 @@ private lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
       rcases hsWf with ⟨⟨⟨⟨⟨⟨⟨hdstAcc, hdst40⟩, hdstDw1⟩, hTid⟩, hLen⟩, hBlk⟩, _⟩, hPad64⟩
       have hBlkCta : blockSize = hk.ctaThreads := by rw [hBlk, ← hStgEqCta]
       simpa [lowerHStmtRawAux] using lowerTileTailLoad_bvWP hk ptrs u32s hPtrLen hU32Len hElem4
-        hCtaPos hPow2Cta hStgEqCta hStgLtCta dst hdstAcc hdst40 hdstDw1 tid hTid lenParamId hLen
+        hCtaPos hPow2Cta hStgEqCta hStgLtCta hCta32k dst hdstAcc hdst40 hdstDw1 tid hTid lenParamId hLen
         blockSize hBlkCta padVal hPad64 st hBound bv₀ hMatch
   | storeTileTail src tid lenParamId blockSize st =>
       simp only [HStmt.wfRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hsWf
       rcases hsWf with ⟨⟨⟨⟨⟨⟨hsrcAcc, hsrc40⟩, hsrcDw1⟩, hTid⟩, hLen⟩, hBlk⟩, _⟩
       have hBlkCta : blockSize = hk.ctaThreads := by rw [hBlk, ← hStgEqCta]
       simpa [lowerHStmtRawAux] using lowerTileTailStore_bvWP hk ptrs u32s hPtrLen hU32Len hElem4
-        hCtaPos hPow2Cta hStgEqCta hStgLtCta src hsrcAcc hsrc40 hsrcDw1 tid hTid lenParamId hLen
+        hCtaPos hPow2Cta hStgEqCta hStgLtCta hCta32k src hsrcAcc hsrc40 hsrcDw1 tid hTid lenParamId hLen
         blockSize hBlkCta st hBound bv₀ hMatch
 
 /-- **Automated End-to-End Compiler Refinement (`BvCfgExec`)**:
@@ -4484,6 +4489,7 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
     BvWgGStmtWP (emitButterflyReduce hk.ctaThreads dst src kind flopsPerLane stg) bv
       (HWgMatchesBv hk NW W ptrs u32s hst') := by
   intro stg initFn tree hst'
+  have hStg32k : stg < 32768 := by show Nat.log2 hk.ctaThreads < 32768; omega
   have hStgMax : max 1 stg = stg := Nat.max_eq_right hStgPos
   have hPow2_32 : 2 ^ stg < 2 ^ 32 := Nat.pow_lt_pow_right (by omega : 1 < 2) (by omega : stg < 32)
   have hBoundCta : 4 * (NW * W) < 2 ^ 32 := by
@@ -4995,9 +5001,9 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
     · intro w sr hsr
       simp [waveView_ro_step, execBvInstr, bvSetIdx_of_ne _ _ (by omega : sr ≠ 77),
         bvSetIdx_of_ne _ _ (by omega : sr ≠ 76), bvSetIdx_of_ne _ _ (by omega : sr ≠ 78), hw4, hs3 w sr hsr]
-    · intro w; simp [waveView_ro_step, execBvInstr]
-    · intro w; simp [waveView_ro_step, execBvInstr]
-    · intro w; simp [waveView_ro_step, execBvInstr]
+    · intro w; simp [waveView_ro_step, execBvInstr, bv_signExtend_ofNat16_lt _ hStg32k]
+    · intro w; simp [waveView_ro_step, execBvInstr, bv_signExtend_ofNat16_lt _ hStg32k]
+    · intro w; simp [waveView_ro_step, execBvInstr, bv_signExtend_ofNat16_lt _ hStg32k]
     · intro w l; simp [waveView_ro_step, execBvInstr, hw4, h0_3 w l]
     · intro w l; simp [waveView_ro_step, execBvInstr, hw4, h1_3 w l]
     · intro hfl w l; simp [waveView_ro_step, execBvInstr, hw4, h6_3 hfl w l]
@@ -5042,7 +5048,7 @@ private lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
   rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hWpos, hNWpos⟩, hPtrLen⟩, hU32Len⟩, _⟩, hCtaEq⟩, hPow2⟩, hStgEq⟩, hElem4⟩, hStgLt⟩, _⟩, _⟩, _⟩
   have hCtaPos : 0 < hk.ctaThreads := by rw [hCtaEq]; exact Nat.mul_pos hNWpos hWpos
   have hStgEqCta : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads) := by rw [hCtaEq]; exact hStgEq
-  have hStgLtCta : Nat.log2 hk.ctaThreads < 16 := by rw [hCtaEq]; exact hStgLt
+  have hStgLtCta : Nat.log2 hk.ctaThreads < 16 := by rw [hCtaEq]; omega
   have hPow2Cta : isPow2Bool hk.ctaThreads = true := by rw [hCtaEq]; exact hPow2
   induction hExec generalizing bv₀ with
   | skip st hq =>

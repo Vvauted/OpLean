@@ -12,7 +12,7 @@ public import OpLean.Lang.InflightFrame
 
 Proves the single-wave link between the in-flight semantics (`InflightStep`, `InflightDefs`) and
 the immediate semantics (`CfgAsyncStep`), with and without environment writes:
-`inflightSingleWaveEnvLink'` and `inflightSingleWaveLink'`.
+`inflightSingleWaveEnvLink` and `inflightSingleWaveLink`.
 
 ## Method: flushing
 
@@ -33,7 +33,8 @@ wave `w`.
 
 ## Invariant (`WaveInv`)
 
-* every entry is well formed (`EntryOk`: queue `hwQueue?`, `instrInflightWf`, `instrSLoadWf`);
+* every entry is well formed (`EntryOk`: queue `hwQueue?`, `instrInflightWf`, and the derived
+  `instrSLoadWf`);
 * the entries are pairwise compatible (`PairOk`, older vs younger): disjoint write lists unless
   both are `vm` entries (in-order writeback), the younger reads nothing the older writes (RAW),
   and the younger writes nothing an older `ds_write` still reads (`ldsReadRegs`);
@@ -52,17 +53,14 @@ Memory ordering between the wave's own operations comes only from `PerformOk`: a
 early conflicts with no older unperformed entry, so committing its write commutes with flushing
 them (`flushStep_commit_comm`) and they leave its read footprint unchanged.
 
-## An additional side condition: `progSLoadWf`
+## Zero-dword `s_load`
 
-`instrInflightWf` does not require an `s_load` to load at least one dword. A zero-dword `s_load`
-has an empty scoreboard write list, so `pendingHasSmem` does not recognise it as SMEM and
-`waitLgkmQueue` treats the `lgkm` queue as FIFO, whereas `RetireOrderOk` lets the SMEM entry
-retire out of order. Counterexample to `InflightSingleWaveLink` as stated:
-`[ds_read v0, s_load (count 0), s_waitcnt lgkmcnt(1), v_mov v1 v0, s_endpgm]` is `CfgSafe`
-(the wait drops the `ds_read` from the queue), but in flight the `s_load` may perform and retire
-first, the wait passes with the `ds_read` pending, and `v_mov` reads the stale `v0`. Hence the
-theorems here assume `progSLoadWf prog = true` (every `s_load` loads at least one dword); the
-corrected statements are `InflightSingleWaveEnvLink'` and `InflightSingleWaveLink'`.
+`instrInflightWf` requires every `s_load` to load 1, 2 or 4 dwords (the hardware encodings). Without
+this, a zero-dword `s_load` would have an empty scoreboard write list, so `pendingHasSmem` would not
+recognise it as SMEM and `waitLgkmQueue` would treat the `lgkm` queue as FIFO, whereas
+`RetireOrderOk` lets the SMEM entry retire out of order: `[ds_read v0, s_load (count 0),
+s_waitcnt lgkmcnt(1), v_mov v1 v0, s_endpgm]` would be `CfgSafe` but could read a stale `v0` in
+flight. The derived fact `instrSLoadWf` (`instrSLoadWf_of_wf`) is what the proofs use.
 -/
 
 @[expose] public section
@@ -71,16 +69,20 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
-/-! ## 0. An additional side condition -/
+/-! ## 0. Nonempty `s_load` -/
 
 /-- An `s_load` loads at least one dword. -/
 def instrSLoadWf : Cdna3Instr → Bool
   | .sLoad count .. => decide (0 < count)
   | _ => true
 
-/-- Every `s_load` of the program loads at least one dword. -/
-def progSLoadWf (prog : Cdna3Program) : Bool :=
-  prog.blocks.all (fun b => b.instrs.all instrSLoadWf)
+/-- `instrInflightWf` implies `instrSLoadWf` (an `s_load` loads 1, 2 or 4 dwords). -/
+theorem instrSLoadWf_of_wf {arch : String} {ins : Cdna3Instr}
+    (h : instrInflightWf arch ins = true) : instrSLoadWf ins = true := by
+  cases ins <;> simp only [instrSLoadWf]
+  simp only [instrInflightWf, decide_eq_true_eq] at h
+  simp only [decide_eq_true_eq]
+  omega
 
 /-! ## 1. Basic facts -/
 
@@ -1230,16 +1232,15 @@ theorem blockOps_of {prog : Cdna3Program} {b : Nat} {blk : Cdna3Block}
   simp [blockOps, toSbCfg_getElem?, hb, Cdna3Block.toBasicBlockFor]
 
 theorem instr_wf_of_cfgInstrAt {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr}
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     (h : cfgInstrAt prog p = some ins) :
     instrInflightWf prog.arch ins = true ∧ instrSLoadWf ins = true := by
   obtain ⟨blk, hb, hk⟩ := cfgInstrAt_some h
   have hm := List.mem_of_getElem? hb
   have h1 := List.all_eq_true.1 hwf blk hm
-  have h2 := List.all_eq_true.1 hsl blk hm
   simp only [Bool.and_eq_true] at h1
-  exact ⟨List.all_eq_true.1 h1.2 ins (List.mem_of_getElem? hk),
-    List.all_eq_true.1 h2 ins (List.mem_of_getElem? hk)⟩
+  have hi := (Bool.and_eq_true_iff.1 (List.all_eq_true.1 h1.2 ins (List.mem_of_getElem? hk))).1
+  exact ⟨hi, instrSLoadWf_of_wf hi⟩
 
 theorem sbAt_next {prog : Cdna3Program} {p : CfgPos} {Q : ScoreboardState} {ins : Cdna3Instr}
     (h : SbAt prog p Q) (hi : cfgInstrAt prog p = some ins) :
@@ -1635,14 +1636,14 @@ theorem waveInv_init (prog : Cdna3Program) (st₀ : BvWorkgroupState 1 W) :
 unchanged (`perform`, `retire`) or advances it by one immediate step (`exec`, `issue`, waits,
 `s_barrier`, falling off). -/
 theorem step_flush {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {s s' : InflightState 1 W} (hinv : WaveInv prog s) (hst : InflightStep prog s s') :
     WaveInv prog s' ∧ (flushSt s' = flushSt s ∨ CfgAsyncStep prog (flushSt s) (flushSt s')) := by
   cases hst with
   | exec w p ins hpos hi hq hsync =>
     obtain rfl : w = 0 := fin1_eq w
     obtain ⟨Q, hsb, hE⟩ := hinv.sb p hpos
-    have hwfi := (instr_wf_of_cfgInstrAt hwf hsl hi).1
+    have hwfi := (instr_wf_of_cfgInstrAt hwf hi).1
     have hd := nonMem_disj hE hinv.ok hq hsync (sbAt_safe hsafe hsb hi)
     refine ⟨⟨hinv.ok, hinv.pw, fun p' hp' => ?_⟩, Or.inr ?_⟩
     · simp only [updWave_fin1] at hp'
@@ -1658,7 +1659,7 @@ theorem step_flush {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
   | issue w p ins q hpos hi hq =>
     obtain rfl : w = 0 := fin1_eq w
     obtain ⟨Q, hsb, hE⟩ := hinv.sb p hpos
-    obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hsl hi
+    obtain ⟨hwfi, hsli⟩ := instr_wf_of_cfgInstrAt hwf hi
     have hxok : EntryOk prog.arch ({ ins := ins, queue := q, issueRegs := s.wg.waves 0 } : InflightOp W) :=
       ⟨hq, hwfi, hsli⟩
     have hnew := pairOk_new hE hinv.ok hxok (sbAt_safe hsafe hsb hi)
@@ -1840,13 +1841,13 @@ theorem env_flush {prog : Cdna3Program} {s : InflightState 1 W} (hinv : WaveInv 
 /-- Complete in-flight executions with environment writes map to immediate executions with
 environment writes. -/
 theorem flush_envExec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {s t : InflightState 1 W} (hinv : WaveInv prog s) (h : InflightEnvExec prog s t) :
     AsyncEnvExec prog (flushSt s) (flushSt t) := by
   induction h with
   | refl => exact AsyncEnvExec.refl _
   | step hst _ ih =>
-    obtain ⟨hinv', h⟩ := step_flush hsafe hwf hsl hinv hst
+    obtain ⟨hinv', h⟩ := step_flush hsafe hwf hinv hst
     rcases h with h | h
     · rw [← h]; exact ih hinv'
     · exact AsyncEnvExec.step h (ih hinv')
@@ -1857,13 +1858,13 @@ theorem flush_envExec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     exact AsyncEnvExec.env _ _ this
 
 theorem flush_exec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
-    (hwf : progInflightWf prog = true) (hsl : progSLoadWf prog = true)
+    (hwf : progInflightWf prog = true)
     {s t : InflightState 1 W} (hinv : WaveInv prog s) (h : InflightExec prog s t) :
     CfgAsyncExec prog (flushSt s) (flushSt t) := by
   induction h with
   | refl => exact CfgAsyncExec.refl _
   | step hst _ ih =>
-    obtain ⟨hinv', h⟩ := step_flush hsafe hwf hsl hinv hst
+    obtain ⟨hinv', h⟩ := step_flush hsafe hwf hinv hst
     rcases h with h | h
     · rw [← h]; exact ih hinv'
     · exact CfgAsyncExec.step h (ih hinv')
@@ -1872,25 +1873,16 @@ end Wave
 
 /-! ## 8. The single-wave link theorems -/
 
-/-- The single-wave link with environment writes, for programs whose `s_load`s load at least one
-dword (`progSLoadWf`; see the module docstring for why this side condition is needed). -/
-def InflightSingleWaveEnvLink' (W : Nat) (prog : Cdna3Program) : Prop :=
-  progSLoadWf prog = true → InflightSingleWaveEnvLink W prog
-
-/-- The single-wave link, for programs whose `s_load`s load at least one dword. -/
-def InflightSingleWaveLink' (W : Nat) (prog : Cdna3Program) : Prop :=
-  progSLoadWf prog = true → InflightSingleWaveLink W prog
-
 /-- **Single-wave link with environment writes.** -/
-theorem inflightSingleWaveEnvLink' (W : Nat) (prog : Cdna3Program) :
-    InflightSingleWaveEnvLink' W prog := by
-  intro hsl hsafe hwf st₀ stF hrun
-  exact flush_envExec hsafe hwf hsl (waveInv_init prog st₀) hrun
+theorem inflightSingleWaveEnvLink (W : Nat) (prog : Cdna3Program) :
+    InflightSingleWaveEnvLink W prog := by
+  intro hsafe hwf st₀ stF hrun
+  exact flush_envExec hsafe hwf (waveInv_init prog st₀) hrun
 
 /-- **Single-wave link.** -/
-theorem inflightSingleWaveLink' (W : Nat) (prog : Cdna3Program) :
-    InflightSingleWaveLink' W prog := by
-  intro hsl hsafe hwf st₀ stF hrun
-  exact flush_exec hsafe hwf hsl (waveInv_init prog st₀) hrun
+theorem inflightSingleWaveLink (W : Nat) (prog : Cdna3Program) :
+    InflightSingleWaveLink W prog := by
+  intro hsafe hwf st₀ stF hrun
+  exact flush_exec hsafe hwf (waveInv_init prog st₀) hrun
 
 end OpLean.Lang

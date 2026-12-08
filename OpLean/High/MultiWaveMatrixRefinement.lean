@@ -1459,7 +1459,7 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
         | .batchedWgY hp | .batchedLoop hp | .batchedZero hp => hp < u32Len
       !dst.isAccum && dst.id < 40 && dst.dwords == 4 &&
       width == .b128 && tid < ptrLen && ldParamId < u32Len &&
-      iterId < 18 && iterBias < 4096 &&
+      iterId < 18 && iterBias < 2048 &&
       (iterScale == 0 || (iterScale ≤ 64 && iterBias < 65536)) &&
       layout.rows == 16 && layout.cols == 16 && layout.elemBytes == 2 &&
       layout.ctaTileWaves == NW && rmOk
@@ -1522,7 +1522,7 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
   | .forLoop _ iterId trips body =>
       let tripsOk :=
         match trips with
-        | .const _ => true
+        | .const n => decide (n < 32768)
         | .param nm => u32Len > 0 && !nm.isEmpty
         | _ => false
       allowPipelined && iterId < 18 && tripsOk &&
@@ -1530,7 +1530,7 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
   | .pipelinedLoop _ iterId halfTrips prolog s0 s1 epilog =>
       let tripsOk :=
         match halfTrips with
-        | .const _ => true
+        | .const n => decide (n < 32768)
         | .param nm => u32Len > 0 && !nm.isEmpty
         | _ => false
       allowPipelined && iterId < 18 && tripsOk &&
@@ -1817,7 +1817,7 @@ lemma emitLoopInit_straightRO (iterId : Nat) (trips : GDimExpr) (u32Params : Lis
   | _ => simp [IsStraightRO]
 
 @[reducible] def ValidLoopTrips (u32Params : List String) : GDimExpr → Prop
-  | .const _ => True
+  | .const n => n < 32768
   | .param nm => u32Params.length > 0 ∧ !nm.isEmpty
   | _ => False
 
@@ -1877,7 +1877,7 @@ lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
           have hne2 : physLoopIterSgpr id ≠ physLoopIterSgpr iterId := by
             simp [physLoopIterSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
           simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
-        (by simp [execBvInstr, bvSetIdx_same])
+        (by simp [execBvInstr, bvSetIdx_same, bv_signExtend_ofNat16_lt n hTrips])
         (fun id hid heq => by
           have hne1 : physLoopLimSgpr id ≠ physLoopLimSgpr iterId := by
             simp [physLoopLimSgpr, Nat.mod_eq_of_lt hid, Nat.mod_eq_of_lt hIter]; omega
@@ -1940,10 +1940,10 @@ lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
   | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ => exact False.elim hTrips
 
 lemma tripsOk_to_hTr {u32Params : List String} {trips : GDimExpr}
-    (h : (match trips with | .const _ => true | .param nm => decide (u32Params.length > 0) && !nm.isEmpty | _ => false) = true) :
+    (h : (match trips with | .const n => decide (n < 32768) | .param nm => decide (u32Params.length > 0) && !nm.isEmpty | _ => false) = true) :
     ValidLoopTrips u32Params trips := by
   cases trips with
-  | const _ => trivial
+  | const n => simpa using h
   | param nm => dsimp only [ValidLoopTrips]; simpa [Bool.and_eq_true, decide_eq_true_eq] using h
   | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ => exact Bool.noConfusion h
 
@@ -3064,7 +3064,7 @@ lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState 32)
         execStraightRO_letScalar_movk, execStraightRO_letScalar_mul]
       dsimp only [execBvInstr]
       refine ⟨rfl, ?_, fun s hs hs39 => by rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]⟩
-      rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same]
+      rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same, bv_signExtend_ofNat16_lt imm (by omega)]
 
 lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) :
@@ -3080,7 +3080,7 @@ lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hLayCta : lay.ctaTileWaves = NW)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool)
     (hLdLt : ldParamId < 16) (hIter : iterId < 18)
-    (hBias : iterBias < 4096) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
+    (hBias : iterBias < 2048) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
     (w : Fin NW) (wgX wgY iterVal headRows ld : Nat) (st₀ : BvWaveState 32)
     (hWgX : st₀.sgprs 2 = BitVec.ofNat 32 wgX)
     (hWgY : st₀.sgprs 3 = BitVec.ofNat 32 wgY)
@@ -3233,7 +3233,8 @@ lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
       dsimp only [execBvInstr]
       refine ⟨hSt1.1, ?_, ?_, ?_⟩
       · rw [bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37)]; exact hSt1.2.1
-      · rw [bvSetIdx_same, hBiasMod]; congr 1; simp [kEff, hsc, Nat.mul_comm]
+      · rw [bvSetIdx_same, hBiasMod, bv_signExtend_ofNat16_lt (iterBias * 16) (by omega)]
+        congr 1; simp [kEff, hsc, Nat.mul_comm]
       · intro s hs; rw [bvSetIdx_of_ne _ _ (by omega : s ≠ 37)]; exact hSt1.2.2 s hs
     · have hscB : (iterScale == 0) = false := beq_false_of_ne hsc
       have hScLe : iterScale ≤ 64 := by rcases hScale with h0 | ⟨h1, _⟩; exact absurd h0 hsc; exact h1
@@ -3255,7 +3256,8 @@ lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
       · simp only [bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 37),
           bvSetIdx_of_ne _ _ (by decide : (36 : Nat) ≠ 38)]
         exact hs36_1a
-      · simp only [bvSetIdx_same, bvSetIdx_of_ne _ _ (by decide : (37 : Nat) ≠ 38), hBiasMod]
+      · simp only [bvSetIdx_same, bvSetIdx_of_ne _ _ (by decide : (37 : Nat) ≠ 38), hBiasMod,
+          bv_signExtend_ofNat16_lt iterBias (by omega)]
         rw [hMul.2.1, hsIt_1, ← BitVec.ofNat_mul, ← BitVec.ofNat_add,
           bv32_shl_nat_eq (by decide : 4 < 32), show (2 ^ 4 : Nat) = 16 by decide]
         congr 1; simp only [kEff, hsc, ↓reduceIte]; ring
@@ -3394,7 +3396,7 @@ lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hLayCta : lay.ctaTileWaves = NW) (hByWg : lay.rowMode = .byWg)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool)
     (hLdLt : ldParamId < 16) (hIter : iterId < 18)
-    (hBias : iterBias < 4096) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
+    (hBias : iterBias < 2048) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
     (w : Fin NW) (wg kTile ld : Nat) (st₀ : BvWaveState 32)
     (hWg : st₀.sgprs (if isRowByWgY then 3 else 2) = BitVec.ofNat 32 wg)
     (hLd : st₀.sgprs (20 + ldParamId % 16) = BitVec.ofNat 32 ld)
@@ -5210,7 +5212,7 @@ lemma emitTilePackBf16Setup_addr2a_execRO (NW w : Nat) (hNw : w < NW) (hNwLe : N
     congr 1; ring
 
 lemma emitTilePackBf16Setup_addr2b_execRO (NW w shadowOff : Nat)
-    (hShadow : shadowOff = 512 * NW + 64)
+    (hShadow : shadowOff = 512 * NW + 64) (hNW : NW ≤ 16)
     (st₃ : BvWaveState 32)
     (hV7 : ∀ l : Fin 32, st₃.vgprs l 7 = BitVec.ofNat 32 l.val)
     (hV4 : ∀ l : Fin 32, st₃.vgprs l 4 =
@@ -5241,7 +5243,7 @@ lemma emitTilePackBf16Setup_addr2b_execRO (NW w shadowOff : Nat)
       bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, GRegSpan.v, GRegSpan.s, GRegSpan.base,
       GRegSpan.kind, Nat.add_zero]
-    rw [hV7 l, hV4 l]
+    rw [hV7 l, hV4 l, bv_signExtend_ofNat16_lt (512 * NW + 64) (by omega)]
     have hOdd : (BitVec.ofNat 32 1 &&& BitVec.ofNat 32 l.val) = BitVec.ofNat 32 (l.val % 2) :=
       (by decide : ∀ x : Fin 32, (BitVec.ofNat 32 1 &&& BitVec.ofNat 32 x.val) = BitVec.ofNat 32 (x.val % 2)) l
     rw [hOdd, ← BitVec.ofNat_mul, ← BitVec.ofNat_add]
@@ -5324,7 +5326,7 @@ lemma emitTilePackBf16Setup_execRO (NW : Nat) (spec : SmemTileSpec)
       (.seq (.valuOp (GRegSpan.v 4 1) .lshlAdd [.reg (GRegSpan.v 5 1), .imm 2, .reg (GRegSpan.v 4 1)] 0)
       (.seq (.valuOp (GRegSpan.v 5 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
             (.valuOp (GRegSpan.v 4 1) .lshlAdd [.reg (GRegSpan.v 5 1), .imm 9, .reg (GRegSpan.v 4 1)] 0))))) s2 = s3 at hA2a ⊢
-  have hA2b := emitTilePackBf16Setup_addr2b_execRO NW w.val ((512 * spec.waveSlices + 64) % 65536) hShMod s3
+  have hA2b := emitTilePackBf16Setup_addr2b_execRO NW w.val ((512 * spec.waveSlices + 64) % 65536) hShMod hNwLe s3
     hA2a.2.2.2.1 hA2a.2.2.2.2
   dsimp only at hA2b
   refine ⟨fun s hs => by rw [hA2b.1 s (by omega), hA2a.1, hA1.1, hSel.2.2 s hs],

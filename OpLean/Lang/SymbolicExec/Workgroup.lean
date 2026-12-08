@@ -131,6 +131,7 @@ macro "roof_bv_peel" : tactic =>
       OpLean.Lang.waveView_agprs, OpLean.Lang.waveView_scc,
       OpLean.Lang.setAllWavesScc_waves_sgprs, OpLean.Lang.setAllWavesScc_waves_vgprs,
       OpLean.Lang.setAllWavesScc_waves_agprs, OpLean.Lang.setAllWavesScc_waves_scc]
+    try simp (disch := decide) only [OpLean.Lang.bv_signExtend_ofNat16_lt]
   ))
 
 /-- Split a sequential `RoofWgWP` or `RoofBvWP` goal at statement depth `n`. -/

@@ -406,9 +406,11 @@ def instrWritesAgpr (ins : Cdna3Instr) (r : Nat) : Bool :=
   | .vAluOp _ dst _ => spanWritesReg .agpr dst 1 r
   | _ => false
 
-/-- `true` if the instruction writes `scc`. -/
+/-- `true` if the instruction writes `scc` (`s_cmp…`, and the carry/borrow/nonzero flag of
+`s_add_u32`, `s_sub_u32`, `s_lshl_b32`). -/
 def instrWritesScc : Cdna3Instr → Bool
-  | .sCmpLtU32 .. | .sCmpLgZeroU32 .. => true
+  | .sCmpLtU32 .. | .sCmpLgZeroU32 .. | .sAddU32 .. | .sAddImm1U32 .. | .sAddImmU32 ..
+  | .sSubU32 .. | .sLshlB32 .. => true
   | _ => false
 
 section Frames
@@ -425,7 +427,7 @@ theorem execBvInstr_agprs_frame (ins : Cdna3Instr) (v : BvWaveState W) (l : Fin 
     | exact bvLoadKernargs_field (fun c => c.agprs l r) (fun _ _ => rfl) _ _ _ _ _
     | (unfold execWmma16x16x16Bf16; split <;> simp [bvWriteSpanDwords_agprs, h])
 
-/-- Only `s_cmp_*` writes `scc`. -/
+/-- Only the instructions of `instrWritesScc` write `scc`. -/
 theorem execBvInstr_scc_frame (ins : Cdna3Instr) (v : BvWaveState W)
     (h : instrWritesScc ins = false) : (execBvInstr ins v).scc = v.scc := by
   cases ins <;> simp only [instrWritesScc] at h <;> simp only [execBvInstr] <;>
@@ -658,6 +660,20 @@ private theorem writtenAgree_sset {ins : Cdna3Instr} {st₁ st₂ : BvWaveState 
     simp [ha]
   scc := hsc
 
+private theorem writtenAgree_ssetScc {ins : Cdna3Instr} {st₁ st₂ : BvWaveState W} {dst : Nat}
+    {a₁ a₂ : BitVec 32} {c₁ c₂ : Bool}
+    (hvg : ∀ r, instrWritesVgpr ins r = false) (hag : ∀ r, instrWritesAgpr ins r = false)
+    (hsg : ∀ s, instrWritesSgpr ins s = (s == dst)) (ha : a₁ = a₂) (hc : c₁ = c₂) :
+    WrittenAgree ins { st₁ with sgprs := bvSetIdx st₁.sgprs dst a₁, scc := c₁ }
+      { st₂ with sgprs := bvSetIdx st₂.sgprs dst a₂, scc := c₂ } where
+  vgprs l r h := by rw [hvg] at h; exact absurd h Bool.false_ne_true
+  agprs l r h := by rw [hag] at h; exact absurd h Bool.false_ne_true
+  sgprs s h := by
+    rw [hsg, beq_iff_eq] at h
+    subst h
+    simp [ha]
+  scc := hc
+
 private theorem writtenAgree_none {ins : Cdna3Instr} {u₁ u₂ : BvWaveState W}
     (hvg : ∀ r, instrWritesVgpr ins r = false) (hag : ∀ r, instrWritesAgpr ins r = false)
     (hsg : ∀ s, instrWritesSgpr ins s = false) (hsc : u₁.scc = u₂.scc) :
@@ -800,24 +816,29 @@ theorem execBvInstr_writtenAgree_sameMem {arch : String} {ins : Cdna3Instr}
   case sAddU32 dst src0 src1 =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
     have h1 := hR.sgprOf (s := src1) (by rd_mem)
-    exact writtenAgree_sset (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) hC (by rw [h0, h1])
+    exact writtenAgree_ssetScc (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (by rw [h0, h1])
+      (by rw [h0, h1])
   case sAddImm1U32 dst src0 =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
-    exact writtenAgree_sset (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) hC (by rw [h0])
+    exact writtenAgree_ssetScc (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (by rw [h0])
+      (by rw [h0])
   case sAddImmU32 dst src0 imm =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
-    exact writtenAgree_sset (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) hC (by rw [h0])
+    exact writtenAgree_ssetScc (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (by rw [h0])
+      (by rw [h0])
   case sSubU32 dst src0 src1 =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
     have h1 := hR.sgprOf (s := src1) (by rd_mem)
-    exact writtenAgree_sset (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) hC (by rw [h0, h1])
+    exact writtenAgree_ssetScc (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (by rw [h0, h1])
+      (by rw [h0, h1])
   case sMulI32 dst src0 src1 =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
     have h1 := hR.sgprOf (s := src1) (by rd_mem)
     exact writtenAgree_sset (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) hC (by rw [h0, h1])
   case sLshlB32 dst src0 imm =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
-    exact writtenAgree_sset (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) hC (by rw [h0])
+    exact writtenAgree_ssetScc (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (by rw [h0])
+      (by rw [h0])
   case sCmpLtU32 src0 src1 =>
     have h0 := hR.sgprOf (s := src0) (by rd_mem)
     have h1 := hR.sgprOf (s := src1) (by rd_mem)

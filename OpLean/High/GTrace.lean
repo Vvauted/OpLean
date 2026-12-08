@@ -93,9 +93,11 @@ theorem MProg.lockRun_privOp {NW W : Nat} (f : BvWavePriv W → BvWavePriv W)
 def privSetScc {W : Nat} (b : Bool) (p : BvWavePriv W) : BvWavePriv W :=
   { p with scc := b }
 
-/-- Wave-private effect of a loop latch (`s_add_u32 iter, iter, 1`): increment the loop counter. -/
+/-- Wave-private effect of a loop latch (`s_add_u32 iter, iter, 1`): increment the loop counter
+and write the carry into the condition flag. -/
 def privBumpIter {W : Nat} (iter : Nat) (p : BvWavePriv W) : BvWavePriv W :=
-  { p with sgprs := bvSetIdx p.sgprs iter (p.sgprs iter + 1#32) }
+  { p with sgprs := bvSetIdx p.sgprs iter (p.sgprs iter + 1#32)
+           scc := decide (2 ^ 32 ≤ (p.sgprs iter).toNat + 1) }
 
 theorem MProg.lockRun_setScc {NW W : Nat} (b : Bool) (st : BvWorkgroupState NW W) :
     MProg.lockRun [MItem.op (privOp (privSetScc b))] st = setAllWavesScc st b :=

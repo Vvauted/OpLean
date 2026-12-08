@@ -51,7 +51,7 @@ def valuSrcSgprCount (xs : List GValuSrc) : Nat :=
 def GLayoutSafe : GStmt → Prop
   | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => True
   | .letScalar dst op src0 src1 =>
-      dst ≤ 101 ∧
+      (2 ≤ dst ∧ dst ≤ 101) ∧
       (match op with
        | .mov => src0 ≤ 101 ∧ src1 = src1
        | .add | .sub | .cmpLt | .mul => src0 ≤ 101 ∧ src1 ≤ 101
@@ -59,13 +59,16 @@ def GLayoutSafe : GStmt → Prop
        | .movk k => k < 65536 ∧ src0 = src0 ∧ src1 = src1)
   | .sLoad sdst count sbase offset =>
       (count = 1 ∨ count = 2 ∨ count = 4) ∧
-      sbase % 2 = 0 ∧ sbase + 1 ≤ 101 ∧ sdst + count ≤ 102 ∧ offset % 4 = 0 ∧ offset < 2 ^ 20
+      sbase % 2 = 0 ∧ sbase + 1 ≤ 101 ∧ sdst + count ≤ 102 ∧ offset % 4 = 0 ∧ offset < 2 ^ 20 ∧
+      sbase = 0 ∧ 2 ≤ sdst
   | .valu dst op srcs _ =>
       dst.kind = .vgpr ∧ dst.count = 1 ∧ dst.base < 256 ∧
       (match op with
        | .mov | .exp | .frcp => 1 ≤ srcs.length
-       | .add | .xor | .and_ | .shr | .shl | .mulLo
-       | .fadd | .fsub | .fmul | .fmax => 2 ≤ srcs.length
+       | .add | .xor | .and_ | .shr | .shl
+       | .fadd | .fsub | .fmul | .fmax =>
+           2 ≤ srcs.length ∧ (srcs[1]?.getD (GRegSpan.v 0)).kind = .vgpr
+       | .mulLo => 2 ≤ srcs.length
        | .fma | .perm | .lshlAdd | .madU24 => 3 ≤ srcs.length)
   | .valuOp dst op srcs _ =>
       dst.kind = .vgpr ∧ dst.count = 1 ∧ dst.base < 256 ∧
@@ -87,14 +90,14 @@ def GLayoutSafe : GStmt → Prop
       dst.kind = .vgpr ∧ srcA.kind = .vgpr ∧ srcB.kind = .vgpr ∧ accSrc.kind = .vgpr ∧
       dst.count = 8 ∧ srcA.count = 8 ∧ srcB.count = 8 ∧ accSrc.count = 8 ∧
       dst.base + 8 ≤ 256 ∧ srcA.base + 8 ≤ 256 ∧ srcB.base + 8 ≤ 256 ∧ accSrc.base + 8 ≤ 256 ∧
-      0 < m ∧ 0 < n ∧ 0 < k
+      0 < m ∧ 0 < n ∧ 0 < k ∧ GRegSpan.wmmaRegsOk dst srcA srcB accSrc = true
   | .hbmLoad dst addrVgpr srsrc soffset width tx elems =>
       0 < tx ∧ 0 < elems ∧ dst.kind ≠ .sgpr ∧ dst.count = width.dwords ∧
       dst.base + dst.count ≤ 256 ∧ addrVgpr < 256 ∧
       srsrc % 4 = 0 ∧ srsrc + 3 ≤ 101 ∧ soffset ≤ 101
   | .hbmLoadToLds addrVgpr srsrc soffset ldsOff _ tx elems =>
       0 < tx ∧ 0 < elems ∧ addrVgpr < 256 ∧
-      srsrc % 4 = 0 ∧ srsrc + 3 ≤ 101 ∧ soffset ≤ 101 ∧ ldsOff < cdna3LdsBytesMax
+      srsrc % 4 = 0 ∧ srsrc + 3 ≤ 101 ∧ soffset ≤ 101 ∧ ldsOff < cdna3LdsBytesMax ∧ ldsOff % 4 = 0
   | .hbmStore src addrVgpr srsrc soffset width tx elems =>
       0 < tx ∧ 0 < elems ∧ src.kind ≠ .sgpr ∧ src.count = width.dwords ∧
       src.base + src.count ≤ 256 ∧ addrVgpr < 256 ∧
@@ -102,26 +105,26 @@ def GLayoutSafe : GStmt → Prop
   | .globalLoad dst vaddr saddr offset width tx elems =>
       0 < tx ∧ 0 < elems ∧ dst.kind ≠ .sgpr ∧ dst.count = width.dwords ∧
       dst.base + dst.count ≤ 256 ∧ vaddr < 256 ∧
-      saddr % 2 = 0 ∧ saddr + 1 ≤ 101 ∧ offset < 4096
+      saddr % 2 = 0 ∧ saddr + 1 ≤ 101 ∧ offset < 4096 ∧ offset % 4 = 0
   | .globalStore src vaddr saddr offset width tx elems =>
       0 < tx ∧ 0 < elems ∧ src.kind ≠ .sgpr ∧ src.count = width.dwords ∧
       src.base + src.count ≤ 256 ∧ vaddr < 256 ∧
-      saddr % 2 = 0 ∧ saddr + 1 ≤ 101 ∧ offset < 4096
+      saddr % 2 = 0 ∧ saddr + 1 ≤ 101 ∧ offset < 4096 ∧ offset % 4 = 0
   | .ldsRead dst addrVgpr offset width _ replays =>
       replays = 0 ∧ dst.kind ≠ .sgpr ∧ dst.count = width.dwords ∧
-      dst.base + dst.count ≤ 256 ∧ addrVgpr < 256 ∧ offset < cdna3LdsBytesMax
+      dst.base + dst.count ≤ 256 ∧ addrVgpr < 256 ∧ offset < cdna3LdsBytesMax ∧ offset % 4 = 0
   | .ldsWrite addrVgpr src offset width _ replays =>
       replays = 0 ∧ src.kind ≠ .sgpr ∧ src.count = width.dwords ∧
-      src.base + src.count ≤ 256 ∧ addrVgpr < 256 ∧ offset < cdna3LdsBytesMax
+      src.base + src.count ≤ 256 ∧ addrVgpr < 256 ∧ offset < cdna3LdsBytesMax ∧ offset % 4 = 0
   | .dsSwizzle dst srcVgpr offset =>
       dst.kind ≠ .sgpr ∧ dst.count = 1 ∧
       dst.base + 1 ≤ 256 ∧ srcVgpr < 256 ∧ offset < 65536
   | .seq s₁ s₂ => GLayoutSafe s₁ ∧ GLayoutSafe s₂
   | .ifScalar _ cond t e => cond ≤ 101 ∧ GLayoutSafe t ∧ GLayoutSafe e
   | .predSplit _ cond t e => cond ≤ 101 ∧ GLayoutSafe t ∧ GLayoutSafe e
-  | .forRange _ iter lim _ body => iter ≤ 101 ∧ lim ≤ 101 ∧ GLayoutSafe body
+  | .forRange _ iter lim _ body => (2 ≤ iter ∧ iter ≤ 101) ∧ lim ≤ 101 ∧ GLayoutSafe body
   | .pingPong _ iter lim _ p p0 p1 e =>
-      iter ≤ 101 ∧ lim ≤ 101 ∧
+      (2 ≤ iter ∧ iter ≤ 101) ∧ lim ≤ 101 ∧
       GLayoutSafe p ∧ GLayoutSafe p0 ∧ GLayoutSafe p1 ∧ GLayoutSafe e
   | .ctaGrid _ _ waves body => 0 < waves ∧ GLayoutSafe body
   | .call _ body => GLayoutSafe body
@@ -137,13 +140,19 @@ def allKernArgsValid (kernargBytes : Nat) : List GKernArg → Prop
   | [] => True
   | a :: rest => kernArgValid kernargBytes a ∧ allKernArgsValid kernargBytes rest
 
+/-- ABI validity. Besides well-formed kernel arguments, the launch must be one the initial state
+`abiInitBvWaveState`/`abiInitBvWorkgroupState` describes: the kernarg segment pointer occupies
+`s[0:1]` (it is enabled only when there are arguments; otherwise the workgroup IDs would start at
+`s0`), `v0` holds only the X work-item ID (`vgprWorkitemIdMode = 0`; on gfx11 the Y/Z IDs would be
+packed into `v0`), and the workgroup is one-dimensional (so that the X ID is the flat ID). -/
 def GAbiValid (k : GKernel) : Prop :=
   k.abi.args ≠ [] ∧
   k.abi.kernargBytes % 8 = 0 ∧
   k.abi.vgprWorkitemIdMode ≤ 2 ∧
   k.abi.reqdWorkgroupSize.1 * k.abi.reqdWorkgroupSize.2.1 * k.abi.reqdWorkgroupSize.2.2 ≤
     k.maxFlatWorkgroupSize ∧
-  allKernArgsValid k.abi.kernargBytes k.abi.args
+  allKernArgsValid k.abi.kernargBytes k.abi.args ∧
+  k.abi.vgprWorkitemIdMode = 0 ∧ k.abi.reqdWorkgroupSize.2.1 = 1 ∧ k.abi.reqdWorkgroupSize.2.2 = 1
 
 theorem gfx942_beq_gfx1100_false : (("gfx942" : String) == "gfx1100") = false := by decide
 
@@ -151,7 +160,7 @@ theorem gfx942_beq_gfx1100_false : (("gfx942" : String) == "gfx1100") = false :=
 zero scratch spills, LDS fit, register limits, and minimum SIMD occupancy `minWaves`. -/
 def GRealizable (k : GKernel) (minWaves : ℕ := 1) : Prop :=
   k.scratchBytes = 0 ∧
-  k.ldsBytes ≤ cdna3LdsBytesMax ∧
+  (k.ldsBytes ≤ cdna3LdsBytesMax ∧ k.body.ldsStaticFit k.ldsBytes = true) ∧
   k.usedVgprs ≤ k.vgprCount ∧
   k.usedAgprs ≤ k.agprCount ∧
   k.usedSgprs ≤ k.sgprCount ∧
