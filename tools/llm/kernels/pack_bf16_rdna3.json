@@ -1,0 +1,7 @@
+{"name":"pack_bf16_rdna3","tensors":["IN","OUT"],"u32":["xs_in","ys_in","xs_out","ys_out","c7fff","sel"],"ninstr":24,"stmt":[
+["bind",["op","shl",["imm",2],["op","add",["op","add",["op","mullo",["wgx"],["u32",0]],["op","mullo",["wgy"],["u32",1]]],["op","shl",["imm",1],["lane"]]]]],
+["bind",["load",0,["var",0]]],
+["bind",["load",0,["op","add",["imm",4],["var",0]]]],
+["bind",["op","add",["op","and",["imm",1],["op","shr",["imm",16],["var",1]]],["op","add",["u32",4],["var",1]]]],
+["bind",["op","add",["op","and",["imm",1],["op","shr",["imm",16],["var",2]]],["op","add",["u32",4],["var",2]]]],
+["store",1,["op","shl",["imm",2],["op","add",["op","add",["op","mullo",["wgx"],["u32",2]],["op","mullo",["wgy"],["u32",3]]],["lane"]]],["op","perm",["var",4],["var",3],["u32",5]]]]}

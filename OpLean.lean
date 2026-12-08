@@ -143,3 +143,4 @@ public import OpLean.High.MultiWaveGemmScaleCert
 public import OpLean.High.SuiteMatrixEpilogueDefs
 public import OpLean.High.SuiteMatrixEpilogue
 public import OpLean.High.SuiteMatrixEpilogueCert
+public import OpLean.Llm.Verified

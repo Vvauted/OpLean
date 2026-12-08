@@ -1,0 +1,9 @@
+{"name":"swiglu_bf16_rdna3","tensors":["A","U","OUT"],"u32":["xs_in","ys_in","xs_out","ys_out","neg_log2e","one","c7fff","sel"],"ninstr":39,"stmt":[
+["bind",["op","shl",["imm",2],["op","add",["op","add",["op","mullo",["wgx"],["u32",0]],["op","mullo",["wgy"],["u32",1]]],["op","shl",["imm",1],["lane"]]]]],
+["bind",["load",0,["var",0]]],
+["bind",["load",0,["op","add",["imm",4],["var",0]]]],
+["bind",["op","fmul",["op","fmul",["var",1],["op","frcp",["op","fadd",["u32",5],["op","exp",["op","fmul",["u32",4],["var",1]]]]]],["load",1,["var",0]]]],
+["bind",["op","fmul",["op","fmul",["var",2],["op","frcp",["op","fadd",["u32",5],["op","exp",["op","fmul",["u32",4],["var",2]]]]]],["load",1,["op","add",["imm",4],["var",0]]]]],
+["bind",["op","add",["op","and",["imm",1],["op","shr",["imm",16],["var",3]]],["op","add",["u32",6],["var",3]]]],
+["bind",["op","add",["op","and",["imm",1],["op","shr",["imm",16],["var",4]]],["op","add",["u32",6],["var",4]]]],
+["store",2,["op","shl",["imm",2],["op","add",["op","add",["op","mullo",["wgx"],["u32",2]],["op","mullo",["wgy"],["u32",3]]],["lane"]]],["op","perm",["var",6],["var",5],["u32",7]]]]}
