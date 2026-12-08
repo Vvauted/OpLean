@@ -49,12 +49,12 @@ theorem multiWaveWmmaGemm128FastRdna3_smem_layout_safe :
 theorem multiWaveWmmaGemm128FastRdna3_hbm_epoch_safe :
     multiWaveWmmaGemm128FastRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128FastRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128FastRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128FastRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128FastRdna3HK 8 env multiWaveWmmaGemm128FastRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128FastRdna3HK 8 env
     multiWaveWmmaGemm128FastRdna3_barrier_discipline_ok multiWaveWmmaGemm128FastRdna3_smem_layout_safe multiWaveWmmaGemm128FastRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128FastRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128FastRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128FastRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128FastRdna3HK 8 env multiWaveWmmaGemm128FastRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128FastRdna3HK 8 env multiWaveWmmaGemm128FastRdna3HK.body).length⟩) :

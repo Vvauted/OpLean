@@ -172,12 +172,18 @@ def maskQueueWf (mq : MaskQueue) : Bool :=
   (mq.ldsPending == computeLdsPending mq.front mq.overflow) &&
   (mq.ldsReadUnionMask == computeLdsReadUnionMask mq.front mq.overflow)
 
+/-- The mask queue certifies an *empty* concrete queue (no front slot, blank overflow). -/
+def maskQueueIsEmpty (mq : MaskQueue) : Bool :=
+  mq.front.isEmpty && mq.overflow.regMask == 0 && !mq.overflow.writesLds &&
+    !mq.overflow.writesHbm && mq.overflow.ldsReadMask == 0
+
 def maskQueueConcretizes (qOldestFirst : List PendingOp) (mq : MaskQueue) : Prop :=
-  ∀ (i : Nat) (p : PendingOp), qOldestFirst.reverse[i]? = some p →
-    maskSlotConcretizes p (mq.front[i]?.getD mq.overflow)
+  (∀ (i : Nat) (p : PendingOp), qOldestFirst.reverse[i]? = some p →
+    maskSlotConcretizes p (mq.front[i]?.getD mq.overflow)) ∧
+  (maskQueueIsEmpty mq = true → qOldestFirst = [])
 
 theorem maskQueueConcretizes_empty : maskQueueConcretizes [] emptyMaskQueue := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun _ => rfl⟩
   simp at hi
 
 def maskPushQueue (s : MaskSlot) (mq : MaskQueue) : MaskQueue :=
@@ -212,7 +218,8 @@ def maskQueueLeAux (xs ys : List MaskSlot) (ox oy : MaskSlot) : Bool :=
       | y :: yr => maskSlotLe x y && maskQueueLeAux xr yr ox oy
 
 def maskQueueLe (a b : MaskQueue) : Bool :=
-  maskQueueLeAux a.front b.front a.overflow b.overflow
+  maskQueueLeAux a.front b.front a.overflow b.overflow &&
+    (!maskQueueIsEmpty b || maskQueueIsEmpty a)
 
 private theorem maskQueueLeTail_at (ys : List MaskSlot) (ox oy : MaskSlot)
     (hle : maskQueueLeTail oy ox ys = true) (i : Nat) :
@@ -246,8 +253,14 @@ private theorem maskQueueLeAux_at (xs ys : List MaskSlot) (ox oy : MaskSlot)
 theorem maskQueueLe_concretizes {a b : MaskQueue} {q : List PendingOp}
     (hle : maskQueueLe a b = true) (hc : maskQueueConcretizes q a) :
     maskQueueConcretizes q b := by
-  intro i p hi
-  exact maskSlotLe_concretizes (maskQueueLeAux_at a.front b.front a.overflow b.overflow hle i) (hc i p hi)
+  unfold maskQueueLe at hle
+  rw [Bool.and_eq_true] at hle
+  refine ⟨fun i p hi => ?_, fun hb => ?_⟩
+  · exact maskSlotLe_concretizes (maskQueueLeAux_at a.front b.front a.overflow b.overflow hle.1 i)
+      (hc.1 i p hi)
+  · have h2 := hle.2
+    rw [hb] at h2
+    exact hc.2 (by simpa using h2)
 
 private theorem foldl_or_testBit (xs : List MaskSlot) (init k : Nat) :
     (xs.foldl (fun acc s => acc ||| s.regMask) init).testBit k =
@@ -273,7 +286,7 @@ theorem maskRegPending_sound {r : Nat} {q : List PendingOp} {mq : MaskQueue}
   have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
   obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
   have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
-  have hs := (hc i op hiopt).1 r hopr
+  have hs := (hc.1 i op hiopt).1 r hopr
   cases hget : mq.front[i]? with
   | none =>
       rw [hget] at hs
@@ -300,7 +313,7 @@ theorem maskLdsPending_sound {q : List PendingOp} {mq : MaskQueue}
   have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
   obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
   have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
-  have hs := (hc i op hiopt).2.1 hoplds
+  have hs := (hc.1 i op hiopt).2.1 hoplds
   cases hget : mq.front[i]? with
   | none =>
       rw [hget] at hs
@@ -310,6 +323,28 @@ theorem maskLdsPending_sound {q : List PendingOp} {mq : MaskQueue}
       rw [hget] at hs
       simp only [Option.getD_some] at hs
       have hany : mq.front.any (·.writesLds) = true :=
+        List.any_eq_true.mpr ⟨ms, List.mem_of_getElem? hget, hs⟩
+      simp [hany]
+
+theorem maskHbmPending_sound {q : List PendingOp} {mq : MaskQueue}
+    (hhbm : q.any (fun op => op.writesHbm) = true)
+    (hc : maskQueueConcretizes q mq) :
+    (mq.front.any (·.writesHbm) || mq.overflow.writesHbm) = true := by
+  rw [List.any_eq_true] at hhbm
+  obtain ⟨op, hopmem, hophbm⟩ := hhbm
+  have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
+  obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
+  have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
+  have hs := (hc.1 i op hiopt).2.2.1 hophbm
+  cases hget : mq.front[i]? with
+  | none =>
+      rw [hget] at hs
+      simp only [Option.getD_none] at hs
+      simp [hs]
+  | some ms =>
+      rw [hget] at hs
+      simp only [Option.getD_some] at hs
+      have hany : mq.front.any (·.writesHbm) = true :=
         List.any_eq_true.mpr ⟨ms, List.mem_of_getElem? hget, hs⟩
       simp [hany]
 
@@ -337,7 +372,7 @@ theorem maskLdsReadPending_sound {regs : List Nat} {q : List PendingOp} {mq : Ma
   have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
   obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
   have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
-  have hs := (hc i op hiopt).2.2.2 r hopr
+  have hs := (hc.1 i op hiopt).2.2.2 r hopr
   refine ⟨r, ?_, ?_⟩
   · rw [testBit_regsToMask, List.any_eq_true]
     exact ⟨r, List.mem_filter.mpr ⟨hrMem, by simpa using hrLt⟩, by simp⟩
@@ -392,7 +427,7 @@ theorem maskPushQueue_concretizes {q : List PendingOp} {mq : MaskQueue}
     maskQueueConcretizes
       (q ++ [{ writtenRegs := wRegs, writesLds := wLds, writesHbm := wHbm, ldsReadRegs := rRegs }])
       (maskPushQueue ⟨wm, wLds, wHbm, rm⟩ mq) := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun he => by simp [maskQueueIsEmpty, maskPushQueue] at he⟩
   rw [List.reverse_append] at hi
   simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append] at hi
   cases i with
@@ -405,7 +440,7 @@ theorem maskPushQueue_concretizes {q : List PendingOp} {mq : MaskQueue}
       · rw [hrm, testBit_regsToMask]; exact hr
   | succ k =>
       simp only [List.getElem?_cons_succ] at hi
-      simpa [maskPushQueue] using hc k p hi
+      simpa [maskPushQueue] using hc.1 k p hi
 
 theorem maskWaitQueue_wf (k : Nat) {mq : MaskQueue} (hmq : maskQueueWf mq = true) :
     maskQueueWf (maskWaitQueue k mq) = true := by
@@ -417,7 +452,21 @@ theorem maskWaitQueue_wf (k : Nat) {mq : MaskQueue} (hmq : maskQueueWf mq = true
 theorem maskWaitQueue_concretizes (k : Nat) {q : List PendingOp} {mq : MaskQueue}
     (hc : maskQueueConcretizes q mq) :
     maskQueueConcretizes (q.drop (q.length - k)) (maskWaitQueue k mq) := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun he => ?_⟩
+  rotate_left
+  · unfold maskWaitQueue at he
+    split at he
+    · next hkle =>
+        have hk0 : k = 0 := by
+          cases k with
+          | zero => rfl
+          | succ k' =>
+              cases hfr : mq.front with
+              | nil => rw [hfr] at hkle; simp at hkle
+              | cons x xs => rw [hfr] at he; simp [maskQueueIsEmpty] at he
+        subst hk0
+        simp
+    · rw [hc.2 he]; simp
   rw [reverse_drop_sub_eq_take_reverse_core, List.getElem?_take] at hi
   split at hi
   · next hik =>
@@ -429,10 +478,10 @@ theorem maskWaitQueue_concretizes (k : Nat) {q : List PendingOp} {mq : MaskQueue
           have horig : mq.front[i]? = some mq.front[i] := by simp [hiLen]
           rw [htake]
           simp only [Option.getD_some]
-          have hcon := hc i p hi
+          have hcon := hc.1 i p hi
           rw [horig] at hcon
           simpa using hcon
-      · exact hc i p hi
+      · exact hc.1 i p hi
   · cases hi
 
 theorem maskWaitLgkmQueue_wf (k : Nat) {mq : MaskQueue} (hmq : maskQueueWf mq = true) :
@@ -467,10 +516,10 @@ private theorem queueHasSmem_implies_maskQueueHasSmem {q : List PendingOp} {mq :
 private theorem maskQueueConcretizes_waitDrop {q : List PendingOp} {mq : MaskQueue} (k : Nat)
     (hc : maskQueueConcretizes q mq) :
     maskQueueConcretizes (q.drop (q.length - k)) mq := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun he => by rw [hc.2 he]; simp⟩
   rw [reverse_drop_sub_eq_take_reverse_core, List.getElem?_take] at hi
   split at hi
-  · exact hc i p hi
+  · exact hc.1 i p hi
   · cases hi
 
 theorem maskWaitLgkmQueue_concretizes (k : Nat) {q : List PendingOp} {mq : MaskQueue}
@@ -557,7 +606,10 @@ def maskStepLdsSafe (m : MaskScoreboard) (op : SbOp) : Bool :=
       !(readsLds && (m.lgkm.ldsPending || m.vm.ldsPending)) &&
       ((regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0)
   | .valuOrMfma _ writeRegs => (regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0
-  | .sBarrier => !(m.lgkm.ldsPending || m.vm.ldsPending)
+  | .sBarrier =>
+      maskQueueIsEmpty m.lgkm && maskQueueIsEmpty m.vs &&
+        !(m.vm.front.any (·.writesHbm) || m.vm.overflow.writesHbm) &&
+        !(m.lgkm.ldsPending || m.vm.ldsPending)
   | _ => true
 
 def maskStepSafe (m : MaskScoreboard) (op : SbOp) : Bool :=
@@ -695,16 +747,25 @@ theorem maskStepLdsSafe_concrete {m : MaskScoreboard} {st : ScoreboardState} {op
       exact disjoint_ldsReadPending_concrete w hw.1.2 hc.2.1 hs
   | sBarrier =>
       unfold maskStepLdsSafe at hs
-      unfold stepLdsSafe
-      cases hp : ldsWritePending st
-      · rfl
-      · unfold ldsWritePending at hp
-        simp only [Bool.or_eq_true] at hp
-        rcases hp with hlg | hvm
-        · have hm := maskLdsPending_sound hw.1.2 hlg hc.2.1
-          simp [hm] at hs
-        · have hm := maskLdsPending_sound hw.1.1 hvm hc.1
-          simp [hm] at hs
+      unfold stepLdsSafe barrierSafe
+      simp only [Bool.and_eq_true] at hs ⊢
+      obtain ⟨⟨⟨hlgE, hvsE⟩, hvmH⟩, hldsP⟩ := hs
+      refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
+      · rw [hc.2.1.2 hlgE]; rfl
+      · rw [hc.2.2.2 hvsE]; rfl
+      · cases h : st.vmQueue.any (fun op => op.writesHbm)
+        · rfl
+        · rw [maskHbmPending_sound h hc.1] at hvmH
+          cases hvmH
+      · cases hp : ldsWritePending st
+        · rfl
+        · unfold ldsWritePending at hp
+          simp only [Bool.or_eq_true] at hp
+          rcases hp with hlg | hvm
+          · have hm := maskLdsPending_sound hw.1.2 hlg hc.2.1
+            simp [hm] at hldsP
+          · have hm := maskLdsPending_sound hw.1.1 hvm hc.1
+            simp [hm] at hldsP
   | _ => rfl
 
 theorem maskStepNext_concrete {m : MaskScoreboard} {st : ScoreboardState} (op : SbOp)

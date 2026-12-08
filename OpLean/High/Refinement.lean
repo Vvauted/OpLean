@@ -284,13 +284,13 @@ private lemma insertAutoSyncAux_atomic (arch : String) (sb : AbsScoreboard) {s :
   | letScalar _ mop _ _ =>
       cases mop <;> dsimp only [insertAutoSyncAux, GStmt.atomicSbOpFor?] <;>
         exact ⟨_, minimalWaitForOp_isWait _ _, rfl⟩
-  | globalStore _ _ _ _ _ _ _ =>
+  | globalStore _ _ _ _ _ _ _ | hbmStore _ _ _ _ _ _ _ =>
       by_cases ha : arch == "gfx1100" <;>
         (simp only [insertAutoSyncAux, GStmt.atomicSbOpFor?, ha, ↓reduceIte, Bool.false_eq_true]
          exact ⟨_, minimalWaitForOp_isWait _ _, rfl⟩)
   | sLoad _ _ _ _ | valu _ _ _ _ | valuOp _ _ _ _ | mfma _ _ _ _ _ _ _ _
   | wmma _ _ _ _ _ _ _ _ | hbmLoad _ _ _ _ _ _ _ | hbmLoadToLds _ _ _ _ _ _ _
-  | hbmStore _ _ _ _ _ _ _ | globalLoad _ _ _ _ _ _ _ | ldsRead _ _ _ _ _ _
+  | globalLoad _ _ _ _ _ _ _ | ldsRead _ _ _ _ _ _
   | ldsWrite _ _ _ _ _ _ | dsSwizzle _ _ _ | waitVm _ | waitLgkm _ | waitBoth _ _ | waitVs _ | barrier =>
       dsimp only [insertAutoSyncAux, GStmt.atomicSbOpFor?]
       exact ⟨_, minimalWaitForOp_isWait _ _, rfl⟩

@@ -22,6 +22,39 @@ namespace OpLean.High
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
 set_option maxHeartbeats 800000 in
+/-- The epilogue obligation (`hEp`) of `wgFastGemm128_epilogue_execWP` for `multiWaveWmmaGemm128ScaleRdna3HK`. -/
+theorem multiWaveWmmaGemm128ScaleRdna3_epilogue_ok
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY : Nat) (Amat BmatT : Nat → Nat → BitVec 16) :
+    ∀ stPost : HWgMatrixState 8,
+      stPost.hbm = hbmInit → stPost.wgX = wgX → stPost.wgY = wgY →
+      stPost.ptrs = ptrs → stPost.u32s = u32s →
+      FastAccInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) stPost →
+      HWgMatrixExecWP (mkFastGemm128HK "multi_wave_wmma_gemm128_scale_rdna3" "mw128_scale_wmma_gemm_grid" ["ALPHA"] (some mw128ScaleEpilogue)) 8 mw128ScaleEpilogue stPost
+        (fun stAfter =>
+          stAfter.hbm = hbmInit ∧ stAfter.wgX = wgX ∧ stAfter.wgY = wgY ∧
+          stAfter.ptrs = ptrs ∧ stAfter.u32s = u32s ∧
+          FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) (fun x => f32Mul x (u32s 3)) stAfter) :=
+  fun stPost hH hX hY hP hU hAcc => by
+    change HWgMatrixExecWP _ 8
+      (.seq (.tileMapElem (.vec 0 8) .mov (.u32Param 3) (.reg (.vec 0 8)) 0)
+        (mkFastAcc8Seq (fun acc => .tileMapElem acc .fmul (.reg acc) (.reg (.vec 0 8)) 1)))
+      stPost _
+    let Mid : HWgMatrixState 8 → Prop := fun s1 =>
+      s1.hbm = hbmInit ∧ s1.wgX = wgX ∧ s1.wgY = wgY ∧ s1.ptrs = ptrs ∧ s1.u32s = u32s ∧
+      ScratchValOk (.vec 0 8) (u32s 3) s1 ∧ FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) id s1
+    refine .seq Mid _ (tileBroadcast_u32Param_scratch_ok (.vec 0 8) (by decide) 3 stPost fun s1 h1 _ h3 h4 h5 h6 _ _ _ hK hSc => ?_) ?_
+    · rw [hU] at hSc
+      exact ⟨h1.trans hH, h3.trans hX, h4.trans hY, h5.trans hP, h6.trans hU, hSc,
+        fastAcc_preserve_of_scratch (fastAccInv_to_transform hAcc) hK⟩
+    · rintro s1 ⟨h1, h3, h4, h5, h6, hSc, hAcc1⟩
+      exact tileMapElem_acc8_binary_reg_ok _ .fmul rfl rfl (.vec 0 8) (by decide) (u32s 3) 1
+        wgX wgY (2 * (u32s 2).toNat + 2) Amat BmatT id s1 hSc hAcc1
+        fun sF hF1 _ hF3 hF4 hF5 hF6 _ _ _ hFAcc =>
+          ⟨hF1.trans h1, hF3.trans h3, hF4.trans h4, hF5.trans h5, hF6.trans h6,
+            by simpa only [lowerMapOp, bvEvalValuOp, id_eq] using hFAcc⟩
+
+set_option maxHeartbeats 800000 in
 /-- **Unrestricted `BitVec 16` End-to-End Theorem for `multiWaveWmmaGemm128ScaleRdna3Verified`**:
 Every entry `(r, c)` inside the `128×128` CTA C-tile equals `f32Mul (dot(A, BT)) alpha`,
 quantified universally over all `8!` wave interleavings (`BvWgExec`). -/
@@ -58,23 +91,6 @@ theorem multiWaveWmmaGemm128ScaleRdna3_wg_refines_hbm_bv
     ptrs u32s kernarg (fun _ h _ => by cases h; rfl) hka hbmInit wgX wgY wgZ Amat BmatT
     hInitA hInitB hBoundA hBoundB hN128 hBoundC
     (fun x => f32Mul x (u32s 3))
-    (fun stPost hH hX hY hP hU hAcc => by
-      change HWgMatrixExecWP _ 8
-        (.seq (.tileMapElem (.vec 0 8) .mov (.u32Param 3) (.reg (.vec 0 8)) 0)
-          (mkFastAcc8Seq (fun acc => .tileMapElem acc .fmul (.reg acc) (.reg (.vec 0 8)) 1)))
-        stPost _
-      let Mid : HWgMatrixState 8 → Prop := fun s1 =>
-        s1.hbm = hbmInit ∧ s1.wgX = wgX ∧ s1.wgY = wgY ∧ s1.ptrs = ptrs ∧ s1.u32s = u32s ∧
-        ScratchValOk (.vec 0 8) (u32s 3) s1 ∧ FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) id s1
-      refine .seq Mid _ (tileBroadcast_u32Param_scratch_ok (.vec 0 8) (by decide) 3 stPost fun s1 h1 _ h3 h4 h5 h6 _ _ _ hK hSc => ?_) ?_
-      · rw [hU] at hSc
-        exact ⟨h1.trans hH, h3.trans hX, h4.trans hY, h5.trans hP, h6.trans hU, hSc,
-          fastAcc_preserve_of_scratch (fastAccInv_to_transform hAcc) hK⟩
-      · rintro s1 ⟨h1, h3, h4, h5, h6, hSc, hAcc1⟩
-        exact tileMapElem_acc8_binary_reg_ok _ .fmul rfl rfl (.vec 0 8) (by decide) (u32s 3) 1
-          wgX wgY (2 * (u32s 2).toNat + 2) Amat BmatT id s1 hSc hAcc1
-          fun sF hF1 _ hF3 hF4 hF5 hF6 _ _ _ hFAcc =>
-            ⟨hF1.trans h1, hF3.trans h3, hF4.trans h4, hF5.trans h5, hF6.trans h6,
-              by simpa only [lowerMapOp, bvEvalValuOp, id_eq] using hFAcc⟩)
+    (multiWaveWmmaGemm128ScaleRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT)
 
 end OpLean.High

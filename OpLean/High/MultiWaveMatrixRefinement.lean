@@ -99,7 +99,7 @@ def IsStraightRO : GStmt → Bool
     (st : BvWaveState W) :
     execStraightRO (.wmma dst sA sB sC k l n m) st = execBvInstr (.vWmma m dst sA sB sC) st := rfl
 
-private lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
+lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
     (bvLoadKernargs st sdst count sbase offset).hbm = st.hbm ∧
     (bvLoadKernargs st sdst count sbase offset).lds = st.lds ∧
     (bvLoadKernargs st sdst count sbase offset).kernarg = st.kernarg := by
@@ -115,7 +115,7 @@ private lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst coun
   | nil => exact ⟨rfl, rfl, rfl⟩
   | cons d rest ih => exact ih _
 
-private lemma bvWriteSpanDwords_shared_eq {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
+lemma bvWriteSpanDwords_shared_eq {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
     (count : Nat) (vals : Fin W → Nat → BitVec 32) :
     (bvWriteSpanDwords st sp count vals).hbm = st.hbm ∧
     (bvWriteSpanDwords st sp count vals).lds = st.lds ∧
@@ -144,7 +144,7 @@ private lemma bvWriteSpanDwords_shared_eq {W : Nat} (st : BvWaveState W) (sp : G
   | cons d rest ih =>
       cases hkd : sp.kind <;> simp only [hkd] at ih ⊢ <;> exact ih _
 
-private theorem execBvInstr_wmma_ro {W : Nat} (m : String) (vdst srcA srcB accSrc : GRegSpan)
+theorem execBvInstr_wmma_ro {W : Nat} (m : String) (vdst srcA srcB accSrc : GRegSpan)
     (st : BvWaveState W) :
     (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).hbm = st.hbm ∧
     (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).lds = st.lds ∧
@@ -154,7 +154,7 @@ private theorem execBvInstr_wmma_ro {W : Nat} (m : String) (vdst srcA srcB accSr
   · exact bvWriteSpanDwords_shared_eq st vdst 8 _
   · exact ⟨rfl, rfl, rfl⟩
 
-private theorem isStraightRO_atomic_spec {W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
+theorem isStraightRO_atomic_spec {W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
     (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip) :
     ∃ op ins, s.atomicSbOp? = some op ∧ compileAtomicInstr? s = some ins ∧
       ∀ st : BvWaveState W,
@@ -227,7 +227,7 @@ theorem execStraightRO_preserves_shared {W : Nat} :
   | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
       simp [IsStraightRO] at hro
 
-private theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
+theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
     (f : Fin NW → BvWaveState W)
     (hh : ∀ w, (f w).hbm = st.hbm) (hl : ∀ w, (f w).lds = st.lds) (hk : ∀ w, (f w).kernarg = st.kernarg)
     (w : Fin NW) :
@@ -238,17 +238,17 @@ private theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
       simp only [waveView, privOfWaveState, hfw] at hh' hl' hk' ⊢
       simp only [hh', hl', hk']
 
-@[simp] private lemma waves_privOf_sgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
+@[simp] lemma waves_privOf_sgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
     (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
     (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).sgprs =
       (f w).sgprs := rfl
 
-@[simp] private lemma waves_privOf_vgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
+@[simp] lemma waves_privOf_vgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
     (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
     (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).vgprs =
       (f w).vgprs := rfl
 
-private theorem bvWgGStmtWP_lift_ro_atom {NW W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
+theorem bvWgGStmtWP_lift_ro_atom {NW W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
     (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip)
     (hExec : ∀ st : BvWaveState W, ∀ ins, compileAtomicInstr? s = some ins →
       execStraightRO s st = execBvInstr ins st)
@@ -314,7 +314,7 @@ theorem bvWgGStmtWP_lift_ro {NW W : Nat} :
   | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
       simp [IsStraightRO] at hro
 
-private lemma bvWgGStmtWP_seq_ro2 {NW : Nat} (a b c : GStmt)
+lemma bvWgGStmtWP_seq_ro2 {NW : Nat} (a b c : GStmt)
     (ha : IsStraightRO a = true) (hb : IsStraightRO b = true)
     (bv₀ : BvWorkgroupState NW 32) {Q : BvWorkgroupState NW 32 → Prop} :
     (∀ bvF : BvWorkgroupState NW 32,
@@ -341,7 +341,7 @@ private lemma bvWgGStmtWP_seq_ro2 {NW : Nat} (a b c : GStmt)
       exact ⟨rfl, rfl⟩)
     rfl rfl rfl
 
-private lemma bv32_lane_w_split {w l : Nat} (hw : w < 2 ^ 27) (hl : l < 32) :
+lemma bv32_lane_w_split {w l : Nat} (hw : w < 2 ^ 27) (hl : l < 32) :
     (BitVec.ofNat 32 (w * 32 + l) >>> ((BitVec.ofNat 32 5).toNat &&& 31) = BitVec.ofNat 32 w) ∧
     ((BitVec.ofNat 32 31 &&& BitVec.ofNat 32 (w * 32 + l)) = BitVec.ofNat 32 l) := by
   have hlt : w * 32 + l < 2 ^ 32 := by omega
@@ -360,7 +360,7 @@ private lemma bv32_lane_w_split {w l : Nat} (hw : w < 2 ^ 27) (hl : l < 32) :
       Nat.and_comm, show (31 : Nat) = 2 ^ 5 - 1 by decide, Nat.and_two_pow_sub_one_eq_mod,
       Nat.mul_comm w 32, Nat.mul_add_mod, Nat.mod_eq_of_lt hl]
 
-private lemma pow2_props_le16 :
+lemma pow2_props_le16 :
     ∀ d : Fin 17, isPow2Bool d.val = true →
       2 ^ Nat.log2 d.val = d.val ∧ Nat.log2 d.val ≤ 4 ∧
       (∀ w : Fin 17,
@@ -368,7 +368,7 @@ private lemma pow2_props_le16 :
         (BitVec.ofNat 32 (d.val - 1) &&& BitVec.ofNat 32 w.val = BitVec.ofNat 32 (w.val % d.val))) := by
   decide
 
-private lemma bv32_ofNat_shl_eq {x k : Nat} (hk : k < 32) :
+lemma bv32_ofNat_shl_eq {x k : Nat} (hk : k < 32) :
     (BitVec.ofNat 32 x <<< ((BitVec.ofNat 32 k).toNat &&& 31)) = BitVec.ofNat 32 (x * 2 ^ k) := by
   have hk2 : k < 2 ^ 32 := lt_trans hk (by decide)
   have hMod : (BitVec.ofNat 32 k).toNat &&& 31 = k := by
@@ -378,13 +378,13 @@ private lemma bv32_ofNat_shl_eq {x k : Nat} (hk : k < 32) :
     exact ha
   rw [hMod, bv_shl_eq_mul_pow _ hk, ← BitVec.ofNat_mul]
 
-private lemma bv32_shl_nat_eq {x k : Nat} (hk : k < 32) :
+lemma bv32_shl_nat_eq {x k : Nat} (hk : k < 32) :
     (BitVec.ofNat 32 x <<< (k &&& 31)) = BitVec.ofNat 32 (x * 2 ^ k) := by
   have ha := Nat.and_two_pow_sub_one_eq_mod k 5
   rw [show 2 ^ 5 - 1 = 31 by decide, Nat.mod_eq_of_lt hk] at ha
   rw [ha, bv_shl_eq_mul_pow _ hk, ← BitVec.ofNat_mul]
 
-private lemma bv32_ofNat_shr_lt {x k : Nat} (hx : x < 2 ^ 32) (hk : k < 32) :
+lemma bv32_ofNat_shr_lt {x k : Nat} (hx : x < 2 ^ 32) (hk : k < 32) :
     (BitVec.ofNat 32 x >>> ((BitVec.ofNat 32 k).toNat &&& 31)) = BitVec.ofNat 32 (x >>> k) := by
   have hk2 : k < 2 ^ 32 := lt_trans hk (by decide)
   have hMod : (BitVec.ofNat 32 k).toNat &&& 31 = k := by
@@ -397,14 +397,14 @@ private lemma bv32_ofNat_shr_lt {x k : Nat} (hx : x < 2 ^ 32) (hk : k < 32) :
   rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hx,
     Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.shiftRight_le x k) hx)]
 
-private lemma bv32_ofNat_and_lt {m x : Nat} (hm : m < 2 ^ 32) (hx : x < 2 ^ 32) :
+lemma bv32_ofNat_and_lt {m x : Nat} (hm : m < 2 ^ 32) (hx : x < 2 ^ 32) :
     (BitVec.ofNat 32 m &&& BitVec.ofNat 32 x) = BitVec.ofNat 32 (m &&& x) := by
   apply BitVec.eq_of_toNat_eq
   rw [BitVec.toNat_and, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt hx,
     Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hm)]
 
-private lemma fin32_l_decomp :
+lemma fin32_l_decomp :
     ∀ l : Fin 32,
       ((BitVec.ofNat 32 l.val >>> ((1#32).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 2)) ∧
       ((BitVec.ofNat 32 l.val &&& 1#32) <<< ((4#32).toNat &&& 31) = BitVec.ofNat 32 ((l.val % 2) * 16)) ∧
@@ -535,7 +535,7 @@ def matStoreWgHbm (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
         cur)
     hbm
 
-private lemma bv64_add_ofNat_inj_wg {base : BitVec 64} {a b : Nat}
+lemma bv64_add_ofNat_inj_wg {base : BitVec 64} {a b : Nat}
     (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
     (heq : base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b) : a = b := by
   have hs : BitVec.ofNat 64 a = BitVec.ofNat 64 b := by
@@ -545,7 +545,7 @@ private lemma bv64_add_ofNat_inj_wg {base : BitVec 64} {a b : Nat}
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
   exact hto
 
-private lemma matStoreWgByteOff_inj (wgX wgY NW ld : Nat) (lay : MatrixTileSpec)
+lemma matStoreWgByteOff_inj (wgX wgY NW ld : Nat) (lay : MatrixTileSpec)
     (hColBound : ∀ w : Fin NW, 16 * (NW * wgX + waveGridCol w.val lay) + 16 ≤ ld)
     (hBound : ∀ w : Fin NW,
       4 * ((16 * (NW * wgY + waveGridRow w.val lay) + 16) * ld +
@@ -596,7 +596,7 @@ private lemma matStoreWgByteOff_inj (wgX wgY NW ld : Nat) (lay : MatrixTileSpec)
   have hLmod : l₁.val % 16 = l₂.val % 16 := by rw [hWcolEq] at hColEq; omega
   exact ⟨hwEq, hE, Fin.ext (by omega)⟩
 
-private lemma matStoreWgWaveEleHbm_lt64 {wgX wgY NW ld ele : Nat} {lay : MatrixTileSpec}
+lemma matStoreWgWaveEleHbm_lt64 {wgX wgY NW ld ele : Nat} {lay : MatrixTileSpec}
     {w : Fin NW} (l : Fin 32) (hele : ele < 8)
     (hBound : 4 * ((16 * (NW * wgY + waveGridRow w.val lay) + 16) * ld +
                    (16 * (NW * wgX + waveGridCol w.val lay) + 16)) < 2 ^ 32) :
@@ -866,7 +866,7 @@ lemma matStoreWgRowHbm_eq_byWg (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr :
   simp only [matStoreWgRowHbm, matStoreWgHbm, matStoreWgWaveEleRowHbm, matStoreWgWaveEleHbm,
     matStoreWgRowByteOff_byWg]
 
-private lemma matStoreWgRowByteOff_inj (rowBase colBase NW ld : Nat) (lay : MatrixTileSpec)
+lemma matStoreWgRowByteOff_inj (rowBase colBase NW ld : Nat) (lay : MatrixTileSpec)
     (hColBound : ∀ w : Fin NW, colBase + 16 * waveGridCol w.val lay + 16 ≤ ld)
     (hBound : ∀ w : Fin NW,
       4 * ((rowBase + 16 * waveGridRow w.val lay + 16) * ld +
@@ -910,7 +910,7 @@ private lemma matStoreWgRowByteOff_inj (rowBase colBase NW ld : Nat) (lay : Matr
   have hLmod : l₁.val % 16 = l₂.val % 16 := by rw [hWcolEq] at hColEq; omega
   exact ⟨hwEq, hE, Fin.ext (by omega)⟩
 
-private lemma matStoreWgWaveEleRowHbm_lt64 {rowBase colBase NW ld ele : Nat} {lay : MatrixTileSpec}
+lemma matStoreWgWaveEleRowHbm_lt64 {rowBase colBase NW ld ele : Nat} {lay : MatrixTileSpec}
     {w : Fin NW} (l : Fin 32) (hele : ele < 8)
     (hBound : 4 * ((rowBase + 16 * waveGridRow w.val lay + 16) * ld +
                    (colBase + 16 * waveGridCol w.val lay + 16)) < 2 ^ 32) :
@@ -1112,12 +1112,12 @@ lemma dsSwizzleBitMode_lt32 (off : Nat) (l : Fin 32) : dsSwizzleBitMode off l.va
   let isOdd := l.val % 2
   512 * w + 32 * rp + ((hb ^^^ rp) * 16 + 4 * d) + isOdd * (512 * NW + 64)
 
-private lemma packBf16BaseOff_lt64 :
+lemma packBf16BaseOff_lt64 :
     ∀ l : Fin 32,
       32 * (l.val / 16) + (((l.val / 8) % 2 ^^^ l.val / 16) * 16 + 4 * ((l.val / 2) % 4)) < 64 := by
   decide
 
-private lemma packBf16BaseOff_inj :
+lemma packBf16BaseOff_inj :
     ∀ l₁ l₂ : Fin 32,
       l₁.val % 2 = l₂.val % 2 →
       32 * (l₁.val / 16) + (((l₁.val / 8) % 2 ^^^ l₁.val / 16) * 16 + 4 * ((l₁.val / 2) % 4)) =
@@ -1125,7 +1125,7 @@ private lemma packBf16BaseOff_inj :
       l₁ = l₂ := by
   decide
 
-private lemma packBf16LaneOff_inj {NW : Nat} {w₁ w₂ : Fin NW} {e₁ e₂ : Nat} (he1 : e₁ < 8) (he2 : e₂ < 8)
+lemma packBf16LaneOff_inj {NW : Nat} {w₁ w₂ : Fin NW} {e₁ e₂ : Nat} (he1 : e₁ < 8) (he2 : e₂ < 8)
     {l₁ l₂ : Fin 32}
     (heq : 64 * e₁ + packBf16LaneOff NW w₁.val l₁ = 64 * e₂ + packBf16LaneOff NW w₂.val l₂) :
     w₁ = w₂ ∧ e₁ = e₂ ∧ l₁ = l₂ := by
@@ -1771,7 +1771,7 @@ inductive HWgMatrixExecWP (hk : HKernel) (NW : Nat) :
 -- 4. ABI Prologue, Multi-Wave Addressing & Pipelined Loop Refinement
 -- ===========================================================================
 
-private lemma collectPipelinedLoopInit_straightRO (u32Params : List String) :
+lemma collectPipelinedLoopInit_straightRO (u32Params : List String) :
     ∀ s : HStmt, IsStraightRO (collectPipelinedLoopInit u32Params s) = true
   | .pipelinedLoop _ iterId trips _ _ _ _ => by
       dsimp only [collectPipelinedLoopInit, emitLoopInit]
@@ -1794,13 +1794,13 @@ private lemma collectPipelinedLoopInit_straightRO (u32Params : List String) :
   | .tilePackBf16ToSmem .. | .tileContract .. | .tileReduce ..
   | .tileScan .. | .syncThreads => rfl
 
-private lemma execStraightRO_letScalar {W : Nat} (dst : Nat) (op : GScalarOp) (s0 s1 : Nat)
+lemma execStraightRO_letScalar {W : Nat} (dst : Nat) (op : GScalarOp) (s0 s1 : Nat)
     (st : BvWaveState W) :
     execStraightRO (.letScalar dst op s0 s1) st =
       execBvInstr ((compileAtomicInstr? (.letScalar dst op s0 s1)).getD .sNop) st := by
   cases op <;> rfl
 
-private lemma execStraightRO_atomic_mem {W : Nat} {s : GStmt} {ins : Cdna3Instr}
+lemma execStraightRO_atomic_mem {W : Nat} {s : GStmt} {ins : Cdna3Instr}
     (h : compileAtomicInstr? s = some ins) (st : BvWaveState W)
     (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip) :
     execStraightRO s st = execBvInstr ins st := by
@@ -1809,19 +1809,19 @@ private lemma execStraightRO_atomic_mem {W : Nat} {s : GStmt} {ins : Cdna3Instr}
   | seq a b => exact absurd rfl (hns a b)
   | _ => simp [execStraightRO, h]
 
-private lemma emitLoopInit_straightRO (iterId : Nat) (trips : GDimExpr) (u32Params : List String) :
+lemma emitLoopInit_straightRO (iterId : Nat) (trips : GDimExpr) (u32Params : List String) :
     IsStraightRO (emitLoopInit (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) trips u32Params) = true := by
   dsimp only [emitLoopInit]
   cases trips with
   | param nm => dsimp only; split <;> simp [IsStraightRO]
   | _ => simp [IsStraightRO]
 
-@[reducible] private def ValidLoopTrips (u32Params : List String) : GDimExpr → Prop
+@[reducible] def ValidLoopTrips (u32Params : List String) : GDimExpr → Prop
   | .const _ => True
   | .param nm => u32Params.length > 0 ∧ !nm.isEmpty
   | _ => False
 
-private lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
+lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
     (hU32Len : u32Params.length ≤ 16) (iterId : Nat) (hIter : iterId < 18) (trips : GDimExpr)
     (hTrips : ValidLoopTrips u32Params trips)
     (st₀ : BvWaveState 32) (lims₀ : Nat → BitVec 32)
@@ -1939,7 +1939,7 @@ private lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitV
               simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
   | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ => exact False.elim hTrips
 
-private lemma tripsOk_to_hTr {u32Params : List String} {trips : GDimExpr}
+lemma tripsOk_to_hTr {u32Params : List String} {trips : GDimExpr}
     (h : (match trips with | .const _ => true | .param nm => decide (u32Params.length > 0) && !nm.isEmpty | _ => false) = true) :
     ValidLoopTrips u32Params trips := by
   cases trips with
@@ -1947,7 +1947,7 @@ private lemma tripsOk_to_hTr {u32Params : List String} {trips : GDimExpr}
   | param nm => dsimp only [ValidLoopTrips]; simpa [Bool.and_eq_true, decide_eq_true_eq] using h
   | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ => exact Bool.noConfusion h
 
-private lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
+lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
     (ptrLen : Nat) (smems : List SmemTileSpec) (NW : Nat) (hU32Len : u32Params.length ≤ 16) :
     ∀ (s : HStmt) (allow : Bool),
       s.wfWgMatRef NW ptrLen u32Params.length smems allow = true →
@@ -2015,7 +2015,7 @@ private lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : 
       refine ⟨hEm.1, hEm.2.1, fun id hid => ?_, hEm.2.2.2⟩
       rw [hEm.2.2.1 id hid]; split <;> [rfl; exact hI0 id hid]
 
-private lemma foldl_seq_straightRO (xs : List GStmt) (hxs : ∀ x ∈ xs, IsStraightRO x = true)
+lemma foldl_seq_straightRO (xs : List GStmt) (hxs : ∀ x ∈ xs, IsStraightRO x = true)
     (acc : GStmt) (hacc : IsStraightRO acc = true) :
     IsStraightRO (xs.foldl GStmt.seq acc) = true := by
   induction xs generalizing acc with
@@ -2024,7 +2024,7 @@ private lemma foldl_seq_straightRO (xs : List GStmt) (hxs : ∀ x ∈ xs, IsStra
       exact ih (fun y hy => hxs y (List.mem_cons_of_mem x hy)) _
         (by simp [IsStraightRO, hacc, hxs x List.mem_cons_self])
 
-private lemma foldl_seq_execStraightRO {W : Nat} (xs : List GStmt)
+lemma foldl_seq_execStraightRO {W : Nat} (xs : List GStmt)
     (hxs : ∀ x ∈ xs, (compileAtomicInstr? x).isSome ∧ (∀ a b, x ≠ .seq a b) ∧ x ≠ .skip)
     (acc : GStmt) (st₀ : BvWaveState W) :
     execStraightRO (xs.foldl GStmt.seq acc) st₀ =
@@ -2041,13 +2041,13 @@ private lemma foldl_seq_execStraightRO {W : Nat} (xs : List GStmt)
 
 -- ---- Multi-wave straight-line operation helpers ----
 
-private lemma emitZeroVgprSpan_straightRO (base : Nat) :
+lemma emitZeroVgprSpan_straightRO (base : Nat) :
     ∀ n : Nat, IsStraightRO (emitZeroVgprSpan base n) = true
   | 0 => rfl
   | 1 => rfl
   | n + 2 => by simp [emitZeroVgprSpan, IsStraightRO, emitZeroVgprSpan_straightRO (base + 1) (n + 1)]
 
-private lemma emitZeroVgprSpan_execRO :
+lemma emitZeroVgprSpan_execRO :
     ∀ (n base : Nat) (bv₀ : BvWaveState 32),
       let bvF := execStraightRO (emitZeroVgprSpan base n) bv₀
       bvF.sgprs = bv₀.sgprs ∧
@@ -2087,7 +2087,7 @@ private lemma emitZeroVgprSpan_execRO :
             · rw [hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega)]
       simpa [execBvInstr, bvEvalValuOp, bvEvalValuSrc] using hcz bv₀.vgprs base (n + 1)
 
-private lemma fin32_hoist_decomp :
+lemma fin32_hoist_decomp :
     ∀ l : Fin 32,
       ((BitVec.ofNat 32 31 &&& BitVec.ofNat 32 l.val) = BitVec.ofNat 32 l.val) ∧
       ((BitVec.ofNat 32 1 &&& BitVec.ofNat 32 l.val) = BitVec.ofNat 32 (l.val % 2)) ∧
@@ -2107,7 +2107,7 @@ private lemma fin32_hoist_decomp :
         BitVec.ofNat 32 (matSmemFragOff 1 l)) := by
   decide
 
-private lemma execStraightRO_valuOp1 (d : Nat) (op : GValuOp) (srcs : List GValuSrc) (st : BvWaveState 32) :
+lemma execStraightRO_valuOp1 (d : Nat) (op : GValuOp) (srcs : List GValuSrc) (st : BvWaveState 32) :
     let st' := execStraightRO (.valuOp (GRegSpan.v d 1) op srcs 0) st
     st'.sgprs = st.sgprs ∧
     (∀ l : Fin 32, st'.vgprs l d = bvEvalValuOp op
@@ -2121,7 +2121,7 @@ private lemma execStraightRO_valuOp1 (d : Nat) (op : GValuOp) (srcs : List GValu
   · simp only [execStraightRO_valuOp, execBvInstr, bvWriteSpanDwords_vgpr1, bvSetLaneReg_same]
   · simp only [execStraightRO_valuOp, execBvInstr, bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ hr]
 
-private lemma emitMatrixAddrHoistPrologue_straightRO (hs : MatrixAddrHoistSpec) :
+lemma emitMatrixAddrHoistPrologue_straightRO (hs : MatrixAddrHoistSpec) :
     IsStraightRO (emitMatrixAddrHoistPrologue hs) = true := by
   unfold emitMatrixAddrHoistPrologue
   by_cases h1 : (hs.waveRowColShift == 0) = true <;>
@@ -2129,7 +2129,7 @@ private lemma emitMatrixAddrHoistPrologue_straightRO (hs : MatrixAddrHoistSpec) 
     by_cases h3 : (hs.waveColStride == 1) = true <;>
     simp [h1, h2, h3, IsStraightRO, emitZeroVgprSpan_straightRO]
 
-private lemma hoistPhase0_execRO (NW : Nat) (hNwLe : NW ≤ 16) (w : Fin NW) (st₀ : BvWaveState 32)
+lemma hoistPhase0_execRO (NW : Nat) (hNwLe : NW ≤ 16) (w : Fin NW) (st₀ : BvWaveState 32)
     (hV0 : ∀ l : Fin 32, st₀.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) :
     let p0 := GStmt.seq (.valuOp (GRegSpan.v 8 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
       (.seq (.valuOp (GRegSpan.v 9 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
@@ -2198,7 +2198,7 @@ private lemma hoistPhase0_execRO (NW : Nat) (hNwLe : NW ≤ 16) (w : Fin NW) (st
       exact (fin32_hoist_decomp l).2.1,
     fun l r hr => by rw [a4.2.2 l r (by omega), a3.2.2 l r (by omega), a2.2.2 l r (by omega), a1.2.2 l r (by omega)]⟩
 
-private lemma hoistPhaseBase_execRO (NW : Nat) (hNw1 : 1 < NW) (hNwLe : NW ≤ 16)
+lemma hoistPhaseBase_execRO (NW : Nat) (hNw1 : 1 < NW) (hNwLe : NW ≤ 16)
     (hNwPow : isPow2Bool NW = true) (hs : MatrixAddrHoistSpec) (hCta : hs.ctaTileWaves = NW)
     (hLdLt : hs.ldParamId < 16) (w : Fin NW) (ld : Nat)
     (stCur : BvWaveState 32) (dstWg wgSgpr wgVal : Nat)
@@ -2297,7 +2297,7 @@ private lemma hoistPhaseBase_execRO (NW : Nat) (hNw1 : 1 < NW) (hNwLe : NW ≤ 1
   rw [hy4_v11 l, hy4_dst l, bv32_ofNat_shl_eq (by decide : 4 < 32), show 2 ^ 4 = 16 by decide, ← BitVec.ofNat_add]
   congr 1; simp only [matTileByteOff]; ring
 
-private lemma hoistPhaseLdsW_execRO {NW : Nat} (w : Fin NW) (st3 : BvWaveState 32)
+lemma hoistPhaseLdsW_execRO {NW : Nat} (w : Fin NW) (st3 : BvWaveState 32)
     (hv9_3 : ∀ l : Fin 32, st3.vgprs l 9 = BitVec.ofNat 32 w.val)
     (hv10_3 : ∀ l : Fin 32, st3.vgprs l 10 = BitVec.ofNat 32 (l.val / 2))
     (hv11_3 : ∀ l : Fin 32, st3.vgprs l 11 = BitVec.ofNat 32 (l.val % 2)) :
@@ -2359,7 +2359,7 @@ private lemma hoistPhaseLdsW_execRO {NW : Nat} (w : Fin NW) (st3 : BvWaveState 3
     hv9_3 l, hz4 l, bv32_ofNat_shl_eq (by decide : 9 < 32), show 2 ^ 9 = 512 by decide, ← BitVec.ofNat_add]
   congr 1; simp only [matSmemWriteOff]; ring
 
-private lemma hoistPhaseFrag_execRO (st4 : BvWaveState 32)
+lemma hoistPhaseFrag_execRO (st4 : BvWaveState 32)
     (hv8_4 : ∀ l : Fin 32, st4.vgprs l 8 = BitVec.ofNat 32 l.val) :
     let pFrag :=
       GStmt.seq (.valuOp (GRegSpan.v 8 1) .and_ [.imm 15, .reg (GRegSpan.v 8 1)] 0)
@@ -2441,7 +2441,7 @@ private lemma hoistPhaseFrag_execRO (st4 : BvWaveState 32)
         f2.2.2 l 8 (by omega), hq1_8 l, hq6_11 l,
         (fin32_hoist_decomp l).2.2.2.2.2.2.2.2.2.2.1, (fin32_hoist_decomp l).2.2.2.2.2.2.2.2.2.2.2.2]⟩
 
-private lemma hoistPhaseLdsRA_execRO {NW : Nat} (hNwLe : NW ≤ 16) (hs : MatrixAddrHoistSpec)
+lemma hoistPhaseLdsRA_execRO {NW : Nat} (hNwLe : NW ≤ 16) (hs : MatrixAddrHoistSpec)
     (hCsLt : hs.waveRowColShift < 5) (w : Fin NW) (st5 : BvWaveState 32)
     (hv9_5 : ∀ l : Fin 32, st5.vgprs l 9 = BitVec.ofNat 32 w.val)
     (hv10_5 : ∀ l : Fin 32, st5.vgprs l 10 = BitVec.ofNat 32 (matSmemFragOff 0 l))
@@ -2524,7 +2524,7 @@ private lemma hoistPhaseLdsRA_execRO {NW : Nat} (hNwLe : NW ≤ 16) (hs : Matrix
     bv32_ofNat_shl_eq (by decide : 9 < 32), show 2 ^ 9 = 512 by decide, ← BitVec.ofNat_add]
   congr 1; ring
 
-private lemma hoistPhaseLdsRB_execRO {NW : Nat} (hNwLe : NW ≤ 16) (hs : MatrixAddrHoistSpec)
+lemma hoistPhaseLdsRB_execRO {NW : Nat} (hNwLe : NW ≤ 16) (hs : MatrixAddrHoistSpec)
     (hCmLe : hs.waveColMask ≤ 64) (w : Fin NW) (st6 : BvWaveState 32)
     (hv9_6 : ∀ l : Fin 32, st6.vgprs l 9 = BitVec.ofNat 32 w.val)
     (hv10_6 : ∀ l : Fin 32, st6.vgprs l 10 = BitVec.ofNat 32 (matSmemFragOff 0 l))
@@ -2594,13 +2594,13 @@ private lemma hoistPhaseLdsRB_execRO {NW : Nat} (hNwLe : NW ≤ 16) (hs : Matrix
     bv32_ofNat_shl_eq (by decide : 9 < 32), show 2 ^ 9 = 512 by decide, ← BitVec.ofNat_add]
   congr 1; ring
 
-private def hoistStep0 : GStmt :=
+def hoistStep0 : GStmt :=
   .seq (.valuOp (GRegSpan.v 8 1) .and_ [.imm 31, .reg (GRegSpan.v 0 1)] 0)
   (.seq (.valuOp (GRegSpan.v 9 1) .shr [.imm 5, .reg (GRegSpan.v 0 1)] 0)
   (.seq (.valuOp (GRegSpan.v 10 1) .shr [.imm 1, .reg (GRegSpan.v 8 1)] 0)
         (.valuOp (GRegSpan.v 11 1) .and_ [.imm 1, .reg (GRegSpan.v 8 1)] 0)))
 
-private def hoistStepBase (hs : MatrixAddrHoistSpec) (dstWg wgSgpr : Nat) : GStmt :=
+def hoistStepBase (hs : MatrixAddrHoistSpec) (dstWg wgSgpr : Nat) : GStmt :=
   .seq (.letScalar 36 (.shl (Nat.log2 (max 1 hs.ctaTileWaves) + 4)) wgSgpr 0)
   (.seq (.valuOp (GRegSpan.v dstWg 1) .lshlAdd [.reg (GRegSpan.v 9 1), .imm 4, .reg (GRegSpan.v 10 1)] 0)
   (.seq (.valuOp (GRegSpan.v dstWg 1) .add [.reg (GRegSpan.s 36 1), .reg (GRegSpan.v dstWg 1)] 0)
@@ -2608,14 +2608,14 @@ private def hoistStepBase (hs : MatrixAddrHoistSpec) (dstWg wgSgpr : Nat) : GStm
   (.seq (.valuOp (GRegSpan.v dstWg 1) .shl [.imm 1, .reg (GRegSpan.v dstWg 1)] 0)
         (.valuOp (GRegSpan.v dstWg 1) .lshlAdd [.reg (GRegSpan.v 11 1), .imm 4, .reg (GRegSpan.v dstWg 1)] 0)))))
 
-private def hoistStepLdsW : GStmt :=
+def hoistStepLdsW : GStmt :=
   .seq (.valuOp (GRegSpan.v 3 1) .and_ [.imm 1, .reg (GRegSpan.v 10 1)] 0)
   (.seq (.valuOp (GRegSpan.v 3 1) .xor [.reg (GRegSpan.v 11 1), .reg (GRegSpan.v 3 1)] 0)
   (.seq (.valuOp (GRegSpan.v 3 1) .shl [.imm 4, .reg (GRegSpan.v 3 1)] 0)
   (.seq (.valuOp (GRegSpan.v 3 1) .lshlAdd [.reg (GRegSpan.v 10 1), .imm 5, .reg (GRegSpan.v 3 1)] 0)
         (.valuOp (GRegSpan.v 3 1) .lshlAdd [.reg (GRegSpan.v 9 1), .imm 9, .reg (GRegSpan.v 3 1)] 0))))
 
-private def hoistStepFrag : GStmt :=
+def hoistStepFrag : GStmt :=
   .seq (.valuOp (GRegSpan.v 8 1) .and_ [.imm 15, .reg (GRegSpan.v 8 1)] 0)
   (.seq (.valuOp (GRegSpan.v 10 1) .and_ [.imm 1, .reg (GRegSpan.v 8 1)] 0)
   (.seq (.valuOp (GRegSpan.v 11 1) .xor [.imm 1, .reg (GRegSpan.v 10 1)] 0)
@@ -2624,7 +2624,7 @@ private def hoistStepFrag : GStmt :=
   (.seq (.valuOp (GRegSpan.v 11 1) .shl [.imm 4, .reg (GRegSpan.v 11 1)] 0)
         (.valuOp (GRegSpan.v 11 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 5, .reg (GRegSpan.v 11 1)] 0))))))
 
-private def hoistStepLdsRA (hs : MatrixAddrHoistSpec) : GStmt :=
+def hoistStepLdsRA (hs : MatrixAddrHoistSpec) : GStmt :=
   let sRowA := if hs.waveRowColShift == 0 then GStmt.valuOp (GRegSpan.v 8 1) .mov [.reg (GRegSpan.v 9 1)] 0
     else .valuOp (GRegSpan.v 8 1) .shr [.imm hs.waveRowColShift, .reg (GRegSpan.v 9 1)] 0
   let mRowA := if hs.waveRowStride == 1 then GStmt.skip
@@ -2633,7 +2633,7 @@ private def hoistStepLdsRA (hs : MatrixAddrHoistSpec) : GStmt :=
     (.seq (.valuOp (GRegSpan.v 4 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 9, .reg (GRegSpan.v 10 1)] 0)
           (.valuOp (GRegSpan.v 5 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 9, .reg (GRegSpan.v 11 1)] 0)))
 
-private def hoistStepLdsRB (hs : MatrixAddrHoistSpec) : GStmt :=
+def hoistStepLdsRB (hs : MatrixAddrHoistSpec) : GStmt :=
   let sColB := GStmt.valuOp (GRegSpan.v 8 1) .and_ [.imm hs.waveColMask, .reg (GRegSpan.v 9 1)] 0
   let mColB := if hs.waveColStride == 1 then GStmt.skip
     else .valuOp (GRegSpan.v 8 1) .mulLo [.imm hs.waveColStride, .reg (GRegSpan.v 8 1)] 0
@@ -2641,13 +2641,13 @@ private def hoistStepLdsRB (hs : MatrixAddrHoistSpec) : GStmt :=
     (.seq (.valuOp (GRegSpan.v 6 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 9, .reg (GRegSpan.v 10 1)] 0)
           (.valuOp (GRegSpan.v 7 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 9, .reg (GRegSpan.v 11 1)] 0)))
 
-private lemma emitMatrixAddrHoistPrologue_decomp (hs : MatrixAddrHoistSpec) :
+lemma emitMatrixAddrHoistPrologue_decomp (hs : MatrixAddrHoistSpec) :
     emitMatrixAddrHoistPrologue hs =
       .seq hoistStep0 (.seq (hoistStepBase hs 1 3) (.seq (hoistStepBase hs 2 2)
         (.seq hoistStepLdsW (.seq hoistStepFrag (.seq (hoistStepLdsRA hs)
           (.seq (hoistStepLdsRB hs) (emitZeroVgprSpan 8 4))))))) := rfl
 
-private lemma emitMatrixAddrHoistPrologue_execRO (NW : Nat) (hs : MatrixAddrHoistSpec)
+lemma emitMatrixAddrHoistPrologue_execRO (NW : Nat) (hs : MatrixAddrHoistSpec)
     (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
     (hCta : hs.ctaTileWaves = NW) (hLdLt : hs.ldParamId < 16)
     (hCsLt : hs.waveRowColShift < 5) (hRsLe : hs.waveRowStride ≤ 64)
@@ -3026,14 +3026,14 @@ lemma abi_init_wgMatrix_prologue {NW : Nat} (hk : HKernel)
             rw [hHo] at hW
             simpa [hWaveView w, initHst] using hW l }
 
-private lemma emitScalarMulConst_straightRO (dst src imm : Nat) :
+lemma emitScalarMulConst_straightRO (dst src imm : Nat) :
     IsStraightRO (emitScalarMulConst dst src imm) = true := by
   unfold emitScalarMulConst
   split
   · rfl
   · split <;> simp [IsStraightRO]
 
-private lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState 32)
+lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState 32)
     (hImm : imm ≤ 64) (hsrc39 : src ≠ 39) :
     let stF := execStraightRO (emitScalarMulConst dst src imm) st₀
     stF.vgprs = st₀.vgprs ∧
@@ -3066,7 +3066,7 @@ private lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState
       refine ⟨rfl, ?_, fun s hs hs39 => by rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]⟩
       rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same]
 
-private lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
+lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) :
     IsStraightRO (emitMatrixTileAddrSpec lay ldParamId iterId iterScale iterBias isRowByWgY) = true := by
   unfold emitMatrixTileAddrSpec
@@ -3074,7 +3074,7 @@ private lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
     cases lay.rowMode <;>
     simp [hmw, hsc, IsStraightRO, emitScalarMulConst_straightRO]
 
-private lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
+lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
     (hLayRows : lay.rows = 16) (hLayCols : lay.cols = 16) (hLayEb : lay.elemBytes = 2)
     (hLayCta : lay.ctaTileWaves = NW)
@@ -3388,7 +3388,7 @@ private lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileS
   rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt hLt32, Nat.mod_eq_of_lt hLt64]
 
-private lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
+lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
     (hLayRows : lay.rows = 16) (hLayCols : lay.cols = 16) (hLayEb : lay.elemBytes = 2)
     (hLayCta : lay.ctaTileWaves = NW) (hByWg : lay.rowMode = .byWg)
@@ -3428,12 +3428,12 @@ private lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
   by_cases hsc : iterScale = 0 <;> cases isRowByWgY <;>
     simpa [hByWg, hsc, matTileRowByteOff_byWg, Nat.mul_add] using hFull
 
-private lemma emitMatrixSmemWriteAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth) :
+lemma emitMatrixSmemWriteAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth) :
     IsStraightRO (emitMatrixSmemWriteAddrSpec spec width) = true := by
   unfold emitMatrixSmemWriteAddrSpec
   by_cases hws : spec.waveSlices ≤ 1 <;> simp [hws, IsStraightRO]
 
-private lemma emitMatrixSmemWriteAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
+lemma emitMatrixSmemWriteAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
     (hNw1 : 1 < NW) (hNwLe : NW ≤ 16)
     (hCols : spec.cols = 16) (hEb : spec.elemBytes = 2) (hWs : spec.waveSlices = NW)
     (w : Fin NW) (st₀ : BvWaveState 32)
@@ -3510,7 +3510,7 @@ private lemma emitMatrixSmemWriteAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileS
       omega
     rw [Nat.mul_comm w.val 512, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hOff]
 
-private lemma emitMatrixSmemFragAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth)
+lemma emitMatrixSmemFragAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth)
     (fragIdx : Nat) (waveSel : SmemWaveSel) :
     IsStraightRO (emitMatrixSmemFragAddrSpec spec width fragIdx waveSel) = true := by
   cases waveSel with
@@ -3526,7 +3526,7 @@ private lemma emitMatrixSmemFragAddrSpec_straightRO (spec : SmemTileSpec) (width
         by_cases hbi : (bias == 0) = true <;>
         simp [emitMatrixSmemFragAddrSpec, h0, hst, hbi, IsStraightRO]
 
-private lemma emitMatrixSmemFragAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
+lemma emitMatrixSmemFragAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
     (hNwLe : NW ≤ 16) (hRows : spec.rows = 16) (hCols : spec.cols = 16) (hEb : spec.elemBytes = 2)
     (hb : Nat) (hHb : hb = 0 ∨ hb = 1) (waveSel : SmemWaveSel)
     (hSelOk : (match waveSel with
@@ -3976,7 +3976,7 @@ private lemma emitMatrixSmemFragAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSp
         simp only [st6, st5, st4, st3, st1, execStraightRO_seq]
       rw [hFull]; exact hSt6
 
-private lemma emitMatrixStoreAddrSpec_straightRO (lay : MatrixTileSpec) (ldParamId : Nat) :
+lemma emitMatrixStoreAddrSpec_straightRO (lay : MatrixTileSpec) (ldParamId : Nat) :
     IsStraightRO (emitMatrixStoreAddrSpec lay ldParamId) = true := by
   unfold emitMatrixStoreAddrSpec
   by_cases hmw : lay.ctaTileWaves ≤ 1
@@ -3985,7 +3985,7 @@ private lemma emitMatrixStoreAddrSpec_straightRO (lay : MatrixTileSpec) (ldParam
       by_cases hsr : (lay.subTileRow == 0) = true <;> by_cases hsc : (lay.subTileCol == 0) = true <;>
         simp [hmw, hsr, hsc, IsStraightRO]
 
-private lemma emitMatrixStoreAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
+lemma emitMatrixStoreAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
     (hRows : lay.rows = 16) (hCols : lay.cols = 16) (hEb : lay.elemBytes = 4)
     (hFs : lay.fragStores = 8) (hCta : lay.ctaTileWaves = NW)
@@ -4349,7 +4349,7 @@ private lemma emitMatrixStoreAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTile
         execStraightRO_seq, ldSgpr]
   rw [hFull]; exact hSt3
 
-private lemma emitMatrixStoreAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
+lemma emitMatrixStoreAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hNw1 : 1 < NW) (hNwLe : NW ≤ 16) (hNwPow : isPow2Bool NW = true)
     (hRows : lay.rows = 16) (hCols : lay.cols = 16) (hEb : lay.elemBytes = 4)
     (hFs : lay.fragStores = 8) (hCta : lay.ctaTileWaves = NW) (hByWg : lay.rowMode = .byWg)
@@ -4373,7 +4373,7 @@ private lemma emitMatrixStoreAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec
     ldParamId wgX wgY 0 ld hLdLt w st₀ hWgX hWgY hLd (by simp [hByWg]) hV0
   simpa only [hByWg, evalStoreColBase, matStoreWgRowByteOff_byWg] using hFull
 
-private lemma emitStoreMatrixElemsAux_wg_loop_row_wp {NW : Nat} (hk : HKernel)
+lemma emitStoreMatrixElemsAux_wg_loop_row_wp {NW : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ 8)
     (accBase tid rowBase colBase ld perStoreElems perStoreTx : Nat) (lay : MatrixTileSpec)
     (hTid : tid < hk.tensors.length) (hAccBase : 8 ≤ accBase)
@@ -4677,7 +4677,7 @@ private lemma emitStoreMatrixElemsAux_wg_loop_row_wp {NW : Nat} (hk : HKernel)
           rw [hEqHbm] at hMF
           exact hMF
 
-private lemma emitStoreMatrixElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
+lemma emitStoreMatrixElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ 8)
     (accBase tid ld perStoreElems perStoreTx : Nat) (lay : MatrixTileSpec)
     (hTid : tid < hk.tensors.length) (hAccBase : 8 ≤ accBase)
@@ -4716,32 +4716,32 @@ private lemma emitStoreMatrixElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
 -- 5. Structural Multi-Wave Statement Refinement & Top-Level `BvWgExec`
 -- ===========================================================================
 
-private lemma pow2_props_le64 :
+lemma pow2_props_le64 :
     ∀ d : Fin 65, isPow2Bool d.val = true →
       2 ^ Nat.log2 d.val = d.val ∧ Nat.log2 d.val ≤ 6 := by
   decide
 
-@[inline] private def evalTileSrcWave (v : Fin 32 → Nat → BitVec 32) (u32s : Nat → BitVec 32)
+@[inline] def evalTileSrcWave (v : Fin 32 → Nat → BitVec 32) (u32s : Nat → BitVec 32)
     (l : Fin 32) (e : Nat) : HTileSrc → BitVec 32
   | .reg r => v l (tileRegBase r + e)
   | .u32Param p => u32s p
   | .negInf => 0xFF800000#32
 
-private lemma emitTileMapElemAux_straightRO (arch : String) (dstBase : Nat) (op : HMapOp)
+lemma emitTileMapElemAux_straightRO (arch : String) (dstBase : Nat) (op : HMapOp)
     (src0 src1 : HTileSrc) (flopsPerElem ele : Nat) :
     ∀ n : Nat, IsStraightRO (emitTileMapElemAux arch dstBase op src0 src1 flopsPerElem ele n) = true
   | 0 => rfl
   | n + 1 => by
       simp [emitTileMapElemAux, IsStraightRO, emitTileMapElemAux_straightRO arch dstBase op src0 src1 flopsPerElem (ele + 1) n]
 
-private lemma emitTileMapElem_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
+lemma emitTileMapElem_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
     (src0 src1 : HTileSrc) (flopsPerElem : Nat) :
     IsStraightRO (emitTileMapElem arch dst op src0 src1 flopsPerElem) = true := by
   unfold emitTileMapElem
   by_cases hinf : (src0 == .negInf || src1 == .negInf) = true <;>
     simp [hinf, IsStraightRO, emitTileMapElemAux_straightRO]
 
-private lemma evalTileSrc_exec_read (dst : TileReg) (u32Len : Nat) (u32s : Nat → BitVec 32)
+lemma evalTileSrc_exec_read (dst : TileReg) (u32Len : Nat) (u32s : Nat → BitVec 32)
     (hU32Len : u32Len ≤ 16) (vInit : Fin 32 → Nat → BitVec 32) (ele : Nat) (hele : ele < dst.dwords)
     (src : HTileSrc) (hWf : wfTileSrc dst u32Len src = true)
     (stCur : BvWaveState 32) (hU32 : ∀ j < u32Len, stCur.sgprs (20 + j) = u32s j)
@@ -4768,7 +4768,7 @@ private lemma evalTileSrc_exec_read (dst : TileReg) (u32Len : Nat) (u32s : Nat �
       simp [lowerTileSrc, bvEvalValuSrc, bvReadSpanDword, GRegSpan.s, GRegSpan.kind, GRegSpan.base,
         Nat.add_zero, hS38 (by decide), evalTileSrcWave]
 
-private lemma emitTileMapElemAux_succ_eq (dstBase : Nat) (op : HMapOp) (src0 src1 : HTileSrc)
+lemma emitTileMapElemAux_succ_eq (dstBase : Nat) (op : HMapOp) (src0 src1 : HTileSrc)
     (flopsPerElem ele n : Nat) (hOp : op.isUnaryWgMat = true ∨ op.isBinaryWgMat = true) :
     emitTileMapElemAux "gfx1100" dstBase op src0 src1 flopsPerElem ele (n + 1) =
       .seq (.valuOp (GRegSpan.v (dstBase + ele) 1) (lowerMapOp op)
@@ -4777,7 +4777,7 @@ private lemma emitTileMapElemAux_succ_eq (dstBase : Nat) (op : HMapOp) (src0 src
         (emitTileMapElemAux "gfx1100" dstBase op src0 src1 flopsPerElem (ele + 1) n) := by
   cases op <;> simp [emitTileMapElemAux, HMapOp.isUnaryWgMat, HMapOp.isBinaryWgMat] at hOp ⊢
 
-private lemma emitTileMapElemAux_execRO (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc)
+lemma emitTileMapElemAux_execRO (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc)
     (flopsPerElem u32Len : Nat) (u32s : Nat → BitVec 32) (hU32Len : u32Len ≤ 16)
     (vInit : Fin 32 → Nat → BitVec 32)
     (hOpOk : op.isUnaryWgMat = true ∨ op.isBinaryWgMat = true)
@@ -4847,7 +4847,7 @@ private lemma emitTileMapElemAux_execRO (dst : TileReg) (op : HMapOp) (src0 src1
             rw [hEqK]
             exact hIh.2.2 l k' hk'
 
-private lemma emitTileMapElem_execRO (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc)
+lemma emitTileMapElem_execRO (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc)
     (flopsPerElem u32Len : Nat) (u32s : Nat → BitVec 32) (hU32Len : u32Len ≤ 16)
     (st₀ : BvWaveState 32) (vInit : Fin 32 → Nat → BitVec 32)
     (hOpOk : op.isUnaryWgMat = true ∨ op.isBinaryWgMat = true)
@@ -4912,19 +4912,19 @@ private lemma emitTileMapElem_execRO (dst : TileReg) (op : HMapOp) (src0 src1 : 
     · simp only [hinf, Bool.false_eq_true, ↓reduceIte, execStraightRO_seq, execStraightRO]
       have hv := hAux.2.2 l d hd; rw [hSt1Neg hinf] at hv; simpa only [Nat.zero_add] using hv
 
-private lemma emitTileRowReduce16Aux_straightRO (dstBase : Nat) (op : GValuOp) (flopsPerElem ele : Nat) :
+lemma emitTileRowReduce16Aux_straightRO (dstBase : Nat) (op : GValuOp) (flopsPerElem ele : Nat) :
     ∀ n : Nat, IsStraightRO (emitTileRowReduce16Aux dstBase op flopsPerElem ele n) = true
   | 0 => rfl
   | n + 1 => by
       simp [emitTileRowReduce16Aux, IsStraightRO,
         emitTileRowReduce16Aux_straightRO dstBase op flopsPerElem (ele + 1) n]
 
-private lemma emitTileRowReduce16_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
+lemma emitTileRowReduce16_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
     (flopsPerElem : Nat) :
     IsStraightRO (emitTileRowReduce16 arch dst op flopsPerElem) = true :=
   emitTileRowReduce16Aux_straightRO (physTileReg arch dst).base (lowerMapOp op) flopsPerElem 0 dst.dwords
 
-private lemma rowReduce16Step_execRO (reg : Nat) (hReg : 8 ≤ reg) (op : GValuOp) (mask flops : Nat)
+lemma rowReduce16Step_execRO (reg : Nat) (hReg : 8 ≤ reg) (op : GValuOp) (mask flops : Nat)
     (hOp : op = .add ∨ op = .mulLo ∨ op = .xor ∨ op = .fadd ∨ op = .fsub ∨ op = .fmul ∨ op = .fmax)
     (st : BvWaveState 32) :
     let step := GStmt.seq (.dsSwizzle (GRegSpan.v 5 1) reg mask)
@@ -4966,7 +4966,7 @@ private lemma rowReduce16Step_execRO (reg : Nat) (hReg : 8 ≤ reg) (op : GValuO
     rcases hOp with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
       simp [bvEvalValuOp, hV5, hVr]
 
-private lemma emitTileRowReduce16Aux_execRO (dstBase : Nat) (hBase8 : 8 ≤ dstBase)
+lemma emitTileRowReduce16Aux_execRO (dstBase : Nat) (hBase8 : 8 ≤ dstBase)
     (op : GValuOp) (flopsPerElem : Nat)
     (hOp : op = .add ∨ op = .mulLo ∨ op = .xor ∨ op = .fadd ∨ op = .fsub ∨ op = .fmul ∨ op = .fmax) :
     ∀ (n ele : Nat) (st : BvWaveState 32),
@@ -5032,7 +5032,7 @@ private lemma emitTileRowReduce16Aux_execRO (dstBase : Nat) (hBase8 : 8 ≤ dstB
             rw [hPres, hkEq] at hkStep
             exact hkStep
 
-private lemma emitTileRowReduce16_execRO (dst : TileReg) (op : HMapOp) (flopsPerElem : Nat)
+lemma emitTileRowReduce16_execRO (dst : TileReg) (op : HMapOp) (flopsPerElem : Nat)
     (hBin : op.isBinaryWgMat = true) (st : BvWaveState 32) :
     let stF := execStraightRO (emitTileRowReduce16 "gfx1100" dst op flopsPerElem) st
     stF.sgprs = st.sgprs ∧
@@ -5052,7 +5052,7 @@ private lemma emitTileRowReduce16_execRO (dst : TileReg) (op : HMapOp) (flopsPer
     fun l r hr hdr => hAux.2.1 l r (by omega) (fun k hk => by simpa only [Nat.zero_add] using hdr k hk),
     fun l d hd => by simpa only [Nat.zero_add] using hAux.2.2 l d hd⟩
 
-private lemma emitTilePackBf16Setup_straightRO (spec : SmemTileSpec) :
+lemma emitTilePackBf16Setup_straightRO (spec : SmemTileSpec) :
     let shadowOff := (512 * spec.waveSlices + 64) % 65536
     let selSetup : GStmt :=
       .seq (.letScalar 38 (.movk 0x0706) 0 0)
@@ -5078,7 +5078,7 @@ private lemma emitTilePackBf16Setup_straightRO (spec : SmemTileSpec) :
             (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 4 1)] 0)))))))))))))))
     IsStraightRO (.seq selSetup addrSetup) = true := rfl
 
-private lemma emitTilePackBf16Setup_sel_execRO (st₀ : BvWaveState 32) :
+lemma emitTilePackBf16Setup_sel_execRO (st₀ : BvWaveState 32) :
     let selSetup : GStmt :=
       .seq (.letScalar 38 (.movk 0x0706) 0 0)
       (.seq (.letScalar 38 (.shl 16) 38 0)
@@ -5096,7 +5096,7 @@ private lemma emitTilePackBf16Setup_sel_execRO (st₀ : BvWaveState 32) :
   simp only [bvSetIdx_same, bvSetIdx_of_ne _ _ (by decide : (38 : Nat) ≠ 39)]
   decide
 
-private lemma emitTilePackBf16Setup_addr1_execRO (NW w : Nat) (hNw : w < NW) (hNwLe : NW ≤ 16)
+lemma emitTilePackBf16Setup_addr1_execRO (NW w : Nat) (hNw : w < NW) (hNwLe : NW ≤ 16)
     (st₁ : BvWaveState 32)
     (hV0 : ∀ l : Fin 32, st₁.vgprs l 0 = BitVec.ofNat 32 (w * 32 + l.val)) :
     let addr1 : GStmt :=
@@ -5161,7 +5161,7 @@ private lemma emitTilePackBf16Setup_addr1_execRO (NW w : Nat) (hNw : w < NW) (hN
           ((BitVec.ofNat 32 4).toNat &&& 31)) =
       BitVec.ofNat 32 (32 * (x.val / 16) + (((x.val / 8) % 2 ^^^ x.val / 16) * 16))) l
 
-private lemma emitTilePackBf16Setup_addr2a_execRO (NW w : Nat) (hNw : w < NW) (hNwLe : NW ≤ 16)
+lemma emitTilePackBf16Setup_addr2a_execRO (NW w : Nat) (hNw : w < NW) (hNwLe : NW ≤ 16)
     (st₂ : BvWaveState 32)
     (hV0 : ∀ l : Fin 32, st₂.vgprs l 0 = BitVec.ofNat 32 (w * 32 + l.val))
     (hV7 : ∀ l : Fin 32, st₂.vgprs l 7 = BitVec.ofNat 32 l.val)
@@ -5209,7 +5209,7 @@ private lemma emitTilePackBf16Setup_addr2a_execRO (NW w : Nat) (hNw : w < NW) (h
     rw [hWsh, hD4, ← BitVec.ofNat_add, ← BitVec.ofNat_add]
     congr 1; ring
 
-private lemma emitTilePackBf16Setup_addr2b_execRO (NW w shadowOff : Nat)
+lemma emitTilePackBf16Setup_addr2b_execRO (NW w shadowOff : Nat)
     (hShadow : shadowOff = 512 * NW + 64)
     (st₃ : BvWaveState 32)
     (hV7 : ∀ l : Fin 32, st₃.vgprs l 7 = BitVec.ofNat 32 l.val)
@@ -5247,7 +5247,7 @@ private lemma emitTilePackBf16Setup_addr2b_execRO (NW w shadowOff : Nat)
     rw [hOdd, ← BitVec.ofNat_mul, ← BitVec.ofNat_add]
     congr 1; simp only [packBf16LaneOff]; ring
 
-private lemma execStraightRO_split7_5_4 (i1 i2 i3 i4 i5 i6 i7 j1 j2 j3 j4 j5 k1 k2 k3 k4 : GStmt)
+lemma execStraightRO_split7_5_4 (i1 i2 i3 i4 i5 i6 i7 j1 j2 j3 j4 j5 k1 k2 k3 k4 : GStmt)
     (st : BvWaveState 32) :
     execStraightRO
       (.seq i1 (.seq i2 (.seq i3 (.seq i4 (.seq i5 (.seq i6 (.seq i7
@@ -5258,7 +5258,7 @@ private lemma execStraightRO_split7_5_4 (i1 i2 i3 i4 i5 i6 i7 j1 j2 j3 j4 j5 k1 
         (execStraightRO (.seq i1 (.seq i2 (.seq i3 (.seq i4 (.seq i5 (.seq i6 i7)))))) st)) := by
   simp only [execStraightRO_seq]
 
-private lemma emitTilePackBf16Setup_execRO (NW : Nat) (spec : SmemTileSpec)
+lemma emitTilePackBf16Setup_execRO (NW : Nat) (spec : SmemTileSpec)
     (hNwLe : NW ≤ 16) (hWs : spec.waveSlices = NW) (w : Fin NW) (st₀ : BvWaveState 32)
     (hV0 : ∀ l : Fin 32, st₀.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)) :
     let shadowOff := (512 * spec.waveSlices + 64) % 65536
@@ -5333,7 +5333,7 @@ private lemma emitTilePackBf16Setup_execRO (NW : Nat) (spec : SmemTileSpec)
     fun l r hr => by rw [hA2b.2.2.1 l r hr, hA2a.2.2.1 l r hr, hA1.2.2.1 l r hr, hSel.1],
     hA2b.2.2.2⟩
 
-private lemma emitTilePackBf16ElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
+lemma emitTilePackBf16ElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hNwLe : NW ≤ 16) (srcBase stageOff : Nat) (sw : GSwizzle) (rep : Nat)
     (hSrcBase : 8 ≤ srcBase) :
@@ -5591,7 +5591,7 @@ private lemma emitTilePackBf16ElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
       rw [hEqLds] at hMF
       exact hMF
 
-private lemma hoistAddrsOk_preserve {hk : HKernel} {NW : Nat}
+lemma hoistAddrsOk_preserve {hk : HKernel} {NW : Nat}
     {st st' : HWgMatrixState NW} {bv bv' : BvWorkgroupState NW 32}
     (hWgX : st'.wgX = st.wgX) (hWgY : st'.wgY = st.wgY) (hU32 : st'.u32s = st.u32s)
     (hVg : ∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 1 ≤ r → r ≤ 7 →
@@ -5612,14 +5612,14 @@ private lemma hoistAddrsOk_preserve {hk : HKernel} {NW : Nat}
         hVg w l 7 (by omega) (by omega)]
       exact ⟨h1, h2, h3, h4, h5, h6, h7⟩
 
-private lemma setAllWavesScc_matchesBv {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32}
+lemma setAllWavesScc_matchesBv {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32}
     {hst : HWgMatrixState NW} {bv : BvWorkgroupState NW 32} {hoistLive : Bool} (b : Bool)
     (hm : HWgMatrixMatchesBv hk NW ptrs u32s hst bv hoistLive) :
     HWgMatrixMatchesBv hk NW ptrs u32s hst (setAllWavesScc bv b) hoistLive :=
   ⟨hm.hbm_eq, hm.lds_eq, hm.wgX_eq, hm.wgY_eq, hm.ptrs_eq, hm.u32s_eq,
    hm.loopIters_eq, hm.loopLims_eq, hm.lane_eq, hm.vregs_eq, hm.ptrs_st, hm.u32s_st, hm.hoist_ok⟩
 
-private lemma HWgMatrixMatchesBv.dropHoist {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64}
+lemma HWgMatrixMatchesBv.dropHoist {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64}
     {u32s : Nat → BitVec 32} {hst : HWgMatrixState NW} {bv : BvWorkgroupState NW 32} {b : Bool}
     (hm : HWgMatrixMatchesBv hk NW ptrs u32s hst bv b) :
     HWgMatrixMatchesBv hk NW ptrs u32s hst bv false :=
@@ -5627,7 +5627,7 @@ private lemma HWgMatrixMatchesBv.dropHoist {NW : Nat} {hk : HKernel} {ptrs : Nat
    hm.loopIters_eq, hm.loopLims_eq, hm.lane_eq, hm.vregs_eq, hm.ptrs_st, hm.u32s_st,
    fun h => False.elim (Bool.noConfusion h)⟩
 
-private lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKernel)
+lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hwf : hk.wfForWgMatrixRefinement NW = true) :
     ∀ {s : HStmt} (allow hoistLive : Bool) {hst₀ : HWgMatrixState NW} {Q : HWgMatrixState NW → Prop},
@@ -7464,6 +7464,51 @@ private lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKe
         rw [← hEqLoop] at hmF
         exact ⟨hstF, hmF, fun _ => (hlF rfl).trans hlN, hqF⟩
 
+/-- **Structured-program form of the refinement**: the raw lowered kernel `lowerHKernelRaw hk` (ABI
+prologue followed by the lowered body, before wait insertion) satisfies `Q` as a `BvWgGStmtWP`
+judgment from the ABI initial state. `lowerHKernel_wgMatrix_refines_bvWgExec_wp` below and the
+instruction-trace results of `OpLean.High.AsyncLowering` both start from this judgment. -/
+theorem lowerHKernelRaw_wgMatrix_bvWgGStmtWP {NW : Nat} (hk : HKernel)
+    (hwf : hk.wfForWgMatrixRefinement NW = true)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches hk ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    {Q : HWgMatrixState NW → Prop}
+    (hExecWP : HWgMatrixExecWP hk NW hk.body
+      { hbm := hbmInit
+        lds := fun _ => 0#32
+        wgX := wgX
+        wgY := wgY
+        ptrs := ptrs
+        u32s := u32s
+        loopIters := fun _ => 0#32
+        loopLims := collectPipelinedLoopLims hk.u32Params u32s hk.body (fun _ => 0#32)
+        vregs := fun _ _ _ => 0#32 } Q) :
+    BvWgGStmtWP (lowerHKernelRaw hk)
+      (abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
+        (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ))
+      (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ Q hstF) := by
+  have hwf' := hwf
+  simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
+    beq_iff_eq, decide_eq_true_eq] at hwf'
+  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, _⟩, hHoistOk⟩
+  have hAbiWP := abi_init_wgMatrix_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+  have hHoistWf :
+      match hk.hoistMatrixAddrs with
+      | none => hk.hoistMatrixAddrs.isSome = false
+      | some hs => hk.body.wfHoistSpec hs hk.smemTiles hk.hoistMatrixAddrs.isSome = true := by
+    cases hHo : hk.hoistMatrixAddrs with
+    | none => simp [hHo]
+    | some hs =>
+        rw [hHo] at hHoistOk
+        simp only [Bool.and_eq_true] at hHoistOk
+        simpa [hHo] using hHoistOk.2
+  refine .seq _ _ hAbiWP fun bv1 hm1 => .mono
+    (lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP hk ptrs u32s hwf true hk.hoistMatrixAddrs.isSome
+      hBodyWf hHoistWf hExecWP [] bv1 hm1) ?_
+  intro bvF ⟨hstF, hmF, _, hqF⟩
+  exact ⟨hstF, hmF.dropHoist, hqF⟩
+
 /-- **Automated Schedule-Universal Multi-Wave Matrix Compiler Refinement (`BvWgExec`)**:
 Given ONLY a high-level `HWgMatrixExecWP hk NW hk.body initHst Q` proof in `StrongIR`, automatically
 proves that compiled ELF64 machine execution (`BvWgExec (compileKernel (lowerHKernel hk))`) satisfies
@@ -7493,30 +7538,11 @@ theorem lowerHKernel_wgMatrix_refines_bvWgExec_wp {NW : Nat} (hk : HKernel) (vk 
         stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧
         (∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (stF.waves w).vgprs l r = hstF.vregs w l r) ∧
         Q hstF := by
-  have hwf' := hwf
-  simp only [HKernel.wfForWgMatrixRefinement, Bool.and_eq_true, Bool.not_eq_true',
-    beq_iff_eq, decide_eq_true_eq] at hwf'
-  rcases hwf' with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hBodyWf⟩, _⟩, hHoistOk⟩
   let initBv := abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
     (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
-  have hAbiWP := abi_init_wgMatrix_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
-  have hHoistWf :
-      match hk.hoistMatrixAddrs with
-      | none => hk.hoistMatrixAddrs.isSome = false
-      | some hs => hk.body.wfHoistSpec hs hk.smemTiles hk.hoistMatrixAddrs.isSome = true := by
-    cases hHo : hk.hoistMatrixAddrs with
-    | none => simp [hHo]
-    | some hs =>
-        rw [hHo] at hHoistOk
-        simp only [Bool.and_eq_true] at hHoistOk
-        simpa [hHo] using hHoistOk.2
   have hRawWP : BvWgGStmtWP (lowerHKernelRaw hk) initBv
-      (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ Q hstF) := by
-    refine .seq _ _ hAbiWP fun bv1 hm1 => .mono
-      (lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP hk ptrs u32s hwf true hk.hoistMatrixAddrs.isSome
-        hBodyWf hHoistWf hExecWP [] bv1 hm1) ?_
-    intro bvF ⟨hstF, hmF, _, hqF⟩
-    exact ⟨hstF, hmF.dropHoist, hqF⟩
+      (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ Q hstF) :=
+    lowerHKernelRaw_wgMatrix_bvWgGStmtWP hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
   have hSyncedWP : BvWgGStmtWP (insertAutoSync hk.arch (lowerHKernelRaw hk)) initBv
       (fun bvF => ∃ hstF, HWgMatrixMatchesBv hk NW ptrs u32s hstF bvF ∧ Q hstF) :=
     insertAutoSync_preserves_bvWgExec hk.arch hRawWP

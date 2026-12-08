@@ -87,7 +87,12 @@ def sbOpAllRegs : SbOp → List Nat
   | .issueVmLds rs | .issueVs rs => rs
   | .waitcnt _ _ | .waitVscnt _ | .sBarrier => []
 
-/-- Finds minimal wait statement (largest remaining queue depth `k`) making `absStepSafe` true. -/
+/-- Finds minimal wait statement (largest remaining queue depth `k`) making `absStepSafe` true.
+Search order: `vscnt` alone, `vmcnt` alone, `lgkmcnt` alone, `vmcnt`+`lgkmcnt`, then `vscnt(0)`
+together with `lgkmcnt` alone or with `vmcnt`+`lgkmcnt`, and finally a full drain. Before an
+`s_barrier` (`absBarrierSafe`) this yields `lgkmcnt(0)`, `vscnt(0)` if a store is pending in `vs`,
+and the largest `vmcnt` retiring every pending `vm` store / LDS-DMA, keeping pending global loads
+in flight across the barrier. -/
 def minimalWaitForOp (sb : AbsScoreboard) (op : SbOp) : GStmt × AbsScoreboard :=
   if absStepSafe sb op then
     (.skip, sb)
@@ -120,18 +125,33 @@ def minimalWaitForOp (sb : AbsScoreboard) (op : SbOp) : GStmt × AbsScoreboard :
                     (.waitBoth vk lk,
                       { sb with vm := absWaitQueue vk sb.vm, lgkm := absWaitLgkmQueue lk sb.lgkm })
                 | none =>
-                    let waitStmt : GStmt :=
-                      if vsLen > 0 then .seq (.waitBoth 0 0) (.waitVs 0)
-                      else .waitBoth 0 0
-                    (waitStmt, emptyAbs)
+                    let sbV := { sb with vs := absWaitQueue 0 sb.vs }
+                    match maxSafeKeep lgLen (fun lk =>
+                      absStepSafe { sbV with lgkm := absWaitLgkmQueue lk sb.lgkm } op) with
+                    | some lk =>
+                        (.seq (.waitLgkm lk) (.waitVs 0),
+                          { sbV with lgkm := absWaitLgkmQueue lk sb.lgkm })
+                    | none =>
+                        let tryAll := (List.range (vmLen + 1)).reverse.findSome? fun vk =>
+                          let sb1 := { sbV with vm := absWaitQueue vk sb.vm }
+                          (maxSafeKeep lgLen (fun lk =>
+                            absStepSafe { sb1 with lgkm := absWaitLgkmQueue lk sb.lgkm } op)).map
+                              fun lk => (vk, lk)
+                        match tryAll with
+                        | some (vk, lk) =>
+                            (.seq (.waitBoth vk lk) (.waitVs 0),
+                              { sbV with vm := absWaitQueue vk sb.vm,
+                                         lgkm := absWaitLgkmQueue lk sb.lgkm })
+                        | none =>
+                            let waitStmt : GStmt :=
+                              if vsLen > 0 then .seq (.waitBoth 0 0) (.waitVs 0)
+                              else .waitBoth 0 0
+                            (waitStmt, emptyAbs)
 
 def drainAllWait (sb : AbsScoreboard) : GStmt × AbsScoreboard :=
-  let needVm := !sb.vm.front.isEmpty || !sb.vm.overflow.writtenRegs.isEmpty ||
-    sb.vm.overflow.writesLds || sb.vm.overflow.writesHbm
-  let needLg := !sb.lgkm.front.isEmpty || !sb.lgkm.overflow.writtenRegs.isEmpty ||
-    sb.lgkm.overflow.writesLds || sb.lgkm.overflow.writesHbm
-  let needVs := !sb.vs.front.isEmpty || !sb.vs.overflow.writtenRegs.isEmpty ||
-    sb.vs.overflow.writesLds || sb.vs.overflow.writesHbm
+  let needVm := !absQueueIsEmpty sb.vm
+  let needLg := !absQueueIsEmpty sb.lgkm
+  let needVs := !absQueueIsEmpty sb.vs
   let s1 : GStmt :=
     if needVm && needLg then .waitBoth 0 0
     else if needVm then .waitVm 0
@@ -158,8 +178,7 @@ def pingPongBackEdgeWait (inv0Next inv0' : AbsScoreboard) : GStmt :=
     match maxSafeKeep inv0Next.vm.front.length (fun vk =>
       absLe { inv0Next with vm := absWaitQueue vk inv0Next.vm, lgkm := emptyAbsQueue } inv0') with
     | some vk =>
-        if inv0Next.lgkm.front.isEmpty && inv0Next.lgkm.overflow.writtenRegs.isEmpty &&
-           !inv0Next.lgkm.overflow.writesLds then .waitVm vk else .waitBoth vk 0
+        if absQueueIsEmpty inv0Next.lgkm then .waitVm vk else .waitBoth vk 0
     | none => (drainAllWait inv0Next).1
 
 /-- Automatically inserts minimal `waitVm`/`waitLgkm`/`waitBoth`/`waitVs` statements across
@@ -293,13 +312,8 @@ theorem drainAllWait_isWait (sb : AbsScoreboard) :
     isWaitOnlyStmt (drainAllWait sb).1 = true := by
   unfold drainAllWait
   dsimp only
-  cases (!sb.vm.front.isEmpty || !sb.vm.overflow.writtenRegs.isEmpty ||
-      sb.vm.overflow.writesLds || sb.vm.overflow.writesHbm) <;>
-    cases (!sb.lgkm.front.isEmpty || !sb.lgkm.overflow.writtenRegs.isEmpty ||
-      sb.lgkm.overflow.writesLds || sb.lgkm.overflow.writesHbm) <;>
-    cases (!sb.vs.front.isEmpty || !sb.vs.overflow.writtenRegs.isEmpty ||
-      sb.vs.overflow.writesLds || sb.vs.overflow.writesHbm) <;>
-    rfl
+  cases absQueueIsEmpty sb.vm <;> cases absQueueIsEmpty sb.lgkm <;>
+    cases absQueueIsEmpty sb.vs <;> rfl
 
 theorem drainIfPending_isWait (regs : List Nat) (sb : AbsScoreboard) :
     isWaitOnlyStmt (drainIfPending regs sb).1 = true := by

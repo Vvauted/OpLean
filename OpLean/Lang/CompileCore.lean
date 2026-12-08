@@ -154,15 +154,20 @@ def mnemonicFor (arch : String) (ins : Cdna3Instr) : String :=
     ins.mnemonic
 
 /-- Architecture-aware scoreboard semantics matching `OpLean.AMDGPU.ScoreboardCore`.
-On `"gfx1100"` (RDNA3), global stores issue to `vscnt` (`SbOp.issueVs`) and `.sWaitcntVscnt`
-retires via `SbOp.waitVscnt`. -/
+On `"gfx1100"` (RDNA3), every VMEM store (`global_store` and `buffer_store`) is counted by
+`vscnt` (`SbOp.issueVs`) and `.sWaitcntVscnt` retires it via `SbOp.waitVscnt`; on `"gfx942"`
+stores are counted by `vmcnt` (`SbOp.issueVm _ [] true`). `v_wmma` reports the VGPRs its `A`/`B`
+operands are actually read from (`GRegSpan.wmmaSrcSbRegs`). -/
 def toSbOpFor (arch : String) : Cdna3Instr → SbOp
   | .bufferLoad _ vdata vaddr srsrc soffset =>
       .issueVm (vaddr :: srsrcRegs srsrc ++ [2000 + soffset]) vdata.toSbRegs false
   | .bufferLoadLds _ vaddr srsrc soffset _ =>
       .issueVmLds (vaddr :: srsrcRegs srsrc ++ [2000 + soffset])
   | .bufferStore _ vdata vaddr srsrc soffset =>
-      .issueVm (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true
+      if arch == "gfx1100" then
+        .issueVs (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset])
+      else
+        .issueVm (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true
   | .globalLoad _ vdst vaddr saddr _ =>
       .issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] vdst.toSbRegs false
   | .globalStore _ vsrc vaddr saddr _ =>
@@ -182,7 +187,7 @@ def toSbOpFor (arch : String) : Cdna3Instr → SbOp
   | .vMfma _ vdst srcA srcB accSrc =>
       .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
   | .vWmma _ vdst srcA srcB accSrc =>
-      .valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
+      .valuOrMfma (srcA.wmmaSrcSbRegs ++ srcB.wmmaSrcSbRegs ++ accSrc.toSbRegs) vdst.toSbRegs
   | .vAlu _ dst srcs =>
       .valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs
   | .vAluOp _ dst srcs =>
@@ -303,8 +308,14 @@ theorem compileAtomicInstr?_sound_for (arch : String) (s : GStmt) (op : SbOp)
   | hbmLoadToLds addr sr src _ width _ _ =>
       simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | hbmStore src addr sr soff width _ _ =>
-      simp [GStmt.atomicSbOpFor?] at h; subst h
-      exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, List.append_assoc]⟩
+      simp only [GStmt.atomicSbOpFor?] at h
+      by_cases harch : (arch == "gfx1100") = true
+      · simp only [harch, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, harch]⟩
+      · simp only [harch, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        exact ⟨_, rfl, by simp [Cdna3Instr.toSbOpFor, harch]⟩
   | globalLoad dst vaddr saddr offset width _ _ =>
       simp [GStmt.atomicSbOpFor?] at h; subst h; exact ⟨_, rfl, rfl⟩
   | globalStore src vaddr saddr offset width _ _ =>

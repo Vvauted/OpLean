@@ -22,6 +22,36 @@ namespace OpLean.High
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
 set_option maxHeartbeats 800000 in
+/-- The epilogue obligation (`hEp`) of `wgFastGemm128_epilogue_execWP` for `multiWaveWmmaGemm128ReluRdna3HK`. -/
+theorem multiWaveWmmaGemm128ReluRdna3_epilogue_ok
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY : Nat) (Amat BmatT : Nat → Nat → BitVec 16) :
+    ∀ stPost : HWgMatrixState 8,
+      stPost.hbm = hbmInit → stPost.wgX = wgX → stPost.wgY = wgY →
+      stPost.ptrs = ptrs → stPost.u32s = u32s →
+      FastAccInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) stPost →
+      HWgMatrixExecWP (mkFastGemm128HK "multi_wave_wmma_gemm128_relu_rdna3" "mw128_relu_wmma_gemm_grid" [] (some mw128ReluEpilogue)) 8 mw128ReluEpilogue stPost
+        (fun stAfter =>
+          stAfter.hbm = hbmInit ∧ stAfter.wgX = wgX ∧ stAfter.wgY = wgY ∧
+          stAfter.ptrs = ptrs ∧ stAfter.u32s = u32s ∧
+          FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) (fun x => bvEvalValuOp .fmax x 0#32 0#32) stAfter) :=
+  fun stPost hH hX hY hP hU hAcc => by
+    change HWgMatrixExecWP _ 8
+      (.seq (.tileZero (.vec 0 8)) (mkFastAcc8Seq (fun acc => .tileMapElem acc .fmax (.reg acc) (.reg (.vec 0 8)) 1)))
+      stPost _
+    let Mid : HWgMatrixState 8 → Prop := fun s1 =>
+      s1.hbm = hbmInit ∧ s1.wgX = wgX ∧ s1.wgY = wgY ∧ s1.ptrs = ptrs ∧ s1.u32s = u32s ∧
+      ScratchValOk (.vec 0 8) 0#32 s1 ∧ FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) id s1
+    refine .seq Mid _ (tileZero_scratch_ok (.vec 0 8) (by decide) stPost fun s1 h1 _ h3 h4 h5 h6 _ _ _ hK hZero => ?_) ?_
+    · exact ⟨h1.trans hH, h3.trans hX, h4.trans hY, h5.trans hP, h6.trans hU, hZero,
+        fastAcc_preserve_of_scratch (fastAccInv_to_transform hAcc) hK⟩
+    · rintro s1 ⟨h1, h3, h4, h5, h6, hZero, hAcc1⟩
+      exact tileMapElem_acc8_binary_reg_ok _ .fmax rfl rfl (.vec 0 8) (by decide) 0#32 1
+        wgX wgY (2 * (u32s 2).toNat + 2) Amat BmatT id s1 hZero hAcc1
+        fun sF hF1 _ hF3 hF4 hF5 hF6 _ _ _ hFAcc =>
+          ⟨hF1.trans h1, hF3.trans h3, hF4.trans h4, hF5.trans h5, hF6.trans h6, hFAcc⟩
+
+set_option maxHeartbeats 800000 in
 /-- **Unrestricted `BitVec 16` End-to-End Theorem for `multiWaveWmmaGemm128ReluRdna3Verified`**:
 Every entry `(r, c)` inside the `128×128` CTA C-tile equals `max(dot(A, BT), 0.0)`,
 quantified universally over all `8!` wave interleavings (`BvWgExec`). -/
@@ -58,20 +88,6 @@ theorem multiWaveWmmaGemm128ReluRdna3_wg_refines_hbm_bv
     ptrs u32s kernarg (fun _ h _ => by cases h; rfl) hka hbmInit wgX wgY wgZ Amat BmatT
     hInitA hInitB hBoundA hBoundB hN128 hBoundC
     (fun x => bvEvalValuOp .fmax x 0#32 0#32)
-    (fun stPost hH hX hY hP hU hAcc => by
-      change HWgMatrixExecWP _ 8
-        (.seq (.tileZero (.vec 0 8)) (mkFastAcc8Seq (fun acc => .tileMapElem acc .fmax (.reg acc) (.reg (.vec 0 8)) 1)))
-        stPost _
-      let Mid : HWgMatrixState 8 → Prop := fun s1 =>
-        s1.hbm = hbmInit ∧ s1.wgX = wgX ∧ s1.wgY = wgY ∧ s1.ptrs = ptrs ∧ s1.u32s = u32s ∧
-        ScratchValOk (.vec 0 8) 0#32 s1 ∧ FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) id s1
-      refine .seq Mid _ (tileZero_scratch_ok (.vec 0 8) (by decide) stPost fun s1 h1 _ h3 h4 h5 h6 _ _ _ hK hZero => ?_) ?_
-      · exact ⟨h1.trans hH, h3.trans hX, h4.trans hY, h5.trans hP, h6.trans hU, hZero,
-          fastAcc_preserve_of_scratch (fastAccInv_to_transform hAcc) hK⟩
-      · rintro s1 ⟨h1, h3, h4, h5, h6, hZero, hAcc1⟩
-        exact tileMapElem_acc8_binary_reg_ok _ .fmax rfl rfl (.vec 0 8) (by decide) 0#32 1
-          wgX wgY (2 * (u32s 2).toNat + 2) Amat BmatT id s1 hZero hAcc1
-          fun sF hF1 _ hF3 hF4 hF5 hF6 _ _ _ hFAcc =>
-            ⟨hF1.trans h1, hF3.trans h3, hF4.trans h4, hF5.trans h5, hF6.trans h6, hFAcc⟩)
+    (multiWaveWmmaGemm128ReluRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT)
 
 end OpLean.High

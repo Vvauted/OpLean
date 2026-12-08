@@ -29,13 +29,15 @@ abbrev fFragA (sr : Nat) : TileReg := .vec (18 + 2 * sr) 8
 abbrev fFragB (sc : Nat) : TileReg := .vec (22 + 2 * sc) 8
 abbrev fAcc (sr sc : Nat) : TileReg := .acc (4 * sr + sc) 8
 
-structure FastCtx (hbmInit : BitVec 64 → BitVec 32) (ptrA ptrB : BitVec 64) (wgX wgY K kh : Nat) (Amat BmatT : Nat → Nat → BitVec 16) : Prop where
-  boundA' : ∀ (w : Fin 8) (kt : Nat), kt ≤ 2 * kh + 1 → 2 * ((16 * (8 * wgY + w.val) + 16) * K + (16 * kt + 16)) < 2 ^ 32
-  boundB' : ∀ (w : Fin 8) (kt : Nat), kt ≤ 2 * kh + 1 → 2 * ((16 * (8 * wgX + w.val) + 16) * K + (16 * kt + 16)) < 2 ^ 32
-  initA : ∀ kTile tileIdx r j, kTile ≤ 2 * kh + 1 → tileIdx < 8 → r < 16 → 16 * kTile ≤ 2 * j → 2 * j < 16 * kTile + 16 →
+/-- Input layout and 32-bit load bounds for the k-tiles `0 .. kMax` read by a `2×4` pipelined K-loop
+(`kMax = 2 * kh + 1` for the 2-deep schedule, `kMax = 2 * kh` for the 1-deep schedule). -/
+structure FastCtx (hbmInit : BitVec 64 → BitVec 32) (ptrA ptrB : BitVec 64) (wgX wgY K kMax : Nat) (Amat BmatT : Nat → Nat → BitVec 16) : Prop where
+  boundA' : ∀ (w : Fin 8) (kt : Nat), kt ≤ kMax → 2 * ((16 * (8 * wgY + w.val) + 16) * K + (16 * kt + 16)) < 2 ^ 32
+  boundB' : ∀ (w : Fin 8) (kt : Nat), kt ≤ kMax → 2 * ((16 * (8 * wgX + w.val) + 16) * K + (16 * kt + 16)) < 2 ^ 32
+  initA : ∀ kTile tileIdx r j, kTile ≤ kMax → tileIdx < 8 → r < 16 → 16 * kTile ≤ 2 * j → 2 * j < 16 * kTile + 16 →
     hbmInit (ptrA + BitVec.ofNat 64 (2 * ((16 * (8 * wgY + tileIdx) + r) * K + 2 * j))) =
       packBf16Pair (Amat (16 * (8 * wgY + tileIdx) + r) (2 * j)) (Amat (16 * (8 * wgY + tileIdx) + r) (2 * j + 1))
-  initB : ∀ kTile tileIdx c j, kTile ≤ 2 * kh + 1 → tileIdx < 8 → c < 16 → 16 * kTile ≤ 2 * j → 2 * j < 16 * kTile + 16 →
+  initB : ∀ kTile tileIdx c j, kTile ≤ kMax → tileIdx < 8 → c < 16 → 16 * kTile ≤ 2 * j → 2 * j < 16 * kTile + 16 →
     hbmInit (ptrB + BitVec.ofNat 64 (2 * ((16 * (8 * wgX + tileIdx) + c) * K + 2 * j))) =
       packBf16Pair (BmatT (16 * (8 * wgX + tileIdx) + c) (2 * j)) (BmatT (16 * (8 * wgX + tileIdx) + c) (2 * j + 1))
 
@@ -90,8 +92,8 @@ abbrev fastCols23Stmt (rest : HStmt) : HStmt :=
   .seq (.tileContract (fAcc 0 2) (fFragA 0) (fFragB 0) (fAcc 0 2) (.wmmaBf16 16 16 16)) <| .seq (.tileContract (fAcc 1 2) (fFragA 1) (fFragB 0) (fAcc 1 2) (.wmmaBf16 16 16 16)) <|
   .seq (.tileContract (fAcc 0 3) (fFragA 0) (fFragB 1) (fAcc 0 3) (.wmmaBf16 16 16 16)) <| .seq (.tileContract (fAcc 1 3) (fFragA 1) (fFragB 1) (fAcc 1 3) (.wmmaBf16 16 16 16)) rest
 
-lemma fAcc_step {hbmInit ptrA ptrB wgX wgY K kh Amat BmatT}
-    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kh Amat BmatT) (kComp offA offB : Nat) (hkLe : kComp ≤ 2 * kh + 1)
+lemma fAcc_step {hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT}
+    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT) (kComp offA offB : Nat) (hkLe : kComp ≤ kMax)
     (ldsSnap : Nat → BitVec 32) (hLds : WgLdsStageOk 8 hbmInit ptrA ptrB wgX wgY K offA offB kComp ldsSnap)
     (fragA fragB acc : TileReg) (sr sc : Nat) (_hsr : sr < 2) (_hsc : sc < 4)
     (hFAok : ¬fragA.isAccum ∧ fragA.id < 40) (hFBok : ¬fragB.isAccum ∧ fragB.id < 40) (st0 st1 : HWgMatrixState 8)
@@ -109,8 +111,8 @@ lemma fAcc_step {hbmInit ptrA ptrB wgX wgY K kh Amat BmatT}
     (st0.vregs w) fragA fragB acc hFAok hFBok (hFA w) (hFB w) l ele hele (hAcc w l ele hele)
 
 lemma fastCols01_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemTiles128)
-    {hbmInit ptrA ptrB wgX wgY K kh Amat BmatT}
-    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kh Amat BmatT) (kComp stageComp : Nat) (hkLe : kComp ≤ 2 * kh + 1)
+    {hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT}
+    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT) (kComp stageComp : Nat) (hkLe : kComp ≤ kMax)
     (hsC : stageComp < 2) (st0 : HWgMatrixState 8)
     (hLds0 : WgLdsStageOk 8 hbmInit ptrA ptrB wgX wgY K (4096 * stageComp) (8192 + 4096 * stageComp) kComp st0.lds)
     (hAcc0 : FastAccInv wgX wgY Amat BmatT kComp st0) (rest : HStmt) {Q : HWgMatrixState 8 → Prop}
@@ -138,8 +140,8 @@ lemma fastCols01_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemTiles128
     ⟨by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame⟩
 
 lemma fastCols23_ok (hk : HKernel)
-    {hbmInit ptrA ptrB wgX wgY K kh Amat BmatT}
-    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kh Amat BmatT) (kComp stageComp : Nat) (hkLe : kComp ≤ 2 * kh + 1)
+    {hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT}
+    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT) (kComp stageComp : Nat) (hkLe : kComp ≤ kMax)
     (ldsSnap : Nat → BitVec 32)
     (hLds0 : WgLdsStageOk 8 hbmInit ptrA ptrB wgX wgY K (4096 * stageComp) (8192 + 4096 * stageComp) kComp ldsSnap)
     (st12 : HWgMatrixState 8) (hFrags : FastFragsLoaded stageComp ldsSnap st12) (hMid : FastMidAccInv wgX wgY Amat BmatT kComp st12)
@@ -159,9 +161,9 @@ lemma fastCols23_ok (hk : HKernel)
     ⟨by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame, by wg_frame⟩
 
 lemma fastInterleavedStage_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemTiles128)
-    {hbmInit ptrA ptrB wgX wgY K kh Amat BmatT}
-    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kh Amat BmatT) (gmemStageA gmemStageB : TileReg)
-    (stageComp stageLoad kComp kStage : Nat) (hkLe : kComp ≤ 2 * kh + 1) (hsC : stageComp < 2) (hsL : stageLoad < 2)
+    {hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT}
+    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT) (gmemStageA gmemStageB : TileReg)
+    (stageComp stageLoad kComp kStage : Nat) (hkLe : kComp ≤ kMax) (hsC : stageComp < 2) (hsL : stageLoad < 2)
     (hGS : (tileRegBase gmemStageA + 4 ≤ 16 ∨ 112 ≤ tileRegBase gmemStageA) ∧
            (tileRegBase gmemStageB + 4 ≤ 16 ∨ 112 ≤ tileRegBase gmemStageB))
     (st0 : HWgMatrixState 8)
@@ -194,8 +196,8 @@ lemma fastInterleavedStage_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSm
   exact hCont stF (by wg_meta) (by rw [hLF]; exact hLdsSt12) (fun w l r hr => by rw [hKeepF w l r hr, hVeq, hKeep10 w l r hr]) hAccF
 
 lemma fastStageBody_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemTiles128)
-    {hbmInit ptrA ptrB wgX wgY K kh Amat BmatT}
-    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kh Amat BmatT) (gmemLoadA gmemLoadB gmemStageA gmemStageB : TileReg)
+    {hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT}
+    (ctx : FastCtx hbmInit ptrA ptrB wgX wgY K kMax Amat BmatT) (gmemLoadA gmemLoadB gmemStageA gmemStageB : TileReg)
     (iterBias stageComp stageLoad : Nat) (hsC : stageComp < 2) (hsL : stageLoad < 2)
     (hDw : gmemLoadA.dwords = 4 ∧ gmemLoadB.dwords = 4 ∧ gmemStageA.dwords = 4 ∧ gmemStageB.dwords = 4)
     (hDisj : (tileRegBase gmemLoadA + 4 ≤ tileRegBase gmemLoadB ∨ tileRegBase gmemLoadB + 4 ≤ tileRegBase gmemLoadA) ∧
@@ -203,7 +205,7 @@ lemma fastStageBody_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemTiles
       (tileRegBase gmemStageA + 4 ≤ tileRegBase gmemLoadB ∨ tileRegBase gmemLoadB + 4 ≤ tileRegBase gmemStageA) ∧ (tileRegBase gmemStageB + 4 ≤ tileRegBase gmemLoadB ∨ tileRegBase gmemLoadB + 4 ≤ tileRegBase gmemStageB) ∧
       (tileRegBase gmemLoadA + 4 ≤ 16 ∨ 112 ≤ tileRegBase gmemLoadA) ∧ (tileRegBase gmemLoadB + 4 ≤ 16 ∨ 112 ≤ tileRegBase gmemLoadB) ∧
       (tileRegBase gmemStageA + 4 ≤ 16 ∨ 112 ≤ tileRegBase gmemStageA) ∧ (tileRegBase gmemStageB + 4 ≤ 16 ∨ 112 ≤ tileRegBase gmemStageB))
-    (i kComp kStage : Nat) (hiLt : i < 2 ^ 32) (hkLe : kComp ≤ 2 * kh + 1) (hkLoadLe : 2 * i + iterBias ≤ 2 * kh + 1)
+    (i kComp kStage : Nat) (hiLt : i < 2 ^ 32) (hkLe : kComp ≤ kMax) (hkLoadLe : 2 * i + iterBias ≤ kMax)
     (st0 : HWgMatrixState 8) (hHbm : st0.hbm = hbmInit) (hWgX : st0.wgX = wgX) (hWgY : st0.wgY = wgY)
     (hPtr0 : st0.ptrs 0 = ptrA) (hPtr1 : st0.ptrs 1 = ptrB) (hU320 : (st0.u32s 0).toNat = K) (hIter : st0.loopIters 0 = BitVec.ofNat 32 i)
     (hLds0 : WgLdsStageOk 8 hbmInit ptrA ptrB wgX wgY K (4096 * stageComp) (8192 + 4096 * stageComp) kComp st0.lds)
@@ -439,17 +441,17 @@ private lemma fastEpilogueStore_end (hk : HKernel) (f : BitVec 32 → BitVec 32)
 
 lemma fastStore8Tiles_ok (hk : HKernel) (f : BitVec 32 → BitVec 32)
     (hbmInit : BitVec 64 → BitVec 32) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (wgX wgY kh : Nat) (Amat BmatT : Nat → Nat → BitVec 16)
+    (wgX wgY Ktot : Nat) (Amat BmatT : Nat → Nat → BitVec 16)
     (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
     (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32)
     (stAfter : HWgMatrixState 8)
     (hHbm : stAfter.hbm = hbmInit) (hX : stAfter.wgX = wgX) (hY : stAfter.wgY = wgY)
     (hPtr : stAfter.ptrs = ptrs) (hU32 : stAfter.u32s = u32s)
-    (hAE : FastAccTransformInv wgX wgY Amat BmatT (2 * kh + 2) f stAfter) :
+    (hAE : FastAccTransformInv wgX wgY Amat BmatT Ktot f stAfter) :
     HWgMatrixExecWP hk 8 mkFastGemm128Stores stAfter (fun stF =>
       (∀ r c : Nat, r < 128 → c < 128 →
         stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
-          f (wmmaBlockDotBv Amat BmatT (2 * kh + 2) (128 * wgY + r) (128 * wgX + c))) ∧
+          f (wmmaBlockDotBv Amat BmatT Ktot (128 * wgY + r) (128 * wgX + c))) ∧
       (∀ a : BitVec 64,
         (∀ r c : Nat, r < 128 → c < 128 →
           ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
@@ -459,30 +461,30 @@ lemma fastStore8Tiles_ok (hk : HKernel) (f : BitVec 32 → BitVec 32)
   have hU1 : (stAfter.u32s 1).toNat = N := congrArg BitVec.toNat (congrFun hU32 1)
   obtain ⟨hLSp, hLRo, hLCo⟩ := fastLayoutOk wgX wgY
   have mkAcc : ∀ idx acc (st : HWgMatrixState 8), idx < 8 →
-      FastAccTransformTileOk wgX wgY Amat BmatT acc (idx / 4) (idx % 4) (2 * kh + 2) f st →
+      FastAccTransformTileOk wgX wgY Amat BmatT acc (idx / 4) (idx % 4) Ktot f st →
       ∀ w l ele, ele < 8 → st.readTile w acc l ele =
-        f (wmmaBlockDotBv Amat BmatT (2 * kh + 2)
+        f (wmmaBlockDotBv Amat BmatT Ktot
           (16 * (8 * wgY + waveGridRow w.val (mw128FastLayoutC (idx / 4) (idx % 4))) + wmmaRowOf l ele)
           (16 * (8 * wgX + waveGridCol w.val (mw128FastLayoutC (idx / 4) (idx % 4))) + wmmaColOf l)) := by
     intro idx acc st hidx hA w l ele hele
     have hg := mw128FastLayoutC_grid (idx / 4) (idx % 4) w (by omega) (by omega)
     simpa [HWgMatrixState.readTile, hg.1, hg.2] using hA w l ele hele
   dsimp only [mkFastGemm128Stores]
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 0 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT stAfter (fAcc 0 0) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 0 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT stAfter (fAcc 0 0) _
     hU1 hX hY hPtr2 (mkAcc 0 (fAcc 0 0) stAfter (by omega) hAE.1) (fun _ _ ⟨k, hkLt, _⟩ => False.elim (by omega)) (fun _ _ => congrFun hHbm _) (fun s1 x1 y1 p1 u1 v1 P1 F1 => ?_)
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 1 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s1 (fAcc 0 1) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 1 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s1 (fAcc 0 1) _
     (by rw [u1]; exact hU1) x1 y1 p1 (mkAcc 1 (fAcc 0 1) s1 (by omega) (fun w l ele hele => by rw [v1]; exact hAE.2.1 w l ele hele)) P1 F1 (fun s2 x2 y2 p2 u2 v2 P2 F2 => ?_)
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 2 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s2 (fAcc 0 2) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 2 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s2 (fAcc 0 2) _
     (by rw [u2, u1]; exact hU1) x2 y2 p2 (mkAcc 2 (fAcc 0 2) s2 (by omega) (fun w l ele hele => by rw [v2, v1]; exact hAE.2.2.1 w l ele hele)) P2 F2 (fun s3 x3 y3 p3 u3 v3 P3 F3 => ?_)
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 3 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s3 (fAcc 0 3) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 3 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s3 (fAcc 0 3) _
     (by rw [u3, u2, u1]; exact hU1) x3 y3 p3 (mkAcc 3 (fAcc 0 3) s3 (by omega) (fun w l ele hele => by rw [v3, v2, v1]; exact hAE.2.2.2.1 w l ele hele)) P3 F3 (fun s4 x4 y4 p4 u4 v4 P4 F4 => ?_)
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 4 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s4 (fAcc 1 0) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 4 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s4 (fAcc 1 0) _
     (by rw [u4, u3, u2, u1]; exact hU1) x4 y4 p4 (mkAcc 4 (fAcc 1 0) s4 (by omega) (fun w l ele hele => by rw [v4, v3, v2, v1]; exact hAE.2.2.2.2.1 w l ele hele)) P4 F4 (fun s5 x5 y5 p5 u5 v5 P5 F5 => ?_)
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 5 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s5 (fAcc 1 1) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 5 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s5 (fAcc 1 1) _
     (by rw [u5, u4, u3, u2, u1]; exact hU1) x5 y5 p5 (mkAcc 5 (fAcc 1 1) s5 (by omega) (fun w l ele hele => by rw [v5, v4, v3, v2, v1]; exact hAE.2.2.2.2.2.1 w l ele hele)) P5 F5 (fun s6 x6 y6 p6 u6 v6 P6 F6 => ?_)
-  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 6 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s6 (fAcc 1 2) _
+  refine fastEpilogueStore_step hk f hbmInit (ptrs 2) wgX wgY N Ktot 6 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s6 (fAcc 1 2) _
     (by rw [u6, u5, u4, u3, u2, u1]; exact hU1) x6 y6 p6 (mkAcc 6 (fAcc 1 2) s6 (by omega) (fun w l ele hele => by rw [v6, v5, v4, v3, v2, v1]; exact hAE.2.2.2.2.2.2.1 w l ele hele)) P6 F6 (fun s7 x7 y7 p7 u7 v7 P7 F7 => ?_)
-  refine fastEpilogueStore_end hk f hbmInit (ptrs 2) wgX wgY N (2 * kh + 2) 7 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s7 (fAcc 1 3)
+  refine fastEpilogueStore_end hk f hbmInit (ptrs 2) wgX wgY N Ktot 7 (by omega) hN128 hBoundC hLSp hLRo hLCo Amat BmatT s7 (fAcc 1 3)
     (by rw [u7, u6, u5, u4, u3, u2, u1]; exact hU1) x7 y7 p7 (mkAcc 7 (fAcc 1 3) s7 (by omega) (fun w l ele hele => by rw [v7, v6, v5, v4, v3, v2, v1]; exact hAE.2.2.2.2.2.2.2 w l ele hele)) P7 F7 fun sF hPF hFF => ?_
   have hCover : ∀ r c, r < 128 → c < 128 → WgGridTilePrefix 8 4 mw128FastLayoutC wgX wgY 8 (128 * wgY + r) (128 * wgX + c) := by
     intro r c hr hc; let k := 4 * ((r / 16) % 2) + (c / 16) % 4; let w : Fin 8 := ⟨2 * ((r / 16) / 2) + (c / 16) / 4, by omega⟩
@@ -897,21 +899,18 @@ private lemma collectPipelinedLoopLims_fastBody (gridName : String) (extraU32Par
       simp
 
 set_option maxHeartbeats 800000 in
-/-- **Master Parameterized Cooperative `128×128×32` GEMM + Epilogue Refinement Theorem**:
-Factorizes the entire 2-deep VMEM-prefetched hoisted-address pipelined K-loop and `2×4` HBM store
-pipeline across all `8!` wave interleavings (`BvWgExec`), isolating any concrete fused epilogue
-kernel (`Fast`, `Relu`, `Scale`, and all `Suite B` epilogue variants) strictly to a single local
-post-loop epilogue lemma `hEp`. -/
-theorem wgFastGemm128_epilogue_refines_hbm_bv
+/-- **`StrongIR`-level correctness of the parameterized `128×128×32` GEMM + epilogue kernel**: the
+kernel body satisfies the functional postcondition as an `HWgMatrixExecWP` judgment from the
+initial `StrongIR` state. This is the kernel-specific part of the proof; the lock-step theorem
+`wgFastGemm128_epilogue_refines_hbm_bv` and the instruction-trace theorems of
+`OpLean.High.AsyncLowering` are both obtained from it by generic lowering theorems. -/
+theorem wgFastGemm128_epilogue_execWP
     (name gridName : String) (extraU32Params : List String) (epilogue? : Option HStmt)
-    (vk : VerifiedKernel) (hVk : vk.kernel = lowerHKernel (mkFastGemm128HK name gridName extraU32Params epilogue?))
-    (hWf : (mkFastGemm128HK name gridName extraU32Params epilogue?).wfForWgMatrixRefinement 8 = true)
-    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hEpLims : ∀ ep, epilogue? = some ep →
       ∀ lims, collectPipelinedLoopLims (["K", "N", "KH"] ++ extraU32Params)
         u32s ep lims = lims)
-    (hka : HKernelKernargMatches (mkFastGemm128HK name gridName extraU32Params epilogue?) ptrs u32s kernarg)
-    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat) (Amat BmatT : Nat → Nat → BitVec 16)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY : Nat) (Amat BmatT : Nat → Nat → BitVec 16)
     (hInitA : ∀ r j, r < 128 → 2 * j < 16 * (2 * (u32s 2).toNat + 2) →
       hbmInit (ptrs 0 + BitVec.ofNat 64 (2 * ((128 * wgY + r) * (u32s 0).toNat + 2 * j))) =
         packBf16Pair (Amat (128 * wgY + r) (2 * j)) (Amat (128 * wgY + r) (2 * j + 1)))
@@ -935,21 +934,30 @@ theorem wgFastGemm128_epilogue_refines_hbm_bv
               stAfter.hbm = hbmInit ∧ stAfter.wgX = wgX ∧ stAfter.wgY = wgY ∧
               stAfter.ptrs = ptrs ∧ stAfter.u32s = u32s ∧
               FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) f stAfter)) :
-    ∃ stF : BvWorkgroupState 8 32,
-      BvWgExec vk.compiled
-        (abiInitBvWorkgroupState 8 32 vk.kernel.abi hbmInit kernarg
-          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
-      (∀ r c : Nat, r < 128 → c < 128 →
-        stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
-          f (wmmaBlockDotBv Amat BmatT (2 * (u32s 2).toNat + 2) (128 * wgY + r) (128 * wgX + c))) ∧
-      (∀ a : BitVec 64,
+    HWgMatrixExecWP (mkFastGemm128HK name gridName extraU32Params epilogue?) 8
+      (mkFastGemm128HK name gridName extraU32Params epilogue?).body
+      { hbm := hbmInit
+        lds := fun _ => 0#32
+        wgX := wgX
+        wgY := wgY
+        ptrs := ptrs
+        u32s := u32s
+        loopIters := fun _ => 0#32
+        loopLims := collectPipelinedLoopLims (mkFastGemm128HK name gridName extraU32Params epilogue?).u32Params
+          u32s (mkFastGemm128HK name gridName extraU32Params epilogue?).body (fun _ => 0#32)
+        vregs := fun _ _ _ => 0#32 }
+      (fun stF =>
         (∀ r c : Nat, r < 128 → c < 128 →
-          ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
-        stF.hbm a = hbmInit a) := by
+          stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
+            f (wmmaBlockDotBv Amat BmatT (2 * (u32s 2).toNat + 2) (128 * wgY + r) (128 * wgX + c))) ∧
+        (∀ a : BitVec 64,
+          (∀ r c : Nat, r < 128 → c < 128 →
+            ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
+          stF.hbm a = hbmInit a)) := by
   let hk := mkFastGemm128HK name gridName extraU32Params epilogue?
   set K := (u32s 0).toNat; set N := (u32s 1).toNat; set kh := (u32s 2).toNat
   have hkhLt : kh < 2 ^ 32 := BitVec.isLt (u32s 2)
-  let ctx : FastCtx hbmInit (ptrs 0) (ptrs 1) wgX wgY K kh Amat BmatT :=
+  let ctx : FastCtx hbmInit (ptrs 0) (ptrs 1) wgX wgY K (2 * kh + 1) Amat BmatT :=
     { boundA' := fun w kt _ => by have := w.isLt; have := Nat.mul_le_mul_right K (show 16 * (8 * wgY + w.val) + 16 ≤ 128 * wgY + 128 by omega); omega
       boundB' := fun w kt _ => by have := w.isLt; have := Nat.mul_le_mul_right K (show 16 * (8 * wgX + w.val) + 16 ≤ 128 * wgX + 128 by omega); omega
       initA := fun _ tileIdx r j _ _ _ _ _ => by rw [show 16 * (8 * wgY + tileIdx) + r = 128 * wgY + (16 * tileIdx + r) by omega]; exact hInitA _ j (by omega) (by omega)
@@ -1029,13 +1037,67 @@ theorem wgFastGemm128_epilogue_refines_hbm_bv
       | none =>
           dsimp only
           have hAE' := hEp stE hE0 hX hY hPE hUE hAE
-          exact fastStore8Tiles_ok hk f hbmInit ptrs u32s wgX wgY kh Amat BmatT hN128 hBoundC stE hE0 hX hY hPE hUE hAE'
+          exact fastStore8Tiles_ok hk f hbmInit ptrs u32s wgX wgY (2 * kh + 2) Amat BmatT hN128 hBoundC stE hE0 hX hY hPE hUE hAE'
       | some ep =>
           dsimp only
           refine .seq _ Q (hEp stE hE0 hX hY hPE hUE hAE) fun stAfter ⟨hA1, hA2, hA3, hA4, hA5, hA6⟩ => ?_
-          exact fastStore8Tiles_ok hk f hbmInit ptrs u32s wgX wgY kh Amat BmatT hN128 hBoundC stAfter hA1 hA2 hA3 hA4 hA5 hA6
+          exact fastStore8Tiles_ok hk f hbmInit ptrs u32s wgX wgY (2 * kh + 2) Amat BmatT hN128 hBoundC stAfter hA1 hA2 hA3 hA4 hA5 hA6
+  exact hExecWP
+
+/-- **Master Parameterized Cooperative `128×128×32` GEMM + Epilogue Refinement Theorem**:
+Factorizes the entire 2-deep VMEM-prefetched hoisted-address pipelined K-loop and `2×4` HBM store
+pipeline across all `8!` wave interleavings (`BvWgExec`), isolating any concrete fused epilogue
+kernel (`Fast`, `Relu`, `Scale`, and all `Suite B` epilogue variants) strictly to a single local
+post-loop epilogue lemma `hEp`. -/
+theorem wgFastGemm128_epilogue_refines_hbm_bv
+    (name gridName : String) (extraU32Params : List String) (epilogue? : Option HStmt)
+    (vk : VerifiedKernel) (hVk : vk.kernel = lowerHKernel (mkFastGemm128HK name gridName extraU32Params epilogue?))
+    (hWf : (mkFastGemm128HK name gridName extraU32Params epilogue?).wfForWgMatrixRefinement 8 = true)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hEpLims : ∀ ep, epilogue? = some ep →
+      ∀ lims, collectPipelinedLoopLims (["K", "N", "KH"] ++ extraU32Params)
+        u32s ep lims = lims)
+    (hka : HKernelKernargMatches (mkFastGemm128HK name gridName extraU32Params epilogue?) ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat) (Amat BmatT : Nat → Nat → BitVec 16)
+    (hInitA : ∀ r j, r < 128 → 2 * j < 16 * (2 * (u32s 2).toNat + 2) →
+      hbmInit (ptrs 0 + BitVec.ofNat 64 (2 * ((128 * wgY + r) * (u32s 0).toNat + 2 * j))) =
+        packBf16Pair (Amat (128 * wgY + r) (2 * j)) (Amat (128 * wgY + r) (2 * j + 1)))
+    (hInitB : ∀ c j, c < 128 → 2 * j < 16 * (2 * (u32s 2).toNat + 2) →
+      hbmInit (ptrs 1 + BitVec.ofNat 64 (2 * ((128 * wgX + c) * (u32s 0).toNat + 2 * j))) =
+        packBf16Pair (BmatT (128 * wgX + c) (2 * j)) (BmatT (128 * wgX + c) (2 * j + 1)))
+    (hBoundA : 2 * ((128 * wgY + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 2) + 16)) < 2 ^ 32)
+    (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 2) + 16)) < 2 ^ 32)
+    (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
+    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32)
+    (f : BitVec 32 → BitVec 32)
+    (hEp : ∀ stPost : HWgMatrixState 8,
+      stPost.hbm = hbmInit → stPost.wgX = wgX → stPost.wgY = wgY →
+      stPost.ptrs = ptrs → stPost.u32s = u32s →
+      FastAccInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) stPost →
+      match epilogue? with
+      | none => FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) f stPost
+      | some ep =>
+          HWgMatrixExecWP (mkFastGemm128HK name gridName extraU32Params (some ep)) 8 ep stPost
+            (fun stAfter =>
+              stAfter.hbm = hbmInit ∧ stAfter.wgX = wgX ∧ stAfter.wgY = wgY ∧
+              stAfter.ptrs = ptrs ∧ stAfter.u32s = u32s ∧
+              FastAccTransformInv wgX wgY Amat BmatT (2 * (u32s 2).toNat + 2) f stAfter)) :
+    ∃ stF : BvWorkgroupState 8 32,
+      BvWgExec vk.compiled
+        (abiInitBvWorkgroupState 8 32 vk.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      (∀ r c : Nat, r < 128 → c < 128 →
+        stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
+          f (wmmaBlockDotBv Amat BmatT (2 * (u32s 2).toNat + 2) (128 * wgY + r) (128 * wgX + c))) ∧
+      (∀ a : BitVec 64,
+        (∀ r c : Nat, r < 128 → c < 128 →
+          ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
+        stF.hbm a = hbmInit a) := by
   obtain ⟨stF, hWg, _, hHbmEq, _, _, hQ⟩ :=
-    lowerHKernel_wgMatrix_refines_bvWgExec_wp hk vk hVk hWf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
+    lowerHKernel_wgMatrix_refines_bvWgExec_wp (mkFastGemm128HK name gridName extraU32Params epilogue?)
+      vk hVk hWf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+      (wgFastGemm128_epilogue_execWP name gridName extraU32Params epilogue? ptrs u32s hEpLims hbmInit
+        wgX wgY Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC f hEp)
   exact ⟨stF, hWg, fun r c hr hc => by rw [hHbmEq]; exact hQ.1 r c hr hc, fun a ha => by rw [hHbmEq]; exact hQ.2 a ha⟩
 
 end OpLean.High

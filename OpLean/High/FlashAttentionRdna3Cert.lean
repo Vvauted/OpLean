@@ -49,12 +49,12 @@ theorem flashAttn2Rdna3_smem_layout_safe :
 theorem flashAttn2Rdna3_hbm_epoch_safe :
     flashAttn2Rdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem flashAttn2Rdna3_barrierDrf (env : HMatUnrollEnv 4) :
+theorem flashAttn2Rdna3_barrierDrf (env : HMatUnrollEnv 4 flashAttn2Rdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf flashAttn2Rdna3HK 4 env
     flashAttn2Rdna3_barrier_discipline_ok flashAttn2Rdna3_smem_layout_safe flashAttn2Rdna3_hbm_epoch_safe
 
-theorem flashAttn2Rdna3_async_eq_lockstep (env : HMatUnrollEnv 4)
+theorem flashAttn2Rdna3_async_eq_lockstep (env : HMatUnrollEnv 4 flashAttn2Rdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 4 32)
     (hExec : BvWgAsyncExec (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg flashAttn2Rdna3HK 4 env flashAttn2Rdna3HK.body).length⟩) :

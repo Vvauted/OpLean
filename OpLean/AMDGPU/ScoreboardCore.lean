@@ -74,6 +74,20 @@ def ldsReadRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
 def hbmStorePending (st : ScoreboardState) : Bool :=
   st.vsQueue.any (fun op => op.writesHbm) || st.vmQueue.any (fun op => op.writesHbm)
 
+/-- Barrier drain condition: `s_barrier` neither waits for nor orders in-flight memory operations,
+so an operation still pending at a barrier may perform after other waves pass it. An `s_barrier`
+is safe only if
+1. the `lgkm` queue is empty (no pending `ds_read`/`ds_write`/SMEM load may cross: a pending
+   `ds_read` would race (WAR) with another wave's post-barrier `ds_write`),
+2. no pending operation writes global memory (`vs` queue empty; no `vm` entry with `writesHbm`,
+   the `gfx942` global/buffer stores), and
+3. no LDS write is pending (`ldsWritePending`, which also covers LDS-DMA `vm` entries).
+Pending global *loads* (`vm` entries without `writesHbm`/`writesLds`) may cross a barrier; their
+cross-barrier races are checked separately (`OpLean.Lang.InflightCross`). -/
+def barrierSafe (st : ScoreboardState) : Bool :=
+  st.lgkmQueue.isEmpty && st.vsQueue.isEmpty && !st.vmQueue.any (fun op => op.writesHbm) &&
+    !ldsWritePending st
+
 /-- Local register hazard check: no RAW on read registers, and no unsynchronized WAW on destination
 registers (allowing in-order VMEM→VMEM VGPR writeback per `FeatureVmemWriteVgprInOrder`). -/
 def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
@@ -96,14 +110,15 @@ def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
 1. No instruction (`global_load`, `ds_load`, or `valu`/`wmma`) may overwrite a staging/data VGPR
    read by an unretired `ds_write`/`ds_store` (`ldsReadRegPending`); disjoint loads remain legal.
 2. No unread LDS writes consumed across an unawaited `ds_read`.
-3. All LDS writes drained before `s_barrier`. -/
+3. `s_barrier` only when `barrierSafe` (no pending `lgkm` operation, no pending global store,
+   no pending LDS write). -/
 def stepLdsSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   match op with
   | .issueVm _ writeRegs _ => !ldsReadRegPending writeRegs st
   | .issueLgkm _ writeRegs readsLds _ =>
       !(readsLds && ldsWritePending st) && !ldsReadRegPending writeRegs st
   | .valuOrMfma _ writeRegs => !ldsReadRegPending writeRegs st
-  | .sBarrier => !ldsWritePending st
+  | .sBarrier => barrierSafe st
   | _ => true
 
 /-- Combined local hazard check: register RAW/WAW freedom and LDS synchronization order. -/
@@ -234,6 +249,12 @@ structure AbsQueue where
 
 def emptyAbsQueue : AbsQueue := ⟨[], emptyAbsSlot⟩
 
+/-- The abstract queue certifies that the concrete queue is *empty*: no front slot and an
+all-blank overflow slot (`queueConcretizes` requires the concrete queue to be `[]` then). -/
+def absQueueIsEmpty (aq : AbsQueue) : Bool :=
+  aq.front.isEmpty && aq.overflow.writtenRegs.isEmpty && !aq.overflow.writesLds &&
+    !aq.overflow.writesHbm && aq.overflow.ldsReadRegs.isEmpty
+
 def absQueueLeTail (oy ox : AbsPendingOp) : List AbsPendingOp → Bool
   | [] => slotLe ox oy
   | y :: yr => slotLe ox y && absQueueLeTail oy ox yr
@@ -247,7 +268,8 @@ def absQueueLeAux (xs ys : List AbsPendingOp) (ox oy : AbsPendingOp) : Bool :=
       | y :: yr => slotLe x y && absQueueLeAux xr yr ox oy
 
 def absQueueLe (a b : AbsQueue) : Bool :=
-  absQueueLeAux a.front b.front a.overflow b.overflow
+  absQueueLeAux a.front b.front a.overflow b.overflow &&
+    (!absQueueIsEmpty b || absQueueIsEmpty a)
 
 def absRegPending (r : Nat) (aq : AbsQueue) : Bool :=
   if aq.front.isEmpty && aq.overflow.writtenRegs.isEmpty then false
@@ -312,6 +334,12 @@ def absHbmStorePending (a : AbsScoreboard) : Bool :=
   a.vs.front.any (·.writesHbm) || a.vs.overflow.writesHbm ||
   a.vm.front.any (·.writesHbm) || a.vm.overflow.writesHbm
 
+/-- Abstract `barrierSafe`: `lgkm` and `vs` queues certified empty, no `vm` slot may write global
+memory, and no LDS write may be pending. -/
+def absBarrierSafe (a : AbsScoreboard) : Bool :=
+  absQueueIsEmpty a.lgkm && absQueueIsEmpty a.vs &&
+    !(a.vm.front.any (·.writesHbm) || a.vm.overflow.writesHbm) && !absLdsWritePending a
+
 def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
   match op with
   | .issueVm readRegs writeRegs _ =>
@@ -334,7 +362,7 @@ def absStepLdsSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
   | .issueLgkm _ writeRegs readsLds _ =>
       !(readsLds && absLdsWritePending a) && !absLdsReadRegPending writeRegs a
   | .valuOrMfma _ writeRegs => !absLdsReadRegPending writeRegs a
-  | .sBarrier => !absLdsWritePending a
+  | .sBarrier => absBarrierSafe a
   | _ => true
 
 def absStepSafe (a : AbsScoreboard) (op : SbOp) : Bool :=

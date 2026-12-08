@@ -111,17 +111,20 @@ lemma absQueueLeAux_iff (xs ys : List AbsPendingOp) (ox oy : AbsPendingOp) :
 
 theorem absQueueLe_iff (a b : AbsQueue) :
     absQueueLe a b = true ↔
-      ∀ i : ℕ, slotLe (a.front[i]?.getD a.overflow) (b.front[i]?.getD b.overflow) = true :=
-  absQueueLeAux_iff a.front b.front a.overflow b.overflow
+      (∀ i : ℕ, slotLe (a.front[i]?.getD a.overflow) (b.front[i]?.getD b.overflow) = true) ∧
+      (absQueueIsEmpty b = true → absQueueIsEmpty a = true) := by
+  unfold absQueueLe
+  rw [Bool.and_eq_true, absQueueLeAux_iff a.front b.front a.overflow b.overflow]
+  apply and_congr Iff.rfl
+  cases absQueueIsEmpty a <;> cases absQueueIsEmpty b <;> simp
 
 theorem absQueueLe_refl (a : AbsQueue) : absQueueLe a a = true :=
-  (absQueueLe_iff a a).mpr fun _ => slotLe_refl _
+  (absQueueLe_iff a a).mpr ⟨fun _ => slotLe_refl _, id⟩
 
 theorem absQueueLe_trans {a b c : AbsQueue}
     (hab : absQueueLe a b = true) (hbc : absQueueLe b c = true) : absQueueLe a c = true := by
   rw [absQueueLe_iff] at hab hbc ⊢
-  intro i
-  exact slotLe_trans (hab i) (hbc i)
+  exact ⟨fun i => slotLe_trans (hab.1 i) (hbc.1 i), fun hc => hab.2 (hbc.2 hc)⟩
 
 theorem absLe_refl (a : AbsScoreboard) : absLe a a = true := by
   unfold absLe

@@ -97,12 +97,15 @@ lemma slotLe_sound {a b : AbsPendingOp} (hle : slotLe a b = true)
     have hweq' : w = r := by simpa using hweq
     simpa [hweq'] using hball
 
+/-- Concretization of a newest-first abstract queue: every concrete entry is covered by its
+slot, and an abstract queue certified empty (`absQueueIsEmpty`) concretizes only `[]`. -/
 def queueConcretizes (qOldestFirst : List PendingOp) (aq : AbsQueue) : Prop :=
-  ∀ (i : ℕ) (p : PendingOp), qOldestFirst.reverse[i]? = some p →
-    slotConcretizes p (aq.front[i]?.getD aq.overflow)
+  (∀ (i : ℕ) (p : PendingOp), qOldestFirst.reverse[i]? = some p →
+    slotConcretizes p (aq.front[i]?.getD aq.overflow)) ∧
+  (absQueueIsEmpty aq = true → qOldestFirst = [])
 
 lemma queueConcretizes_empty : queueConcretizes [] emptyAbsQueue := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun _ => rfl⟩
   simp at hi
 
 lemma absQueueLeTail_sound (ys : List AbsPendingOp) (ox oy : AbsPendingOp)
@@ -140,8 +143,13 @@ lemma absQueueLeAux_sound (xs ys : List AbsPendingOp) (ox oy : AbsPendingOp)
 
 theorem absQueueLe_sound {a b : AbsQueue} (hle : absQueueLe a b = true)
     {q : List PendingOp} (hc : queueConcretizes q a) : queueConcretizes q b := by
-  intro i p hi
-  exact slotLe_sound (absQueueLeAux_sound a.front b.front a.overflow b.overflow hle i) (hc i p hi)
+  unfold absQueueLe at hle
+  rw [Bool.and_eq_true] at hle
+  refine ⟨fun i p hi => ?_, fun hb => ?_⟩
+  · exact slotLe_sound (absQueueLeAux_sound a.front b.front a.overflow b.overflow hle.1 i) (hc.1 i p hi)
+  · have h2 := hle.2
+    rw [hb] at h2
+    exact hc.2 (by simpa using h2)
 
 lemma slotHasReg_nil (r : ℕ) (b1 b2 : Bool) (rr : List ℕ := []) : slotHasReg r ⟨[], b1, b2, rr⟩ = false := rfl
 
@@ -154,7 +162,7 @@ lemma absRegPending_sound {r : ℕ} {q : List PendingOp} {aq : AbsQueue}
   have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
   obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
   have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
-  have hs := (hc i op hiopt).1 r hopr
+  have hs := (hc.1 i op hiopt).1 r hopr
   unfold absRegPending
   cases hget : aq.front[i]? with
   | none =>
@@ -188,7 +196,7 @@ lemma absLdsPending_sound {q : List PendingOp} {aq : AbsQueue}
   have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
   obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
   have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
-  have hs := (hc i op hiopt).2.1 hoplds
+  have hs := (hc.1 i op hiopt).2.1 hoplds
   unfold absLdsPending
   cases hget : aq.front[i]? with
   | none =>
@@ -203,12 +211,33 @@ lemma absLdsPending_sound {q : List PendingOp} {aq : AbsQueue}
       have hany : aq.front.any (·.writesLds) = true := List.any_eq_true.mpr hsome
       simp [hany]
 
+lemma absHbmPending_sound {q : List PendingOp} {aq : AbsQueue}
+    (hhbm : q.any (fun op => op.writesHbm) = true) (hc : queueConcretizes q aq) :
+    (aq.front.any (·.writesHbm) || aq.overflow.writesHbm) = true := by
+  rw [List.any_eq_true] at hhbm
+  obtain ⟨op, hopmem, hophbm⟩ := hhbm
+  have hoprev : op ∈ q.reverse := List.mem_reverse.mpr hopmem
+  obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
+  have hiopt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
+  have hs := (hc.1 i op hiopt).2.2.1 hophbm
+  cases hget : aq.front[i]? with
+  | none =>
+      rw [hget] at hs
+      simp only [Option.getD_none] at hs
+      simp [hs]
+  | some ap =>
+      rw [hget] at hs
+      simp only [Option.getD_some] at hs
+      have hany : aq.front.any (·.writesHbm) = true :=
+        List.any_eq_true.mpr ⟨ap, List.mem_of_getElem? hget, hs⟩
+      simp [hany]
+
 lemma absPushQueue_sound {q : List PendingOp} {aq : AbsQueue}
     (hc : queueConcretizes q aq) (wRegs : List ℕ) (wLds wHbm : Bool) (rRegs : List ℕ := []) :
     queueConcretizes
       (q ++ [{ writtenRegs := wRegs, writesLds := wLds, writesHbm := wHbm, ldsReadRegs := rRegs }])
       (absPushQueue ⟨wRegs, wLds, wHbm, rRegs⟩ aq) := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun he => by simp [absQueueIsEmpty, absPushQueue] at he⟩
   rw [List.reverse_append] at hi
   simp only [List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append] at hi
   cases i with
@@ -218,12 +247,25 @@ lemma absPushQueue_sound {q : List PendingOp} {aq : AbsQueue}
       exact ⟨fun _ hr => hr, fun hl => hl, fun hh => hh, fun _ hr => hr⟩
   | succ k =>
       simp only [List.getElem?_cons_succ] at hi
-      exact hc k p hi
+      exact hc.1 k p hi
 
 theorem absWaitQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
     (hc : queueConcretizes q aq) :
     queueConcretizes (q.drop (q.length - k)) (absWaitQueue k aq) := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun he => ?_⟩
+  swap
+  · unfold absWaitQueue at he
+    split_ifs at he with hkle
+    · have hk0 : k = 0 := by
+        cases k with
+        | zero => rfl
+        | succ k' =>
+            cases hfr : aq.front with
+            | nil => rw [hfr] at hkle; simp at hkle
+            | cons x xs => rw [hfr] at he; simp [absQueueIsEmpty] at he
+      subst hk0
+      simp
+    · rw [hc.2 he]; simp
   rw [reverse_drop_sub_eq_take_reverse, List.getElem?_take] at hi
   split_ifs at hi with hik
   unfold absWaitQueue
@@ -233,11 +275,11 @@ theorem absWaitQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
     have horig : aq.front[i]? = some aq.front[i] := by simp [hiLen]
     rw [htake]
     simp only [Option.getD_some]
-    have hcon := hc i p hi
+    have hcon := hc.1 i p hi
     rw [horig] at hcon
     simp only [Option.getD_some] at hcon
     exact hcon
-  · exact hc i p hi
+  · exact hc.1 i p hi
 
 private lemma queueHasSmem_implies_absQueueHasSmem {q : List PendingOp} {aq : AbsQueue}
     (hc : queueConcretizes q aq) (hq : queueHasSmem q = true) :
@@ -251,7 +293,7 @@ private lemma queueHasSmem_implies_absQueueHasSmem {q : List PendingOp} {aq : Ab
   obtain ⟨i, hiLt, hiEq⟩ := List.mem_iff_getElem.mp hopRev
   have hiOpt : q.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hiLt, hiEq]
   have hopR : op.writtenRegs.any (· == r) = true := List.any_eq_true.mpr ⟨r, hrMem, by simp⟩
-  have hs := (hc i op hiOpt).1 r hopR
+  have hs := (hc.1 i op hiOpt).1 r hopR
   unfold absQueueHasSmem absSlotHasSmem
   rw [Bool.or_eq_true]
   cases hget : aq.front[i]? with
@@ -275,10 +317,10 @@ private lemma queueHasSmem_implies_absQueueHasSmem {q : List PendingOp} {aq : Ab
 private lemma queueConcretizes_waitDrop {q : List PendingOp} {aq : AbsQueue} (k : ℕ)
     (hc : queueConcretizes q aq) :
     queueConcretizes (q.drop (q.length - k)) aq := by
-  intro i p hi
+  refine ⟨fun i p hi => ?_, fun he => by rw [hc.2 he]; simp⟩
   rw [reverse_drop_sub_eq_take_reverse, List.getElem?_take] at hi
   split_ifs at hi with hik
-  exact hc i p hi
+  exact hc.1 i p hi
 
 theorem absWaitLgkmQueue_sound (k : ℕ) {q : List PendingOp} {aq : AbsQueue}
     (hc : queueConcretizes q aq) :
@@ -484,7 +526,7 @@ lemma absLdsReadRegPending_sound {regs : List ℕ} {st : ScoreboardState} {a : A
   have hoprev : op ∈ st.lgkmQueue.reverse := List.mem_reverse.mpr hopmem
   obtain ⟨i, hil, hi⟩ := List.mem_iff_getElem.mp hoprev
   have hiopt : st.lgkmQueue.reverse[i]? = some op := by rw [List.getElem?_eq_getElem hil, hi]
-  have hs := (hc.2.1 i op hiopt).2.2.2 r hopr
+  have hs := (hc.2.1.1 i op hiopt).2.2.2 r hopr
   have hrV : r ∈ regs.filter (· < 2000) := List.mem_filter.mpr ⟨hrMem, by simpa using hrLt⟩
   unfold absLdsReadRegPending
   dsimp only
@@ -568,13 +610,21 @@ theorem absStepLdsSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
   | waitcnt _ _ => rfl
   | waitVscnt _ => rfl
   | sBarrier =>
-      unfold absStepLdsSafe at hs
-      unfold stepLdsSafe
-      by_contra hbad
-      have hbad' : ldsWritePending st = true := by simpa using hbad
-      have h1 := absLdsWritePending_sound hbad' hc
-      rw [h1] at hs
-      cases hs
+      unfold absStepLdsSafe absBarrierSafe at hs
+      unfold stepLdsSafe barrierSafe
+      simp only [Bool.and_eq_true] at hs ⊢
+      obtain ⟨⟨⟨hlg, hvs⟩, hvm⟩, hlds⟩ := hs
+      refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
+      · rw [hc.2.1.2 hlg]; rfl
+      · rw [hc.2.2.2 hvs]; rfl
+      · cases h : st.vmQueue.any (fun op => op.writesHbm)
+        · rfl
+        · rw [absHbmPending_sound h hc.1] at hvm
+          cases hvm
+      · cases h : ldsWritePending st
+        · rfl
+        · rw [absLdsWritePending_sound h hc] at hlds
+          cases hlds
 
 theorem absStepSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : SbOp}
     (hc : absConcretizes st a) (hs : absStepSafe a op = true) :
@@ -849,7 +899,7 @@ theorem cdna3_cfg_dma_lds_bug_not_safe : ¬ CfgSafe cdna3BuggyDmaBarrierCfg := b
   | cons h1 hrest =>
       cases hrest with
       | cons h2 _ =>
-          simp [stepSafe, stepLdsSafe, stepNext, ldsWritePending] at h2
+          simp [stepSafe, stepLdsSafe, barrierSafe, stepNext, ldsWritePending] at h2
 
 /-- Relaxing over-conservative `s_waitcnt vmcnt(0)` in the cyclic loop body to `vmcnt(1)` stays
 provably `CfgSafe` on CDNA3. -/
@@ -1038,7 +1088,7 @@ theorem mixed_lds_smem_nonzero_lgkmcnt_rejected :
   rcases htr with _ | ⟨_, htr⟩
   rcases htr with _ | ⟨h5, _⟩
   simp [stepSafe, stepLdsSafe, stepNext, waitLgkmQueue, queueHasSmem, pendingHasSmem,
-    ldsWritePending] at h5
+    barrierSafe, ldsWritePending] at h5
 
 theorem mixed_lds_smem_zero_lgkmcnt_fixed_safe :
     CfgSafe rdna3MixedLdsSmemZeroLgkmcntFixedCfg :=

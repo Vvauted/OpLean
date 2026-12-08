@@ -140,6 +140,15 @@ def toSbRegs (r : GRegSpan) : List Nat :=
     | .sgpr => 2000
   (List.range r.count).map (fun i => off + r.base + i)
 
+/-- Scoreboard read set of a `v_wmma` `A`/`B` source span. `execWmma16x16x16Bf16` reads the eight
+VGPRs `base … base + 7` whatever the span's `kind` and `count`; the read set is the span's own
+encoding plus every one of those VGPRs it does not already cover. For a layout-valid source
+(`kind = .vgpr`, `count = 8`, required by `checkLayoutSafeBool`) the extra part is empty, so this
+is exactly `r.toSbRegs`; for an AGPR/SGPR span it adds the VGPRs actually read. -/
+@[simp] def wmmaSrcSbRegs (r : GRegSpan) : List Nat :=
+  r.toSbRegs ++
+    ((List.range 8).filter (fun i => !(r.kind == .vgpr && decide (i < r.count)))).map (r.base + ·)
+
 def maxVgprEnd (r : GRegSpan) : Nat :=
   match r.kind with | .vgpr => r.base + r.count | _ => 0
 
@@ -291,13 +300,16 @@ def atomicSbOpFor? (arch : String) : GStmt → Option SbOp
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
       some (.valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) accDst.toSbRegs)
   | .wmma dst srcA srcB accSrc _ _ _ _ =>
-      some (.valuOrMfma (srcA.toSbRegs ++ srcB.toSbRegs ++ accSrc.toSbRegs) dst.toSbRegs)
+      some (.valuOrMfma (srcA.wmmaSrcSbRegs ++ srcB.wmmaSrcSbRegs ++ accSrc.toSbRegs) dst.toSbRegs)
   | .hbmLoad dst addrVgpr srsrc soffset _ _ _ =>
       some (.issueVm (addrVgpr :: srsrcRegs srsrc ++ [2000 + soffset]) dst.toSbRegs false)
   | .hbmLoadToLds addrVgpr srsrc soffset _ _ _ _ =>
       some (.issueVmLds (addrVgpr :: srsrcRegs srsrc ++ [2000 + soffset]))
   | .hbmStore src addrVgpr srsrc soffset _ _ _ =>
-      some (.issueVm (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true)
+      if arch == "gfx1100" then
+        some (.issueVs (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [2000 + soffset]))
+      else
+        some (.issueVm (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true)
   | .globalLoad dst vaddr saddr _ _ _ _ =>
       some (.issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] dst.toSbRegs false)
   | .globalStore src vaddr saddr _ _ _ _ =>

@@ -37,12 +37,12 @@ theorem multiWaveWmmaGemm128BiasAddRdna3_barrier_discipline_ok : multiWaveWmmaGe
 theorem multiWaveWmmaGemm128BiasAddRdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128BiasAddRdna3HK.smemTiles 8 multiWaveWmmaGemm128BiasAddRdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128BiasAddRdna3_hbm_epoch_safe : multiWaveWmmaGemm128BiasAddRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128BiasAddRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128BiasAddRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128BiasAddRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128BiasAddRdna3HK 8 env multiWaveWmmaGemm128BiasAddRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128BiasAddRdna3HK 8 env
     multiWaveWmmaGemm128BiasAddRdna3_barrier_discipline_ok multiWaveWmmaGemm128BiasAddRdna3_smem_layout_safe multiWaveWmmaGemm128BiasAddRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128BiasAddRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128BiasAddRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128BiasAddRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128BiasAddRdna3HK 8 env multiWaveWmmaGemm128BiasAddRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128BiasAddRdna3HK 8 env multiWaveWmmaGemm128BiasAddRdna3HK.body).length⟩) :
@@ -70,12 +70,12 @@ theorem multiWaveWmmaGemm128ScaleReluRdna3_barrier_discipline_ok : multiWaveWmma
 theorem multiWaveWmmaGemm128ScaleReluRdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128ScaleReluRdna3HK.smemTiles 8 multiWaveWmmaGemm128ScaleReluRdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128ScaleReluRdna3_hbm_epoch_safe : multiWaveWmmaGemm128ScaleReluRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128ScaleReluRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128ScaleReluRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128ScaleReluRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128ScaleReluRdna3HK 8 env multiWaveWmmaGemm128ScaleReluRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128ScaleReluRdna3HK 8 env
     multiWaveWmmaGemm128ScaleReluRdna3_barrier_discipline_ok multiWaveWmmaGemm128ScaleReluRdna3_smem_layout_safe multiWaveWmmaGemm128ScaleReluRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128ScaleReluRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128ScaleReluRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128ScaleReluRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128ScaleReluRdna3HK 8 env multiWaveWmmaGemm128ScaleReluRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128ScaleReluRdna3HK 8 env multiWaveWmmaGemm128ScaleReluRdna3HK.body).length⟩) :
@@ -103,12 +103,12 @@ theorem multiWaveWmmaGemm128AffineRdna3_barrier_discipline_ok : multiWaveWmmaGem
 theorem multiWaveWmmaGemm128AffineRdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128AffineRdna3HK.smemTiles 8 multiWaveWmmaGemm128AffineRdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128AffineRdna3_hbm_epoch_safe : multiWaveWmmaGemm128AffineRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128AffineRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128AffineRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128AffineRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128AffineRdna3HK 8 env multiWaveWmmaGemm128AffineRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128AffineRdna3HK 8 env
     multiWaveWmmaGemm128AffineRdna3_barrier_discipline_ok multiWaveWmmaGemm128AffineRdna3_smem_layout_safe multiWaveWmmaGemm128AffineRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128AffineRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128AffineRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128AffineRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128AffineRdna3HK 8 env multiWaveWmmaGemm128AffineRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128AffineRdna3HK 8 env multiWaveWmmaGemm128AffineRdna3HK.body).length⟩) :
@@ -136,12 +136,12 @@ theorem multiWaveWmmaGemm128AffineReluRdna3_barrier_discipline_ok : multiWaveWmm
 theorem multiWaveWmmaGemm128AffineReluRdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128AffineReluRdna3HK.smemTiles 8 multiWaveWmmaGemm128AffineReluRdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128AffineReluRdna3_hbm_epoch_safe : multiWaveWmmaGemm128AffineReluRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128AffineReluRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128AffineReluRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128AffineReluRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128AffineReluRdna3HK 8 env multiWaveWmmaGemm128AffineReluRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128AffineReluRdna3HK 8 env
     multiWaveWmmaGemm128AffineReluRdna3_barrier_discipline_ok multiWaveWmmaGemm128AffineReluRdna3_smem_layout_safe multiWaveWmmaGemm128AffineReluRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128AffineReluRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128AffineReluRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128AffineReluRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128AffineReluRdna3HK 8 env multiWaveWmmaGemm128AffineReluRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128AffineReluRdna3HK 8 env multiWaveWmmaGemm128AffineReluRdna3HK.body).length⟩) :
@@ -169,12 +169,12 @@ theorem multiWaveWmmaGemm128Exp2Rdna3_barrier_discipline_ok : multiWaveWmmaGemm1
 theorem multiWaveWmmaGemm128Exp2Rdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128Exp2Rdna3HK.smemTiles 8 multiWaveWmmaGemm128Exp2Rdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128Exp2Rdna3_hbm_epoch_safe : multiWaveWmmaGemm128Exp2Rdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128Exp2Rdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128Exp2Rdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128Exp2Rdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128Exp2Rdna3HK 8 env multiWaveWmmaGemm128Exp2Rdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128Exp2Rdna3HK 8 env
     multiWaveWmmaGemm128Exp2Rdna3_barrier_discipline_ok multiWaveWmmaGemm128Exp2Rdna3_smem_layout_safe multiWaveWmmaGemm128Exp2Rdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128Exp2Rdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128Exp2Rdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128Exp2Rdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128Exp2Rdna3HK 8 env multiWaveWmmaGemm128Exp2Rdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128Exp2Rdna3HK 8 env multiWaveWmmaGemm128Exp2Rdna3HK.body).length⟩) :
@@ -202,12 +202,12 @@ theorem multiWaveWmmaGemm128SquareRdna3_barrier_discipline_ok : multiWaveWmmaGem
 theorem multiWaveWmmaGemm128SquareRdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128SquareRdna3HK.smemTiles 8 multiWaveWmmaGemm128SquareRdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128SquareRdna3_hbm_epoch_safe : multiWaveWmmaGemm128SquareRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128SquareRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128SquareRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128SquareRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128SquareRdna3HK 8 env multiWaveWmmaGemm128SquareRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128SquareRdna3HK 8 env
     multiWaveWmmaGemm128SquareRdna3_barrier_discipline_ok multiWaveWmmaGemm128SquareRdna3_smem_layout_safe multiWaveWmmaGemm128SquareRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128SquareRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128SquareRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128SquareRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128SquareRdna3HK 8 env multiWaveWmmaGemm128SquareRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128SquareRdna3HK 8 env multiWaveWmmaGemm128SquareRdna3HK.body).length⟩) :
@@ -235,12 +235,12 @@ theorem multiWaveWmmaGemm128ClampLowRdna3_barrier_discipline_ok : multiWaveWmmaG
 theorem multiWaveWmmaGemm128ClampLowRdna3_smem_layout_safe : SmemLayoutSafe multiWaveWmmaGemm128ClampLowRdna3HK.smemTiles 8 multiWaveWmmaGemm128ClampLowRdna3HK.body = true := by decide
 theorem multiWaveWmmaGemm128ClampLowRdna3_hbm_epoch_safe : multiWaveWmmaGemm128ClampLowRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 
-theorem multiWaveWmmaGemm128ClampLowRdna3_barrierDrf (env : HMatUnrollEnv 8) :
+theorem multiWaveWmmaGemm128ClampLowRdna3_barrierDrf (env : HMatUnrollEnv 8 multiWaveWmmaGemm128ClampLowRdna3HK.body.storeSites) :
     BarrierDrfProg (unrollHMatProg multiWaveWmmaGemm128ClampLowRdna3HK 8 env multiWaveWmmaGemm128ClampLowRdna3HK.body) :=
   checkBarrierDiscipline_implies_barrierDrf multiWaveWmmaGemm128ClampLowRdna3HK 8 env
     multiWaveWmmaGemm128ClampLowRdna3_barrier_discipline_ok multiWaveWmmaGemm128ClampLowRdna3_smem_layout_safe multiWaveWmmaGemm128ClampLowRdna3_hbm_epoch_safe
 
-theorem multiWaveWmmaGemm128ClampLowRdna3_async_eq_lockstep (env : HMatUnrollEnv 8)
+theorem multiWaveWmmaGemm128ClampLowRdna3_async_eq_lockstep (env : HMatUnrollEnv 8 multiWaveWmmaGemm128ClampLowRdna3HK.body.storeSites)
     (st₀ stF : BvWorkgroupState 8 32)
     (hExec : BvWgAsyncExec (unrollHMatProg multiWaveWmmaGemm128ClampLowRdna3HK 8 env multiWaveWmmaGemm128ClampLowRdna3HK.body)
       ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => (unrollHMatProg multiWaveWmmaGemm128ClampLowRdna3HK 8 env multiWaveWmmaGemm128ClampLowRdna3HK.body).length⟩) :
