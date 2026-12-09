@@ -1217,6 +1217,7 @@ def execBvInstr {W : Nat} (ins : Cdna3Instr) (st : BvWaveState W) : BvWaveState 
           st.vgprs ⟨dsSwizzleBitMode offset l.val % W, Nat.mod_lt _ hW⟩ addr
         else 0#32)
   | .sWaitcnt .. | .sWaitcntVscnt _ | .sBarrier | .sNop | .sEndpgm
+  | .sWaitcntDepctr _ | .vNop
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => st
 
 def execBvBlockInstrs {W : Nat} (instrs : List Cdna3Instr) (st : BvWaveState W) :

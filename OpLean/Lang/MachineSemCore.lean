@@ -320,6 +320,7 @@ def execCdna3Instr {W : Nat} (ins : Cdna3Instr) (st : Cdna3WaveState W) : Cdna3W
   | .dsSwizzle vdst addr _ =>
       writeSpanDwords st vdst 1 (fun l _ => st.vgprs l addr)
   | .sWaitcnt .. | .sWaitcntVscnt _ | .sBarrier | .sNop | .sEndpgm
+  | .sWaitcntDepctr _ | .vNop
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => st
 
 /-- Execute one `Cdna3Block`'s instruction sequence, returning updated state and optional branch target block ID. -/

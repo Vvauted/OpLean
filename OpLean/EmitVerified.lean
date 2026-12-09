@@ -63,12 +63,13 @@ def verifiedCatalog : List (String × VerifiedKernel) :=
 and emits a round-trip verified AMDGPU ELF64 `.co` binary to `outPath`. -/
 def emitVerifiedKernel (vk : VerifiedKernel) (isaPath outPath : System.FilePath) :
     IO CoEmitReport := do
-  let _hSafe := vk.compiledOptimized_cfgSafe
-  let _hReg := vk.compiledOptimized_cfgRegSafe
+  let _hSafe := vk.emitted_cfgSafe
+  let _hReg := vk.emitted_cfgRegSafe
+  let _hHz := vk.emitted_gfx11HazardSafe
   let _hAbi := vk.abiProof
-  let _hZeroSpill := vk.compiledOptimized_zeroSpill
-  let _hLds := vk.compiledOptimized_ldsFit
-  emitAndVerifyCo vk.compiledOptimized isaPath outPath
+  let _hZeroSpill := vk.emitted_zeroSpill
+  let _hLds := vk.emitted_ldsFit
+  emitAndVerifyCo vk.emitted isaPath outPath
 
 private def expectEq (actual expected : Nat) (msg : String) : IO Unit := do
   if actual != expected then
@@ -487,17 +488,17 @@ private def parseEmitArgs (args : List String) :
 private def printReport (slug : String) (vk : VerifiedKernel) (rep : CoEmitReport) : IO Unit := do
   let decPct := formatFixed (rep.decodeRate * 100.0) 2
   IO.println s!"[oplean_emit] VERIFIED & EMITTED: {slug} ({rep.kernelName}) -> {rep.outPath}"
-  IO.println s!"  arch={rep.arch}, bytes={rep.bytesWritten}, instrs={rep.emittedInstrs} (decoded={rep.decodedInstrs}, decode={decPct}%, mnemonics_match={rep.mnemonicsMatch})"
+  IO.println s!"  arch={rep.arch}, bytes={rep.bytesWritten}, instrs={rep.emittedInstrs} (decoded={rep.decodedInstrs}, decode={decPct}%, mnemonics_match={rep.mnemonicsMatch}, vendor_bytes_match={rep.vendorBytesMatch})"
   IO.println s!"  vgpr={rep.vgprCount}, agpr={rep.agprCount}, sgpr={rep.sgprCount}, lds={rep.ldsBytes}B, scratch={rep.scratchBytes}B, min_waves={vk.minWaves}"
   IO.println s!"  kernarg={rep.kernargBytes}B (args={rep.kernargArgCount}), rsrc2=0x{toHex rep.rsrc2}, props=0x{toHex rep.kernelCodeProperties}"
-  IO.println s!"  proof=CfgSafe+CfgRegSafe+ABIValid+ZeroSpill+LdsFit+CostBound+Spec"
+  IO.println s!"  proof=CfgSafe+CfgRegSafe+Gfx11HazardSafe+ABIValid+ZeroSpill+LdsFit+CostBound+Spec"
 
 private def mkManifestEntry (slug : String) (vk : VerifiedKernel) (rep : CoEmitReport) :
     IO Lean.Json := do
   let coBytes ← IO.FS.readBinFile rep.outPath
   let coSha := sha256Hex coBytes
-  let kdBytes := OpLean.AMDGPU.packKernelDescriptor vk.compiledOptimized 0
-  let kdSha := sha256Hex kdBytes
+  -- hash of the 64 descriptor bytes actually written to `.rodata` (with the real entry offset)
+  let kdSha := sha256Hex (ByteArray.mk rep.kdBytes)
   let rawInstrs : Nat := vk.compiled.blocks.foldl (fun acc b => acc + b.instrs.length) 0
   return Lean.Json.mkObj [
     ("slug", Lean.Json.str slug),
@@ -512,6 +513,7 @@ private def mkManifestEntry (slug : String) (vk : VerifiedKernel) (rep : CoEmitR
     ("decoded_instrs", Lean.Json.num rep.decodedInstrs),
     ("decode_rate", OpLeanTool.jsonFloat rep.decodeRate),
     ("mnemonics_match", Lean.Json.bool rep.mnemonicsMatch),
+    ("vendor_bytes_match", Lean.Json.bool rep.vendorBytesMatch),
     ("vgpr", Lean.Json.num rep.vgprCount),
     ("agpr", Lean.Json.num rep.agprCount),
     ("sgpr", Lean.Json.num rep.sgprCount),
@@ -525,6 +527,7 @@ private def mkManifestEntry (slug : String) (vk : VerifiedKernel) (rep : CoEmitR
     ("proofs", Lean.Json.arr #[
       Lean.Json.str "CfgSafe",
       Lean.Json.str "CfgRegSafe",
+      Lean.Json.str "Gfx11HazardSafe",
       Lean.Json.str "ABIValid",
       Lean.Json.str "ZeroSpill",
       Lean.Json.str "LdsFit",

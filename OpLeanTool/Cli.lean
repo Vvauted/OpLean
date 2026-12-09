@@ -739,7 +739,8 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
             if hk.arch == "gfx1100" then repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
             else repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
           try
-            let rep ← emitAndVerifyCo vk.compiledOptimized isaPath outPath
+            let _hHz := vk.emitted_gfx11HazardSafe
+            let rep ← emitAndVerifyCo vk.emitted isaPath outPath
             IO.println s!"[emit-high-co] {name} ({hk.arch}) -> {outPath} (decodeRate={rep.decodeRate}, scratchBytes={rep.scratchBytes})"
             return 0
           catch err =>

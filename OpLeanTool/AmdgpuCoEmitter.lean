@@ -7,6 +7,7 @@ import Lean.Data.Json
 import Std.Data.HashMap
 import OpLean.AMDGPU.Rdna3DecodeCore
 import OpLean.AMDGPU.EncodeSound
+import OpLean.AMDGPU.EncodeCheck
 import OpLean.AMDGPU.ElfDescriptorSound
 import OpLean.AMDGPU.ElfCoSound
 import OpLean.Lang.CompileCore
@@ -278,6 +279,10 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (arch : String) (pc : Nat)
       q := setField enc q "SRC1" (encodeSrc512 srcB)
       q := setField enc q "SRC2" (encodeSrc512 accSrc)
       q := setField enc q "OP_SEL" 0
+      -- OP_SEL_HI = 0, as in the verified encoder (`lowerCdna3InstrRdna3`). LLVM's canonical form
+      -- for `v_wmma_f32_16x16x16_bf16` has OP_SEL_HI = [1,1,1] (bits 59, 60, 14); the field selects
+      -- 16-bit halves of packed operands and has no effect on the f32-accumulating bf16 WMMA. The
+      -- previous silicon runs (suite32 on the RX 7900 XT, 32/32 PASS) used OP_SEL_HI = 0.
       q := setField enc q "OP_SEL_HI" 0
       q := setField enc q "NEG" 0
       q := setField enc q "NEG_HI" 0
@@ -359,7 +364,9 @@ def encodeCdna3Instr (dec : Cdna3XmlDecoder) (arch : String) (pc : Nat)
   | .sWaitcntVscnt vsc =>
       q := setField enc q "SDST" rdna3NullSgpr
       q := setField enc q "SIMM16" (encodeWaitcntVscntRdna3 vsc)
-  | .sBarrier | .sEndpgm | .sNop =>
+  | .sWaitcntDepctr simm =>
+      q := setField enc q "SIMM16" (simm &&& 0xFFFF)
+  | .sBarrier | .sEndpgm | .sNop | .vNop =>
       pure ()
 
   let lo := q.toNat &&& 0xFFFFFFFF
@@ -459,7 +466,7 @@ private def encodeKernArgMeta (arg : GKernArg) : MsgPackVal :=
       ]
 
 def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
-    Except String (ByteArray × EncodedProgramBytes) := do
+    Except String (ByteArray × EncodedProgramBytes × ElfCoLayout) := do
   let encProg ← encodeProgramWithVerifiedEncoder prog
 
   let abi := prog.abi
@@ -475,7 +482,7 @@ def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
     if isGfx1100 then prog.vgprCount
     else if prog.agprCount > 0 then totalVecAligned - prog.agprCount
     else prog.vgprCount
-  let _ := (packRsrc3For prog, packRsrc1For prog, packRsrc2 abi, packKernelPropsFor prog)
+  let _ := (packRsrc3For prog, packRsrc1For prog, packRsrc2For prog, packKernelPropsFor prog)
 
   -- Note MsgPack AMDHSA metadata (emit first so we know exact .note / .dynsym / .rodata / .text addrs)
   let argsMeta : MsgPackVal := .arr (abi.args.toArray.map encodeKernArgMeta)
@@ -518,8 +525,8 @@ def buildAmdgpuCoBytes (_dec : Cdna3XmlDecoder) (prog : Cdna3Program) :
   noteBytes := alignByteArray (noteBytes ++ metaDesc) 4
 
   -- Assemble complete ELF64 `.co` via formally verified pure `OpLean.AMDGPU.assembleAmdgpuCoBytes`
-  let (out, _) := assembleAmdgpuCoBytes prog noteBytes encProg.textBytes encProg.blockOffsets.toList
-  return (out, encProg)
+  let (out, lay) := assembleAmdgpuCoBytes prog noteBytes encProg.textBytes encProg.blockOffsets.toList
+  return (out, encProg, lay)
 
 structure CoEmitReport where
   outPath : System.FilePath
@@ -539,16 +546,46 @@ structure CoEmitReport where
   rsrc2 : Nat
   kernelCodeProperties : Nat
   mnemonicsMatch : Bool
+  /-- The verified encoder's `.text` equals, byte for byte, the independent vendor-table encoder
+  (`encodeCdna3Program`, field positions from AMD's machine-readable ISA XML) on every
+  instruction: opcodes *and* all operand fields agree. -/
+  vendorBytesMatch : Bool
+  /-- The 64 `.rodata` descriptor bytes actually written to the `.co` (entry offset included). -/
+  kdBytes : Array UInt8
+  /-- `checkProgramEncodeBool` accepted the program: every instruction uses only operands whose
+  meaning the model implements (`Cdna3InstrRdna3Ok` / `Cdna3InstrCdna3Ok`). -/
+  encodeCheckOk : Bool
   deriving Repr
 
 /-- Emit a compiled CDNA3 `.co` binary to disk and run mandatory round-trip decoding verification
 against AMD's official GPUOpen CDNA3 ISA table. -/
-def emitAndVerifyCo (prog : Cdna3Program) (isaTable outPath : System.FilePath) :
+def emitAndVerifyCo (prog : Cdna3Program) (isaTable outPath : System.FilePath)
+    (requireEncodeCheck : Bool := true) :
     IO CoEmitReport := do
+  -- Refuse to write bytes whose meaning the model does not implement: the program must pass the
+  -- whole-program encoding check that `VerticalElfCoCert*` is built from (for `vk.emitted` this is
+  -- already part of `vk.emitProof`; the run-time check also guards any other caller). Only the
+  -- synthetic encoder-coverage tests opt out.
+  let encOk := OpLean.High.checkProgramEncodeBool prog
+  if requireEncodeCheck && !encOk then
+    throw (IO.userError
+      s!"checkProgramEncodeBool rejects `{prog.name}`: an instruction uses an operand or encoding outside the modelled subset (Cdna3InstrRdna3Ok / Cdna3InstrCdna3Ok)")
   let dec ← loadCdna3XmlDecoder isaTable
-  let (coBytes, encProg) ← match buildAmdgpuCoBytes dec prog with
+  let (coBytes, encProg, lay) ← match buildAmdgpuCoBytes dec prog with
     | .ok x => pure x
     | .error e => throw (IO.userError s!"CoEmitter failed for `{prog.name}`: {e}")
+  -- Full operand-field cross-check: re-encode every instruction with the independent vendor-table
+  -- encoder and require byte equality with the verified encoder's `.text`.
+  let vendor ← match encodeCdna3Program dec prog with
+    | .ok x => pure x
+    | .error e => throw (IO.userError s!"Vendor-table encoder failed for `{prog.name}`: {e}")
+  let vendorMatch := vendor.textBytes.data == encProg.textBytes.data
+  if !vendorMatch then
+    let n := min vendor.textBytes.size encProg.textBytes.size
+    let firstDiff := (List.range n).find? (fun i => vendor.textBytes.get! i != encProg.textBytes.get! i)
+    throw (IO.userError
+      s!"Operand-field mismatch between verified encoder and vendor-table encoder in `{prog.name}`: sizes {encProg.textBytes.size}/{vendor.textBytes.size}, first differing byte offset {firstDiff}")
+  let kdArr := (coBytes.extract lay.rodataOff (lay.rodataOff + 64)).data
   if let some parent := outPath.parent then
     IO.FS.createDirAll parent
   IO.FS.writeBinFile outPath coBytes
@@ -584,6 +621,9 @@ def emitAndVerifyCo (prog : Cdna3Program) (isaTable outPath : System.FilePath) :
     rsrc2 := dk.rsrc2
     kernelCodeProperties := dk.kernelCodeProperties
     mnemonicsMatch := matchMnem
+    vendorBytesMatch := vendorMatch
+    kdBytes := kdArr
+    encodeCheckOk := encOk
   }
 
 end OpLeanTool

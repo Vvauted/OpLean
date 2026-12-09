@@ -18,7 +18,8 @@ theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`.
 
 * `InflightFtStep`, `InflightFtExec`, `InflightFtRun`: the in-flight semantics with hardware
   sequential-PC fallthrough (`InflightStep` with `fallOff` replaced by the `fallThrough` rule of
-  `CfgFtAsyncStep`), the semantics of the emitted, fallthrough-elided program;
+  `CfgFtAsyncStep`), the semantics of fallthrough-elided programs (`compiledOptimized` and the
+  emitted `vk.emitted`);
   `inflightFtRun_elide`, `inflightFtRun_compileKernel`: every complete fallthrough in-flight run of
   `elideFallthrough prog` is a complete `InflightRun` of `prog` (blocks ending in `s_endpgm` or
   `s_branch`, in particular every `compileKernel k`);
@@ -385,10 +386,11 @@ theorem lowerHKernel_inflightFt_of_check {hk : HKernel} {NW : Nat}
 -- 5. End-to-End
 -- ===========================================================================
 
-/-- **Vertical soundness with in-flight memory operations on the emitted CFG.** The conclusion of
+/-- **Vertical soundness with in-flight memory operations on the fallthrough-elided CFG.** The conclusion of
 `strongIR_wgMatrix_to_elfCo_opt_sound` (the `.co` certificate and the lock-step execution of the
 fallthrough-elided program) together with: every complete in-flight free-running fallthrough run
-of `vk.compiledOptimized` — the program the certificate encodes — satisfies `Q`. Scoreboard safety
+of `vk.compiledOptimized` — the program that certificate encodes (the input of the gfx11 emission
+stage, not the written binary `vk.emitted`) — satisfies `Q`. Scoreboard safety
 comes from `vk` itself (`VerifiedKernel.compiled_cfgSafe`). -/
 theorem strongIR_wgMatrix_to_elfCo_opt_inflight_sound {NW : Nat} (hk : HKernel)
     (vk : VerifiedKernel) (noteBytes : ByteArray)

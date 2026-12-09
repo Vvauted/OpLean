@@ -591,7 +591,7 @@ def maskStepRegSafe (m : MaskScoreboard) (op : SbOp) : Bool :=
       (regsToMask readRegs &&& maskAllPending m) == 0
   | .issueLgkm readRegs writeRegs _ _ =>
       ((regsToMask readRegs &&& maskAllPending m) == 0) &&
-      ((regsToMask writeRegs &&& maskAllPending m) == 0)
+      ((regsToMask (writeRegs.filter (· != kSbSmemNoDstTag)) &&& maskAllPending m) == 0)
   | .valuOrMfma readRegs writeRegs =>
       ((regsToMask readRegs &&& maskAllPending m) == 0) &&
       ((regsToMask writeRegs &&& maskAllPending m) == 0)
@@ -697,7 +697,8 @@ theorem maskStepRegSafe_concrete {m : MaskScoreboard} {st : ScoreboardState} {op
   | issueLgkm r w _ _ =>
       simp only [maskStepRegSafe, Bool.and_eq_true] at hs
       simp only [stepRegSafe, Bool.and_eq_true]
-      exact ⟨disjoint_allPending_concrete r hw hc hs.1, disjoint_allPending_concrete w hw hc hs.2⟩
+      exact ⟨disjoint_allPending_concrete r hw hc hs.1,
+        disjoint_allPending_concrete (w.filter (· != kSbSmemNoDstTag)) hw hc hs.2⟩
   | valuOrMfma r w =>
       simp only [maskStepRegSafe, Bool.and_eq_true] at hs
       simp only [stepRegSafe, Bool.and_eq_true]

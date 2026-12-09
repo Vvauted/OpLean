@@ -55,6 +55,15 @@ inductive Cdna3Instr where
   | sBarrier
   | sEndpgm
   | sNop
+  /-- `s_waitcnt_depctr simm16` (gfx11 `SOPP` opcode 8). Waits on the hardware dependency counters
+  selected by `simm16`. The compiler emits only `0x0fff` (`va_vdst = 0`, every other field at its
+  maximum, i.e. no wait), the exact immediate LLVM's gfx11 hazard recognizer inserts to clear the
+  `VALUTransUse` hazard. None of the counters it waits on is modelled, so its semantics is the
+  identity and its scoreboard footprint is empty. -/
+  | sWaitcntDepctr (simm16 : Nat)
+  /-- `v_nop` (`VOP1` opcode 0). A VALU with no operands: it counts as a VALU in the gfx11 hazard
+  windows (it separates two `v_wmma`s) and has the identity semantics. -/
+  | vNop
   deriving Repr, DecidableEq, Inhabited
 
 namespace Cdna3Instr
@@ -127,6 +136,8 @@ def mnemonic : Cdna3Instr → String
   | .sBarrier => "s_barrier"
   | .sEndpgm => "s_endpgm"
   | .sNop => "s_nop"
+  | .sWaitcntDepctr _ => "s_waitcnt_depctr"
+  | .vNop => "v_nop"
 
 /-- Target-architecture official XML mnemonic (`gfx1100` RDNA3 vs `gfx942` CDNA3). -/
 def mnemonicFor (arch : String) (ins : Cdna3Instr) : String :=
@@ -202,7 +213,8 @@ def toSbOpFor (arch : String) : Cdna3Instr → SbOp
   | .sLshlB32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
   | .sCmpLtU32 src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] []
   | .sCmpLgZeroU32 src0 => .valuOrMfma [2000 + src0] []
-  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop => .valuOrMfma [] []
+  | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop
+  | .sWaitcntDepctr _ | .vNop => .valuOrMfma [] []
   | .sWaitcnt vm lgkm => .waitcnt vm lgkm
   | .sWaitcntVscnt vsc => .waitVscnt vsc
   | .sBarrier => .sBarrier
@@ -241,6 +253,12 @@ structure Cdna3Program where
   maxFlatWorkgroupSize : Nat
   blocks : List Cdna3Block
   abi : GAbiConfig := {}
+  /-- Reserved (padding) user SGPRs after the kernarg pointer `s[0:1]`. The descriptor's
+  `USER_SGPR_COUNT` is `2 + userSgprPad`, so the hardware writes the workgroup ids to
+  `s[2 + userSgprPad …]`. gfx1100 wave32 needs at least 16 user + system SGPRs
+  (LLVM `UserSGPRInit16Bug`); the emission stage (`addUserSgprPrologue`) sets this field and adds a
+  prologue that moves the ids to `s2 …`. `compileKernel` leaves it `0`. -/
+  userSgprPad : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
 def Cdna3Program.toSbCfg (p : Cdna3Program) : SbCfg :=

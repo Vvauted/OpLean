@@ -548,7 +548,11 @@ def DecodedInstr.toSbOp (ins : DecodedInstr) : SbOp :=
     else
       .issueVm ins.readSb.toList ins.writeSb.toList ins.writesHbm
   else if ins.counter == "lgkmcnt" then
-    .issueLgkm ins.readSb.toList ins.writeSb.toList ins.readsLds ins.writesLds
+    let wSbLgkm :=
+      if ins.cdna3Group == "smem" && ins.writeSgprs.isEmpty then
+        ins.writeSb.toList ++ [sbSgprOffset + 511]
+      else ins.writeSb.toList
+    .issueLgkm ins.readSb.toList wSbLgkm ins.readsLds ins.writesLds
   else
     .valuOrMfma ins.readSb.toList ins.writeSb.toList
 

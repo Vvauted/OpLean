@@ -646,6 +646,26 @@ def parseAmdgpuCfgAsmWithDecoder (dec : Cdna3XmlDecoder) (asmPath : System.FileP
       })
       continue
 
+    -- gfx10+/gfx11: stores and atomics without return are counted in VS_CNT only, and
+    -- `s_waitcnt_vscnt null, imm` waits on it (LLVM `SIInsertWaitcnts`, `STORE_CNT`). A non-null
+    -- SGPR operand adds a run-time value the model does not know: treated as no wait and flagged.
+    if baseOp == "s_waitcnt_vscnt" then
+      let sdstTok := (cleanOps[0]?.getD "").toLower
+      let immTok := cleanOps[1]?.getD (cleanOps[0]?.getD "0")
+      let immVal : Nat := ((parseIntLit? immTok).getD 0).toNat
+      let vsc : Nat :=
+        if sdstTok == "null" || cleanOps.size < 2 then immVal else 65535
+      if !(sdstTok == "null" || cleanOps.size < 2) then
+        staticIssues := staticIssues.push {
+          loc := s!"L{lineNo}", severity := "WARN", code := "AMDGPU_VSCNT_SGPR_OPERAND",
+          message := s!"s_waitcnt_vscnt with SGPR operand ({line}) is modelled as no wait."
+        }
+      items := items.push (.instr {
+        loc := lineNo, locLabel := s!"L{lineNo}", mnemonic := "s_waitcnt_vscnt", asmText := line,
+        sbOp := .waitVscnt vsc
+      })
+      continue
+
     if baseOp == "s_barrier" then
       items := items.push (.instr {
         loc := lineNo, locLabel := s!"L{lineNo}", mnemonic := "s_barrier", asmText := line,
@@ -776,7 +796,11 @@ def parseAmdgpuCfgAsmWithDecoder (dec : Cdna3XmlDecoder) (asmPath : System.FileP
 
     let sbOp : SbOp :=
       if counter == "vmcnt" then
-        if ldsBit then .issueVmLds rDedup else .issueVm rDedup wDedup writesHbm
+        if ldsBit then .issueVmLds rDedup
+        -- gfx1100: a VMEM store / no-return atomic goes to VS_CNT, not VM_CNT (as in
+        -- `DecodedInstr.toSbOp` for `.co` input and `Cdna3Instr.toSbOpFor "gfx1100"`).
+        else if targetArch == "gfx1100" && writesHbm && wDedup.isEmpty then .issueVs rDedup
+        else .issueVm rDedup wDedup writesHbm
       else if counter == "lgkmcnt" then
         .issueLgkm rDedup wDedup readsLds writesLds
       else
@@ -1481,6 +1505,7 @@ def solveCfgScoreboard (ir : AmdgpuCfgIR) : CfgSolveResult := Id.run do
           | .issueVm _ _ _ =>
               let nonVmPend := absStateNonVmPendingRegs cur
               (sbOpWrites ins.sbOp).filter (nonVmPend.contains ·)
+          | .issueLgkm _ _ _ _ => ((sbOpWrites ins.sbOp).filter (· != kSbSmemNoDstTag)).filter (pend.contains ·)
           | _ => (sbOpWrites ins.sbOp).filter (pend.contains ·)
         let sbCfg ← match sbCfgCache? with
           | some c => pure c

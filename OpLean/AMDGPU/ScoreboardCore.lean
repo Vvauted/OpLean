@@ -46,6 +46,8 @@ inductive SbOp where
   | sBarrier
   deriving Repr, DecidableEq, Inhabited
 
+def kSbSmemNoDstTag : Nat := 2511
+
 def regPendingIn (r : Nat) (q : List PendingOp) : Bool :=
   q.any (fun op => op.writtenRegs.any (· == r))
 
@@ -99,7 +101,7 @@ def stepRegSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   | .issueVs readRegs =>
       !anyRegPending readRegs st
   | .issueLgkm readRegs writeRegs _ _ =>
-      !anyRegPending readRegs st && !anyRegPending writeRegs st
+      !anyRegPending readRegs st && !anyRegPending (writeRegs.filter (· != kSbSmemNoDstTag)) st
   | .valuOrMfma readRegs writeRegs =>
       !anyRegPending readRegs st && !anyRegPending writeRegs st
   | .waitcnt _ _ => true
@@ -349,7 +351,7 @@ def absStepRegSafe (a : AbsScoreboard) (op : SbOp) : Bool :=
   | .issueVs readRegs =>
       !absAnyRegPending readRegs a
   | .issueLgkm readRegs writeRegs _ _ =>
-      !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
+      !absAnyRegPending readRegs a && !absAnyRegPending (writeRegs.filter (· != kSbSmemNoDstTag)) a
   | .valuOrMfma readRegs writeRegs =>
       !absAnyRegPending readRegs a && !absAnyRegPending writeRegs a
   | .waitcnt _ _ => true

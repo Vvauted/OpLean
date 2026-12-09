@@ -487,7 +487,7 @@ theorem absStepRegSafe_sound {a : AbsScoreboard} {st : ScoreboardState} {op : Sb
         rw [h1] at hr
         cases hr
       · by_contra hbad
-        have hbad' : anyRegPending w st = true := by simpa using hbad
+        have hbad' : anyRegPending (w.filter (· != kSbSmemNoDstTag)) st = true := by simpa using hbad
         have h1 := absAnyRegPending_sound hbad' hc
         have hw := hs.2
         rw [h1] at hw

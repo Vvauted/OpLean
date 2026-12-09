@@ -34,6 +34,10 @@ namespace OpLean.AMDGPU
 def kSbAgprOffset : Nat := 1000
 def kSbSgprOffset : Nat := 2000
 
+-- `kSbSmemNoDstTag` (= 2511, defined in `ScoreboardCore`) is the pseudo-register written by an
+-- SMEM instruction with no SGPR destination so `pendingHasSmem` treats it as out-of-order SMEM
+-- while `stepRegSafe` skips WAW checks on it.
+
 /-! ## 1. Pure Bitfield Helpers & Instruction Flag Accessors -/
 
 @[inline] def testFlag (flags bit : Nat) : Bool :=
@@ -334,6 +338,9 @@ def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) (isGfx950 : Bool := f
                     let waitTup :=
                       if isWaitcnt && enc.hasSimm16 then decodeWaitcntSimm16 simm16
                       else (65535, 65535, 7)
+                    -- SMEM without an SGPR destination: tag the LGKM entry as SMEM (out of order).
+                    let wSbLgkm :=
+                      if ins.group == .smem && ws.isEmpty then wSb ++ [kSbSmemNoDstTag] else wSb
                     match waitTup with
                     | (waitVm, waitLg, _) =>
                         let sbOp : SbOp :=
@@ -343,7 +350,7 @@ def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) (isGfx950 : Bool := f
                             | .vmcnt =>
                                 if ldsBit && wSb.isEmpty then .issueVmLds rSb
                                 else .issueVm rSb wSb writesHbm
-                            | .lgkmcnt => .issueLgkm rSb wSb readsLds writesLds
+                            | .lgkmcnt => .issueLgkm rSb wSbLgkm readsLds writesLds
                             | _ => .valuOrMfma rSb wSb
 
                         let rVecMask := regsToMask rv ||| regsToMask (ra.map (· + kSbAgprOffset))
@@ -382,7 +389,15 @@ def matchEncodings (w0 w1 : Nat) (hasW1 : Bool) (pc : Nat) (isGfx950 : Bool := f
                           if isBranch && !isIndBranch && enc.hasSimm16 then
                             some (decodeBranchTarget pc simm16)
                           else none
-
+                        -- Rejected (no sound scoreboard lifting): a FLAT-segment instruction
+                        -- (`SEG = 0`, `flat_*`) may access LDS as well as memory; it is counted in
+                        -- both `vmcnt` and `lgkmcnt` and can decrement them out of order (LLVM
+                        -- `SIInsertWaitcnts` then forces `vmcnt(0)`/`lgkmcnt(0)`), which no single
+                        -- `SbOp` (one queue, FIFO vm queue) models soundly. `global_*`/`scratch_*`
+                        -- (`SEG ≠ 0`) are lifted as VMEM. SMEM instructions without an SGPR
+                        -- destination are lifted as SMEM via `kSbSmemNoDstTag` above.
+                        let isFlatSeg := enc.isFlatFam && ((w0 >>> 14) &&& 3) == 0
+                        if isFlatSeg then none else
                         some {
                           pc := pc
                           size := enc.bitCount / 8

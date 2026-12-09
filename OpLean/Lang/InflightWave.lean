@@ -80,7 +80,7 @@ def instrSLoadWf : Cdna3Instr → Bool
 theorem instrSLoadWf_of_wf {arch : String} {ins : Cdna3Instr}
     (h : instrInflightWf arch ins = true) : instrSLoadWf ins = true := by
   cases ins <;> simp only [instrSLoadWf]
-  simp only [instrInflightWf, decide_eq_true_eq] at h
+  simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at h
   simp only [decide_eq_true_eq]
   omega
 
@@ -1000,8 +1000,48 @@ theorem pairOk_new {arch : String} {Q : ScoreboardState} {pend : List (InflightO
       by rw [eR]; exact hE.disj_any hok hs'.1 e he, fun _ => by rw [eW]; exact regDisj_nil _⟩
   · have eR : instrReadRegs arch x.ins = r := by simp [instrReadRegs, hop, sbReadRegs]
     have eW : instrWriteRegs arch x.ins = wr := by simp [instrWriteRegs, hop, sbWriteRegs]
+    have hNoTag : wr.filter (· != kSbSmemNoDstTag) = wr := by
+      apply List.filter_eq_self.2
+      intro a ha
+      have hlt : a < kSbSmemNoDstTag := by
+        have hwf := hx.wf
+        cases hxi : x.ins with
+        | dsRead w vdst addr off =>
+          rw [hxi] at hop hwf
+          simp only [Cdna3Instr.toSbOpFor, SbOp.issueLgkm.injEq] at hop
+          rcases hop with ⟨_, rfl, _, _⟩
+          simp only [instrInflightWf, GRegSpan.vecWf, GRegSpan.sbWf, Bool.and_eq_true, bne_iff_ne,
+            decide_eq_true_eq] at hwf
+          simp only [GRegSpan.toSbRegs, List.mem_map, List.mem_range] at ha
+          rcases ha with ⟨i, hi, rfl⟩
+          cases hk : vdst.kind <;> simp_all [kSbSmemNoDstTag] <;> omega
+        | dsWrite w addr src off =>
+          rw [hxi] at hop; simp only [Cdna3Instr.toSbOpFor, SbOp.issueLgkm.injEq] at hop
+          rcases hop with ⟨_, rfl, _, _⟩; cases ha
+        | dsSwizzle vdst addr off =>
+          rw [hxi] at hop hwf
+          simp only [Cdna3Instr.toSbOpFor, SbOp.issueLgkm.injEq] at hop
+          rcases hop with ⟨_, rfl, _, _⟩
+          simp only [instrInflightWf, GRegSpan.vecWf, GRegSpan.sbWf, Bool.and_eq_true, bne_iff_ne,
+            decide_eq_true_eq] at hwf
+          simp only [GRegSpan.toSbRegs, List.mem_map, List.mem_range] at ha
+          rcases ha with ⟨i, hi, rfl⟩
+          cases hk : vdst.kind <;> simp_all [kSbSmemNoDstTag] <;> omega
+        | sLoad count sdst sbase off =>
+          rw [hxi] at hop hwf
+          simp only [Cdna3Instr.toSbOpFor, SbOp.issueLgkm.injEq] at hop
+          rcases hop with ⟨_, rfl, _, _⟩
+          simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
+          simp only [List.mem_map, List.mem_range] at ha
+          rcases ha with ⟨i, hi, rfl⟩
+          simp only [kSbSmemNoDstTag]; omega
+        | _ =>
+          rw [hxi] at hop
+          simp only [Cdna3Instr.toSbOpFor] at hop
+          (try split at hop) <;> cases hop
+      simp [bne_iff_ne]; omega
     rw [hop] at hs'
-    simp only [stepRegSafe, stepLdsSafe, Bool.and_eq_true, Bool.not_eq_true'] at hs'
+    simp only [stepRegSafe, stepLdsSafe, hNoTag, Bool.and_eq_true, Bool.not_eq_true'] at hs'
     obtain ⟨⟨hR, hW⟩, -, hL⟩ := hs'
     exact ⟨Or.inl (by rw [eW]; exact hE.disj_any hok hW e he),
       by rw [eR]; exact hE.disj_any hok hR e he,

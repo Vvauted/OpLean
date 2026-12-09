@@ -410,10 +410,12 @@ theorem lowerHKernel_cfgFtAsync_of_check {hk : HKernel} {NW : Nat}
   fun stF hRun => lowerHKernel_cfgAsync_of_check hC ptrs u32s wgX wgY hBounds kernarg hka hbmInit
     wgZ hExecWP stF (cfgFtAsyncRun_compileKernel _ hRun)
 
-/-- **Vertical soundness with free-running waves on the emitted (fallthrough-elided) CFG.** The
+/-- **Vertical soundness with free-running waves on the fallthrough-elided CFG.** The
 conclusion of `strongIR_wgMatrix_to_elfCo_opt_sound` (the `.co` certificate and the lock-step
 execution of `vk.compiledOptimized`) together with: every complete free-running fallthrough run of
-`vk.compiledOptimized` — the program the certificate encodes — satisfies `Q`. -/
+`vk.compiledOptimized` — the program that certificate encodes (the input of the gfx11 emission
+stage; the written binary is `vk.emitted`, linked by `VerifiedKernel.emitted_bvWgExec_iff`) —
+satisfies `Q`. -/
 theorem strongIR_wgMatrix_to_elfCo_opt_cfgFtAsync_sound {NW : Nat} (hk : HKernel)
     (vk : VerifiedKernel) (noteBytes : ByteArray)
     (hVk : vk.kernel = lowerHKernel hk)
@@ -470,7 +472,7 @@ theorem cfgFtAsync_of_cfgAsync {NW W : Nat} {k : GKernel} {st₀ : BvWorkgroupSt
 open OpLean.High.Examples
 
 set_option maxHeartbeats 800000 in
-/-- `gemm128Ablation2x4Hoisted1Deep_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `gemm128Ablation2x4Hoisted1Deep_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem gemm128Ablation2x4Hoisted1Deep_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -501,7 +503,7 @@ theorem gemm128Ablation2x4Hoisted1Deep_cfgFtAsync_refines_hbm_bv
     (gemm128Ablation2x4Hoisted1Deep_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128FastRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128FastRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128FastRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -532,7 +534,7 @@ theorem multiWaveWmmaGemm128FastRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128FastRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128ReluRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128ReluRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128ReluRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -565,7 +567,7 @@ theorem multiWaveWmmaGemm128ReluRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128ReluRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128ScaleRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128ScaleRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128ScaleRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -598,7 +600,7 @@ theorem multiWaveWmmaGemm128ScaleRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128ScaleRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128BiasAddRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128BiasAddRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128BiasAddRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -629,7 +631,7 @@ theorem multiWaveWmmaGemm128BiasAddRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128BiasAddRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128ScaleReluRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128ScaleReluRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128ScaleReluRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -662,7 +664,7 @@ theorem multiWaveWmmaGemm128ScaleReluRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128ScaleReluRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128AffineRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128AffineRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128AffineRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -693,7 +695,7 @@ theorem multiWaveWmmaGemm128AffineRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128AffineRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128AffineReluRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128AffineReluRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128AffineReluRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -726,7 +728,7 @@ theorem multiWaveWmmaGemm128AffineReluRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128AffineReluRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128Exp2Rdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128Exp2Rdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128Exp2Rdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -757,7 +759,7 @@ theorem multiWaveWmmaGemm128Exp2Rdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128Exp2Rdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128SquareRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128SquareRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128SquareRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -790,7 +792,7 @@ theorem multiWaveWmmaGemm128SquareRdna3_cfgFtAsync_refines_hbm_bv
     (multiWaveWmmaGemm128SquareRdna3_cfgAsync_refines_hbm_bv ptrs u32s kernarg hka hbmInit wgX wgY wgZ Amat BmatT hInitA hInitB hBoundA hBoundB hN128 hBoundC)
 
 set_option maxHeartbeats 800000 in
-/-- `multiWaveWmmaGemm128ClampLowRdna3_cfgAsync_refines_hbm_bv` for the emitted fallthrough-elided program
+/-- `multiWaveWmmaGemm128ClampLowRdna3_cfgAsync_refines_hbm_bv` for the fallthrough-elided program `compiledOptimized`
 (`vk.compiledOptimized`) under free-running sequential-PC fallthrough (`CfgFtAsyncRun`). -/
 theorem multiWaveWmmaGemm128ClampLowRdna3_cfgFtAsync_refines_hbm_bv
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)

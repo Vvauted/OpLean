@@ -70,14 +70,27 @@ private theorem u8_val_of_and_ff (x : Nat) : (UInt8.ofNat (x &&& 0xFF)).toNat = 
   let r1s := if sgprAligned == 0 then 0 else ((sgprAligned / 8) - 1) &&& 0xF
   (r1v &&& 0x3F) ||| (r1s <<< 6) ||| 0x000C0000
 
-/-- Unified `COMPUTE_PGM_RSRC2` bitfield packing for AMDHSA CP microcode. -/
-@[inline] def packRsrc2 (abi : GAbiConfig) : Nat :=
-  let userSgprCnt := if !abi.args.isEmpty then 2 else 0
-  (userSgprCnt <<< 1) |||
+/-- `COMPUTE_PGM_RSRC2` bits above the `USER_SGPR_COUNT` field: `ENABLE_SGPR_WORKGROUP_ID_X/Y/Z`
+(bits 7, 8, 9) and `ENABLE_VGPR_WORKITEM_ID` (bits 12:11). -/
+@[inline] def rsrc2Flags (abi : GAbiConfig) : Nat :=
   (if abi.enableWgIdX then 0x80 else 0) |||
   (if abi.enableWgIdY then 0x100 else 0) |||
   (if abi.enableWgIdZ then 0x200 else 0) |||
   ((abi.vgprWorkitemIdMode &&& 0x3) <<< 11)
+
+/-- User SGPRs requested by the descriptor: the kernarg pointer `s[0:1]` (if there are kernel
+arguments) followed by `pad` reserved SGPRs (`Cdna3Program.userSgprPad`, the gfx1100 wave32
+`UserSGPRInit16Bug` padding). The hardware places the workgroup ids right after them. -/
+@[inline] def rsrc2UserSgprCount (abi : GAbiConfig) (pad : Nat) : Nat :=
+  (if !abi.args.isEmpty then 2 else 0) + pad
+
+/-- Unified `COMPUTE_PGM_RSRC2` bitfield packing for AMDHSA CP microcode (`USER_SGPR_COUNT` in
+bits 5:1). -/
+@[inline] def packRsrc2 (abi : GAbiConfig) (pad : Nat) : Nat :=
+  ((rsrc2UserSgprCount abi pad &&& 0x1F) <<< 1) ||| rsrc2Flags abi
+
+/-- `packRsrc2` for a program (its own `userSgprPad`). -/
+@[inline] def packRsrc2For (prog : Cdna3Program) : Nat := packRsrc2 prog.abi prog.userSgprPad
 
 @[inline] def decodeRsrc2UserSgprs (rsrc2 : Nat) : Nat := (rsrc2 >>> 1) &&& 0x1F
 @[inline] def decodeRsrc2WgIdX (rsrc2 : Nat) : Bool := (rsrc2 &&& 0x80) != 0
@@ -160,16 +173,94 @@ private theorem decodeRsrc2_pack_aux (hasKa wx wy wz : Bool) (wi : Nat) (hwi : w
   simp [decodeRsrc2UserSgprs, decodeRsrc2WgIdX, decodeRsrc2WgIdY, decodeRsrc2WgIdZ,
         decodeRsrc2WiMode] <;> decide
 
-/-- Exact bitfield round-trip for ALL 5 packed subfields of `COMPUTE_PGM_RSRC2`. -/
-theorem decodeRsrc2_pack (abi : GAbiConfig) (hwi : abi.vgprWorkitemIdMode ≤ 2) :
-    decodeRsrc2UserSgprs (packRsrc2 abi) = (if !abi.args.isEmpty then 2 else 0) ∧
-    decodeRsrc2WgIdX (packRsrc2 abi) = abi.enableWgIdX ∧
-    decodeRsrc2WgIdY (packRsrc2 abi) = abi.enableWgIdY ∧
-    decodeRsrc2WgIdZ (packRsrc2 abi) = abi.enableWgIdZ ∧
-    decodeRsrc2WiMode (packRsrc2 abi) = abi.vgprWorkitemIdMode := by
-  simpa [packRsrc2] using
-    decodeRsrc2_pack_aux (!abi.args.isEmpty) abi.enableWgIdX abi.enableWgIdY
-      abi.enableWgIdZ abi.vgprWorkitemIdMode hwi
+private theorem testBit_ite_pow (b : Bool) (k i : Nat) (hi : i < k) :
+    (if b = true then 2 ^ k else 0).testBit i = false := by
+  cases b
+  · simp
+  · simp only [if_true, Nat.testBit_two_pow]
+    exact decide_eq_false (by omega)
+
+private theorem rsrc2Flags_low (abi : GAbiConfig) : ∀ i, i < 7 → (rsrc2Flags abi).testBit i = false := by
+  intro i hi
+  unfold rsrc2Flags
+  rw [show (0x80 : Nat) = 2 ^ 7 from rfl, show (0x100 : Nat) = 2 ^ 8 from rfl,
+    show (0x200 : Nat) = 2 ^ 9 from rfl]
+  have h11 : ¬ (11 ≤ i) := by omega
+  rw [Nat.testBit_or, Nat.testBit_or, Nat.testBit_or, testBit_ite_pow _ 7 i hi,
+    testBit_ite_pow _ 8 i (by omega), testBit_ite_pow _ 9 i (by omega), Nat.testBit_shiftLeft]
+  simp [h11]
+
+private theorem or_shl1_testBit_hi {u : Nat} (hu : u < 32) (F : Nat) {j : Nat} (hj : 6 ≤ j) :
+    ((u <<< 1) ||| F).testBit j = F.testBit j := by
+  rw [Nat.testBit_or, Nat.testBit_shiftLeft]
+  have hu5 : u < 2 ^ 5 := by simpa using hu
+  have : u.testBit (j - 1) = false := testBit_lt_of_lt_pow2 hu5 (by omega)
+  simp [this]
+
+private theorem and_mask_hi_eq {u : Nat} (hu : u < 32) (F M : Nat)
+    (hM : ∀ i, i < 6 → M.testBit i = false) :
+    ((u <<< 1) ||| F) &&& M = F &&& M := by
+  apply Nat.eq_of_testBit_eq; intro i
+  rw [Nat.testBit_and, Nat.testBit_and]
+  by_cases hi : 6 ≤ i
+  · rw [or_shl1_testBit_hi hu F hi]
+  · rw [hM i (by omega)]; simp
+
+/-- Exact bitfield round-trip for ALL 5 packed subfields of `COMPUTE_PGM_RSRC2`; `USER_SGPR_COUNT`
+is the kernarg pointer plus the `pad` reserved SGPRs. -/
+theorem decodeRsrc2_pack (abi : GAbiConfig) (pad : Nat) (hwi : abi.vgprWorkitemIdMode ≤ 2)
+    (hpad : rsrc2UserSgprCount abi pad < 32) :
+    decodeRsrc2UserSgprs (packRsrc2 abi pad) = rsrc2UserSgprCount abi pad ∧
+    decodeRsrc2WgIdX (packRsrc2 abi pad) = abi.enableWgIdX ∧
+    decodeRsrc2WgIdY (packRsrc2 abi pad) = abi.enableWgIdY ∧
+    decodeRsrc2WgIdZ (packRsrc2 abi pad) = abi.enableWgIdZ ∧
+    decodeRsrc2WiMode (packRsrc2 abi pad) = abi.vgprWorkitemIdMode := by
+  have hu : rsrc2UserSgprCount abi pad &&& 0x1F < 32 := by
+    have := Nat.and_le_right (n := rsrc2UserSgprCount abi pad) (m := 0x1F); omega
+  have hueq : rsrc2UserSgprCount abi pad &&& 0x1F = rsrc2UserSgprCount abi pad := by
+    rw [show (0x1F : Nat) = 2 ^ 5 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
+    exact Nat.mod_eq_of_lt hpad
+  generalize hU : rsrc2UserSgprCount abi pad &&& 0x1F = u at hu hueq
+  have hF := rsrc2Flags_low abi
+  -- the flag decoders only see bits ≥ 6
+  have base := decodeRsrc2_pack_aux false abi.enableWgIdX abi.enableWgIdY abi.enableWgIdZ
+    abi.vgprWorkitemIdMode hwi
+  simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_shiftLeft, Nat.zero_or] at base
+  obtain ⟨_, bX, bY, bZ, bW⟩ := base
+  unfold packRsrc2
+  rw [hU]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · unfold decodeRsrc2UserSgprs
+    rw [← hueq]
+    apply Nat.eq_of_testBit_eq; intro i
+    rw [Nat.testBit_and, Nat.testBit_shiftRight, Nat.testBit_or, Nat.testBit_shiftLeft]
+    by_cases hi : i < 5
+    · have h1 : (rsrc2Flags abi).testBit (1 + i) = false := hF _ (by omega)
+      have h2 : (0x1F : Nat).testBit i = true := by
+        rw [show (0x1F : Nat) = 2 ^ 5 - 1 from rfl, testBit_pow2_sub_one]; simp [hi]
+      simp [h1, h2, show 1 + i ≥ 1 by omega, show 1 + i - 1 = i by omega]
+    · have h2 : (0x1F : Nat).testBit i = false := by
+        rw [show (0x1F : Nat) = 2 ^ 5 - 1 from rfl, testBit_pow2_sub_one]; simp [hi]
+      have hu5 : u < 2 ^ 5 := by simpa using hu
+      have h3 : u.testBit i = false := testBit_lt_of_lt_pow2 hu5 (by omega)
+      simp [h2, h3]
+  · unfold decodeRsrc2WgIdX at bX ⊢
+    rw [and_mask_hi_eq hu _ _ (fun i hi => by
+      rw [show (0x80 : Nat) = 2 ^ 7 from rfl, Nat.testBit_two_pow]; simp; omega)]
+    exact bX
+  · unfold decodeRsrc2WgIdY at bY ⊢
+    rw [and_mask_hi_eq hu _ _ (fun i hi => by
+      rw [show (0x100 : Nat) = 2 ^ 8 from rfl, Nat.testBit_two_pow]; simp; omega)]
+    exact bY
+  · unfold decodeRsrc2WgIdZ at bZ ⊢
+    rw [and_mask_hi_eq hu _ _ (fun i hi => by
+      rw [show (0x200 : Nat) = 2 ^ 9 from rfl, Nat.testBit_two_pow]; simp; omega)]
+    exact bZ
+  · unfold decodeRsrc2WiMode at bW ⊢
+    have : ((u <<< 1) ||| rsrc2Flags abi) >>> 11 = rsrc2Flags abi >>> 11 := by
+      apply Nat.eq_of_testBit_eq; intro i
+      rw [Nat.testBit_shiftRight, Nat.testBit_shiftRight, or_shl1_testBit_hi hu _ (by omega)]
+    rw [this]; exact bW
 
 /-- Exact bitfield round-trip for `KERNEL_CODE_PROPERTIES` (`kernarg_ptr` & `wave32` bits). -/
 theorem decodeKernelProps_pack (arch : String) (hasKa : Bool) (wf : Nat) (hwf : wf = 32 ∨ wf = 64) :
@@ -179,6 +270,125 @@ theorem decodeKernelProps_pack (arch : String) (hasKa : Bool) (wf : Nat) (hwf : 
   cases hasKa <;>
   rcases hwf with rfl | rfl <;>
   simp [decodeKernelPropsKernarg, decodeKernelPropsWave32, packKernelProps, ha] <;> decide
+
+-- ---------------------------------------------------------------------------
+-- `COMPUTE_PGM_RSRC1` mode bits (gfx10+ layout) and the semantic assumptions they justify
+-- ---------------------------------------------------------------------------
+
+/-- `FLOAT_ROUND_MODE_32` (`RSRC1[13:12]`); `0` = round to nearest even. -/
+@[inline] def rsrc1FloatRoundMode32 (r : Nat) : Nat := (r >>> 12) &&& 3
+/-- `FLOAT_ROUND_MODE_16_64` (`RSRC1[15:14]`); `0` = round to nearest even. -/
+@[inline] def rsrc1FloatRoundMode16_64 (r : Nat) : Nat := (r >>> 14) &&& 3
+/-- `FLOAT_DENORM_MODE_32` (`RSRC1[17:16]`); `3` = f32 denormals preserved on input and output. -/
+@[inline] def rsrc1FloatDenormMode32 (r : Nat) : Nat := (r >>> 16) &&& 3
+/-- `FLOAT_DENORM_MODE_16_64` (`RSRC1[19:18]`); `3` = f16/f64 denormals preserved. -/
+@[inline] def rsrc1FloatDenormMode16_64 (r : Nat) : Nat := (r >>> 18) &&& 3
+/-- `ENABLE_DX10_CLAMP` (`RSRC1[21]`). -/
+@[inline] def rsrc1Dx10Clamp (r : Nat) : Bool := r.testBit 21
+/-- `ENABLE_IEEE_MODE` (`RSRC1[23]`). -/
+@[inline] def rsrc1IeeeMode (r : Nat) : Bool := r.testBit 23
+/-- `WGP_MODE` (`RSRC1[29]`, gfx10+). -/
+@[inline] def rsrc1WgpMode (r : Nat) : Bool := r.testBit 29
+/-- `MEM_ORDERED` (`RSRC1[30]`, gfx10+). -/
+@[inline] def rsrc1MemOrdered (r : Nat) : Bool := r.testBit 30
+/-- `FWD_PROGRESS` (`RSRC1[31]`, gfx10+). -/
+@[inline] def rsrc1FwdProgress (r : Nat) : Bool := r.testBit 31
+
+/-- **The gfx1100 descriptor mode bits the semantics relies on.** Each conjunct is an assumption of
+the BitVec semantics or of the scoreboard/in-flight model that the emitted descriptor discharges:
+* `FLOAT_ROUND_MODE_32 = 0`, `FLOAT_ROUND_MODE_16_64 = 0` (round to nearest even) and
+  `FLOAT_DENORM_MODE_32 = 3`, `FLOAT_DENORM_MODE_16_64 = 3` (denormals neither flushed on input nor
+  on output): the f32 operations (`f32Add`, `f32Mul`, `f32FromDyadic`, …) round to nearest even and
+  keep subnormal results; with a flush-to-zero or directed-rounding MODE the hardware result would
+  differ from the model.
+* `ENABLE_IEEE_MODE = 1`, `ENABLE_DX10_CLAMP = 1` (the LLVM defaults for compute kernels): these
+  fix the hardware NaN conventions, but they do **not** fully justify the f32 model. `f32Max`
+  returns the non-NaN operand for any NaN input and `0x7FC00000` if both are NaN; in IEEE mode the
+  hardware instead returns a quieted NaN when an input is a *signalling* NaN and propagates NaN
+  payloads, so model and hardware can differ on sNaN / NaN-payload inputs (an open item of the FP
+  semantics work, `design_fp-semantics.txt` §C). For non-NaN inputs (and qNaN-vs-number) they agree.
+  DX10 clamping only affects `clamp`-modified results, which OpLean never emits.
+* `MEM_ORDERED = 1`: vector memory loads (and, separately, stores) of one type return in issue
+  order, so `VM_CNT`/`VS_CNT` decrement in FIFO order. This is the hardware fact behind the FIFO
+  `vm`/`vs` queues of the scoreboard (`stepNext`, `waitVmQueue`) and of the in-flight model
+  (`InflightDefs`): `s_waitcnt vmcnt(k)` retires the oldest entries.
+* `WGP_MODE = 1`: the workgroup's waves may run on both CUs of a WGP, which do not share an L0
+  cache; this is why the workgroup theorems require the `wgpTailCheck` coherence condition (no
+  global load of data another wave stored in an earlier barrier epoch). -/
+def Rdna3Rsrc1ModeOk (r : Nat) : Prop :=
+  rsrc1FloatRoundMode32 r = 0 ∧ rsrc1FloatRoundMode16_64 r = 0 ∧
+  rsrc1FloatDenormMode32 r = 3 ∧ rsrc1FloatDenormMode16_64 r = 3 ∧
+  rsrc1IeeeMode r = true ∧ rsrc1Dx10Clamp r = true ∧
+  rsrc1MemOrdered r = true ∧ rsrc1WgpMode r = true
+
+private theorem or_low6_testBit_hi {v : Nat} (hv : v < 64) (C : Nat) {j : Nat} (hj : 6 ≤ j) :
+    (v ||| C).testBit j = C.testBit j := by
+  rw [Nat.testBit_or]
+  have hv6 : v < 2 ^ 6 := by simpa using hv
+  have : v.testBit j = false := testBit_lt_of_lt_pow2 hv6 hj
+  simp [this]
+
+private theorem or_low6_shr {v : Nat} (hv : v < 64) (C k : Nat) (hk : 6 ≤ k) :
+    (v ||| C) >>> k = C >>> k := by
+  apply Nat.eq_of_testBit_eq; intro i
+  rw [Nat.testBit_shiftRight, Nat.testBit_shiftRight, or_low6_testBit_hi hv C (by omega)]
+
+/-- The RDNA3 `COMPUTE_PGM_RSRC1` packing satisfies `Rdna3Rsrc1ModeOk` for every VGPR count: the
+VGPR granule occupies bits 5:0 only, and the constant `0x60AF0000` sets RNE rounding, preserved
+denormals, `DX10_CLAMP`, `IEEE_MODE`, `WGP_MODE` and `MEM_ORDERED`. -/
+theorem packRsrc1Rdna3_modeOk (vgprCount wavefrontSize : Nat) :
+    Rdna3Rsrc1ModeOk (packRsrc1Rdna3 vgprCount wavefrontSize) := by
+  unfold packRsrc1Rdna3
+  dsimp only
+  have hv : (if vgprCount == 0 then 0 else ((vgprCount - 1) / rdna3VgprEncodingGranule wavefrontSize) &&& 0x3F) < 64 := by
+    split
+    · decide
+    · have := Nat.and_le_right (n := (vgprCount - 1) / rdna3VgprEncodingGranule wavefrontSize) (m := 0x3F)
+      omega
+  generalize (if vgprCount == 0 then 0 else ((vgprCount - 1) / rdna3VgprEncodingGranule wavefrontSize) &&& 0x3F) = v at hv
+  unfold Rdna3Rsrc1ModeOk rsrc1FloatRoundMode32 rsrc1FloatRoundMode16_64 rsrc1FloatDenormMode32
+    rsrc1FloatDenormMode16_64 rsrc1IeeeMode rsrc1Dx10Clamp rsrc1MemOrdered rsrc1WgpMode
+  rw [or_low6_shr hv _ 12 (by omega), or_low6_shr hv _ 14 (by omega), or_low6_shr hv _ 16 (by omega),
+    or_low6_shr hv _ 18 (by omega), or_low6_testBit_hi hv _ (by omega : 6 ≤ 23),
+    or_low6_testBit_hi hv _ (by omega : 6 ≤ 21), or_low6_testBit_hi hv _ (by omega : 6 ≤ 30),
+    or_low6_testBit_hi hv _ (by omega : 6 ≤ 29)]
+  decide
+
+private theorem or3_testBit_hi {A B : Nat} (C : Nat) {j : Nat} (hA : A < 64) (hB : B < 16)
+    (hj : 10 ≤ j) : ((A ||| (B <<< 6)) ||| C).testBit j = C.testBit j := by
+  have hA6 : A < 2 ^ 6 := by simpa using hA
+  have hB4 : B < 2 ^ 4 := by simpa using hB
+  rw [Nat.testBit_or, Nat.testBit_or, Nat.testBit_shiftLeft, testBit_lt_of_lt_pow2 hA6 (by omega),
+    testBit_lt_of_lt_pow2 hB4 (by omega : 4 ≤ j - 6)]
+  simp
+
+/-- The CDNA3 (`gfx942`) `COMPUTE_PGM_RSRC1` mode bits as emitted (constant `0x000C0000` above the
+VGPR/SGPR granules): round to nearest even, `FLOAT_DENORM_MODE_32 = 0` (**f32 denormals flushed**),
+`FLOAT_DENORM_MODE_16_64 = 3`, `IEEE_MODE = 0`, `DX10_CLAMP = 0`. The f32 model's subnormal results
+and IEEE-mode NaN behaviour are therefore *not* justified by the gfx942 descriptor; the gfx942
+kernels are not part of the gfx1100 end-to-end chain. -/
+theorem packRsrc1Cdna3_modeBits (vgprCount agprCount sgprCount : Nat) :
+    let r := packRsrc1Cdna3 vgprCount agprCount sgprCount
+    rsrc1FloatRoundMode32 r = 0 ∧ rsrc1FloatRoundMode16_64 r = 0 ∧
+    rsrc1FloatDenormMode32 r = 0 ∧ rsrc1FloatDenormMode16_64 r = 3 ∧
+    rsrc1IeeeMode r = false ∧ rsrc1Dx10Clamp r = false := by
+  intro r
+  have hlow : ∀ j, 10 ≤ j → r.testBit j = (0x000C0000 : Nat).testBit j := by
+    intro j hj
+    simp only [r, packRsrc1Cdna3]
+    apply or3_testBit_hi _ _ _ hj
+    · exact Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
+    · repeat' split
+      all_goals first | decide | exact Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
+  have hshr : ∀ k, 10 ≤ k → r >>> k = (0x000C0000 : Nat) >>> k := by
+    intro k hk
+    apply Nat.eq_of_testBit_eq; intro i
+    rw [Nat.testBit_shiftRight, Nat.testBit_shiftRight, hlow _ (by omega)]
+  unfold rsrc1FloatRoundMode32 rsrc1FloatRoundMode16_64 rsrc1FloatDenormMode32
+    rsrc1FloatDenormMode16_64 rsrc1IeeeMode rsrc1Dx10Clamp
+  rw [hshr 12 (by omega), hshr 14 (by omega), hshr 16 (by omega), hshr 18 (by omega),
+    hlow 23 (by omega), hlow 21 (by omega)]
+  decide
 
 -- ---------------------------------------------------------------------------
 -- 64-Byte `amdhsa_kernel_descriptor_t` Pack / Unpack Codec & Round-Trip
@@ -207,7 +417,7 @@ def packKernelDescriptor (prog : Cdna3Program) (kdDelta : Int) : ByteArray :=
   let kdU64 : Nat := if kdDelta ≥ 0 then kdDelta.toNat else (1 <<< 64) - (-kdDelta).toNat
   let r3 := packRsrc3For prog
   let r1 := packRsrc1For prog
-  let r2 := packRsrc2 prog.abi
+  let r2 := packRsrc2For prog
   let kp := packKernelPropsFor prog
   ByteArray.mk #[
     -- 0..3: group_segment_fixed_size
@@ -389,16 +599,18 @@ private theorem packRsrc1For_lt (prog : Cdna3Program)
   · refine Nat.or_lt_two_pow (Nat.or_lt_two_pow (and_3f_lt_2_32 _) (shl6_lt_2_32_of_le _ ?_)) hMagic2
     split <;> (split <;> first | omega | exact Nat.and_le_right)
 
-private theorem packRsrc2_lt (abi : GAbiConfig) : packRsrc2 abi < 2 ^ 32 := by
-  unfold packRsrc2
-  have h1 : (if !abi.args.isEmpty then 2 else 0) <<< 1 < 2 ^ 32 := by split <;> decide
+private theorem packRsrc2_lt (abi : GAbiConfig) (pad : Nat) : packRsrc2 abi pad < 2 ^ 32 := by
+  unfold packRsrc2 rsrc2Flags
+  have h1 : (rsrc2UserSgprCount abi pad &&& 0x1F) <<< 1 < 2 ^ 32 := by
+    have := Nat.and_le_right (n := rsrc2UserSgprCount abi pad) (m := 0x1F)
+    rw [Nat.shiftLeft_eq]; omega
   have h2 : (if abi.enableWgIdX then 0x80 else 0) < 2 ^ 32 := by split <;> decide
   have h3 : (if abi.enableWgIdY then 0x100 else 0) < 2 ^ 32 := by split <;> decide
   have h4 : (if abi.enableWgIdZ then 0x200 else 0) < 2 ^ 32 := by split <;> decide
   have h5 : (abi.vgprWorkitemIdMode &&& 0x3) <<< 11 < 2 ^ 32 := by
     have := Nat.and_le_right (n := abi.vgprWorkitemIdMode) (m := 0x3)
     rw [Nat.shiftLeft_eq]; omega
-  exact Nat.or_lt_two_pow (Nat.or_lt_two_pow (Nat.or_lt_two_pow (Nat.or_lt_two_pow h1 h2) h3) h4) h5
+  exact Nat.or_lt_two_pow h1 (Nat.or_lt_two_pow (Nat.or_lt_two_pow (Nat.or_lt_two_pow h2 h3) h4) h5)
 
 private theorem packKernelPropsFor_lt (prog : Cdna3Program) : packKernelPropsFor prog < 2 ^ 16 := by
   unfold packKernelPropsFor packKernelProps
@@ -457,13 +669,13 @@ theorem unpackKernelDescriptor_packKernelDescriptor (prog : Cdna3Program) (kdDel
       kdDelta := kdDelta
       rsrc3 := packRsrc3For prog
       rsrc1 := packRsrc1For prog
-      rsrc2 := packRsrc2 prog.abi
+      rsrc2 := packRsrc2For prog
       kernelProps := packKernelPropsFor prog
     } := by
   have hKdNat : kdDelta.toNat < 2 ^ 63 := by omega
   have hr3 : packRsrc3For prog < 2 ^ 32 := packRsrc3For_lt prog hVg
   have hr1 : packRsrc1For prog < 2 ^ 32 := packRsrc1For_lt prog hVg hAg hSg hWf
-  have hr2 : packRsrc2 prog.abi < 2 ^ 32 := packRsrc2_lt prog.abi
+  have hr2 : packRsrc2For prog < 2 ^ 32 := packRsrc2_lt prog.abi prog.userSgprPad
   have hkp : packKernelPropsFor prog < 2 ^ 16 := packKernelPropsFor_lt prog
   have hLdsEq : rdU32LE (packKernelDescriptor prog kdDelta) 0 = prog.ldsBytes :=
     rdU32LE_eq_of_bytes prog.ldsBytes hLds _ 0 rfl rfl rfl rfl
@@ -506,8 +718,8 @@ theorem unpackKernelDescriptor_packKernelDescriptor (prog : Cdna3Program) (kdDel
     rdU32LE_eq_of_bytes (packRsrc3For prog) hr3 _ 44 rfl rfl rfl rfl
   have hr1Eq : rdU32LE (packKernelDescriptor prog kdDelta) 48 = packRsrc1For prog :=
     rdU32LE_eq_of_bytes (packRsrc1For prog) hr1 _ 48 rfl rfl rfl rfl
-  have hr2Eq : rdU32LE (packKernelDescriptor prog kdDelta) 52 = packRsrc2 prog.abi :=
-    rdU32LE_eq_of_bytes (packRsrc2 prog.abi) hr2 _ 52 rfl rfl rfl rfl
+  have hr2Eq : rdU32LE (packKernelDescriptor prog kdDelta) 52 = packRsrc2For prog :=
+    rdU32LE_eq_of_bytes (packRsrc2For prog) hr2 _ 52 rfl rfl rfl rfl
   have hkpEq : rdU16LE (packKernelDescriptor prog kdDelta) 56 = packKernelPropsFor prog :=
     rdU16LE_eq_of_bytes (packKernelPropsFor prog) hkp _ 56 rfl rfl
   unfold unpackKernelDescriptor

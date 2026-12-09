@@ -100,7 +100,7 @@ private lemma dropTrailingBranch_toSbOps (arch : String) (nid : Nat) (instrs : L
   | [.sAddU32 ..] | [.sAddImm1U32 ..] | [.sAddImmU32 ..] | [.sSubU32 ..] | [.sMulI32 ..]
   | [.sLshlB32 ..] | [.sCmpLtU32 ..] | [.sCmpLgZeroU32 ..] | [.sCbranchScc1 ..]
   | [.sCbranchScc0 ..] | [.sWaitcnt ..] | [.sWaitcntVscnt ..] | [.sBarrier]
-  | [.sEndpgm] | [.sNop] =>
+  | [.sEndpgm] | [.sNop] | [.sWaitcntDepctr _] | [.vNop] =>
       exact ⟨false, by simp [dropTrailingBranch]⟩
   | x :: y :: rest =>
       obtain ⟨flag, ih⟩ := dropTrailingBranch_toSbOps arch nid (y :: rest)

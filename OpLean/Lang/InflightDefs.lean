@@ -338,7 +338,7 @@ encodings; this also makes its scoreboard write list nonempty). VGPR address
 operands are encoded raw by `toSbOpFor`, so they must lie below `1000`; `ds_write` data must be
 VGPR/AGPR (`ldsReadRegPending` only protects encodings `< 2000`). -/
 def instrInflightWf (arch : String) : Cdna3Instr → Bool
-  | .sLoad count _ _ _ => decide (count = 1 ∨ count = 2 ∨ count = 4)
+  | .sLoad count sdst _ _ => decide (count = 1 ∨ count = 2 ∨ count = 4) && decide (sdst < 256)
   | .globalLoad w vdst vaddr _ _ => vdst.vecWf w.dwords && decide (vaddr < 1000)
   | .bufferLoad w vdata vaddr _ _ => vdata.vecWf w.dwords && decide (vaddr < 1000)
   | .dsRead w vdst addr _ => vdst.vecWf w.dwords && decide (addr < 1000)

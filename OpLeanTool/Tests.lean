@@ -417,7 +417,7 @@ private def testCdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
   }
   IO.FS.withTempDir fun tmpDir => do
     let outCo := tmpDir / "synthetic_all.co"
-    let rep ← emitAndVerifyCo syntheticProg isaPath outCo
+    let rep ← emitAndVerifyCo syntheticProg isaPath outCo (requireEncodeCheck := false)
     assertEq rep.decodeRate 1.0 "synthetic decode rate 1.0"
     assertTrue rep.mnemonicsMatch "synthetic mnemonics match"
     assertEq rep.scratchBytes 0 "synthetic scratch=0"
@@ -564,7 +564,7 @@ private def testRdna3OfficialXmlEncoderRoundtrip (repoRoot : System.FilePath) : 
   }
   IO.FS.withTempDir fun tmpDir => do
     let outCo := tmpDir / "synthetic_rdna3.co"
-    let rep ← emitAndVerifyCo syntheticProg isaPath outCo
+    let rep ← emitAndVerifyCo syntheticProg isaPath outCo (requireEncodeCheck := false)
     assertEq rep.decodeRate 1.0 "rdna3 synthetic decode rate 1.0"
     assertTrue rep.mnemonicsMatch "rdna3 synthetic mnemonics match"
     assertEq rep.scratchBytes 0 "rdna3 synthetic scratch=0"
@@ -611,7 +611,7 @@ private def testEncodeSoundMatchesXmlEmitter (repoRoot : System.FilePath) : IO U
           kdDelta := 0
           rsrc3 := OpLean.AMDGPU.packRsrc3For prog
           rsrc1 := OpLean.AMDGPU.packRsrc1For prog
-          rsrc2 := OpLean.AMDGPU.packRsrc2 prog.abi
+          rsrc2 := OpLean.AMDGPU.packRsrc2For prog
           kernelProps := OpLean.AMDGPU.packKernelPropsFor prog
         }) s!"{name} ({tag}) ElfDescriptorSound round-trip"
       let mut blockPc : Std.HashMap Nat Nat := {}
@@ -648,6 +648,7 @@ private def testEncodeSoundMatchesXmlEmitter (repoRoot : System.FilePath) : IO U
       return cnt
     let nRaw ← checkProg "raw" vk.compiled
     let nOpt ← checkProg "opt" vk.compiledOptimized
+    let _ ← checkProg "emitted" vk.emitted
     rawInstrs := rawInstrs + nRaw
     optInstrs := optInstrs + nOpt
     if vk.compiled.arch == "gfx1100" then
@@ -949,7 +950,10 @@ private def testFastCfgCertAndZeroTcbBinaryLifterLiveLean (repoRoot : System.Fil
     assertTrue resAr.binaryLifted "all_reduce binaryLifted"
     assertTrue resAr.binaryHardwareCertified "all_reduce binaryHardwareCertified"
     let arTxt ← IO.FS.readFile (System.FilePath.mk (resAr.certPath.getD ""))
-    assertTrue (arTxt.contains "checkBinarySbTrieSafe_sound") "all_reduce uses checkBinarySbTrieSafe_sound"
+    -- With destination-less SMEM ops (`s_store_dword`/`s_atomic_inc`) honestly tracked via
+    -- `kSbSmemNoDstTag`, AITER `all_reduce.co` has an unwaited SMEM op across `s_barrier` at block 94,
+    -- so its Zero-TCB binary certificate is `checkBinarySbRegTrieSafe_sound` (CfgRegSafe).
+    assertTrue (arTxt.contains "checkBinarySbRegTrieSafe_sound") "all_reduce uses checkBinarySbRegTrieSafe_sound"
 
 private def testCdna3SnopHardwareHazardsVerifier (repoRoot : System.FilePath) : IO Unit := do
   let mS20 := regsToMask [2020]
@@ -1063,11 +1067,11 @@ private def testPatchCoBinaryOptimizerLiveLean (repoRoot : System.FilePath) : IO
     assertEq res.patchCount 7 "all_reduce.co 7 waitcnt patches applied"
     assertEq res.relaxedCount 7 "all_reduce.co 7 relaxations"
     let certTxt ← IO.FS.readFile certOut
-    assertTrue (certTxt.contains "checkPatchedBinarySbTrieSafe_sound") "uses Zero-TCB checkPatchedBinarySbTrieSafe_sound"
+    assertTrue (certTxt.contains "checkPatchedBinarySbRegTrieSafe_sound") "uses Zero-TCB checkPatchedBinarySbRegTrieSafe_sound"
 
-    -- Re-audit patched .co: must remain CfgSafe with 0 remaining relaxable waitcnts!
+    -- Re-audit patched .co: must remain CfgRegSafe with 0 remaining relaxable waitcnts!
     let reAudit ← auditAmdgpu outCo (tmpDir / "reaudit") isaPath false true repoRoot
-    assertTrue reAudit.cfgSafe "patched all_reduce.co remains CfgSafe"
+    assertTrue reAudit.cfgRegSafe "patched all_reduce.co remains CfgRegSafe"
     assertEq reAudit.waitcntFindings.size 0 "patched all_reduce.co has 0 remaining waitcnt redundancies"
 
 private def testScalarFeasibilityBranchPruning (repoRoot : System.FilePath) : IO Unit := do
@@ -1853,13 +1857,17 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       ("predicated_tail_reduce_rdna3", predicatedTailReduceRdna3Verified, rdna3IsaPath, rdna3Dec)
     ]
     for (slug, vk, isaPath, isaDec) in specs do
-      let _hSafe := vk.compiledOptimized_cfgSafe
-      let _hReg := vk.compiledOptimized_cfgRegSafe
+      let _hSafe := vk.emitted_cfgSafe
+      let _hReg := vk.emitted_cfgRegSafe
       let _hAbi := vk.abiProof
-      let _hZero := vk.compiledOptimized_zeroSpill
-      let _hLds := vk.compiledOptimized_ldsFit
+      let _hZero := vk.emitted_zeroSpill
+      let _hLds := vk.emitted_ldsFit
+      let _hHz := vk.emitted_execHazardSafe
+      let _hEnc := vk.emitted_encode_ok
       let coPath := tmpDir / s!"{slug}_verified.co"
-      let rep ← emitAndVerifyCo vk.compiledOptimized isaPath coPath
+      let rep ← emitAndVerifyCo vk.emitted isaPath coPath
+      assertTrue rep.vendorBytesMatch s!"{slug} verified encoder = vendor-table encoder (all operand fields)"
+      assertTrue rep.encodeCheckOk s!"{slug} checkProgramEncodeBool on the emitted program"
       assertEq rep.decodeRate 1.0 s!"{slug} CoEmitter decodeRate=1.0"
       assertTrue rep.mnemonicsMatch s!"{slug} CoEmitter mnemonicsMatch"
       assertEq rep.scratchBytes 0 s!"{slug} CoEmitter scratchBytes=0"
@@ -1985,10 +1993,52 @@ private def testHighFlagshipHopperPtxAndCliLiveLean (repoRoot : System.FilePath)
       "checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3Optimized"
     assertTrue (OpLean.High.checkProgramEncodeBool flashAttn2Rdna3Verified.compiledOptimized)
       "checkProgramEncodeBool flashAttn2Rdna3Optimized"
+    assertTrue (OpLean.High.checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3Verified.emitted)
+      "checkProgramEncodeBool multiWaveWmmaGemm128FastRdna3 emitted"
+    assertTrue (OpLean.High.checkProgramEncodeBool flashAttn2Rdna3Verified.emitted)
+      "checkProgramEncodeBool flashAttn2Rdna3 emitted"
     let cliCo1Bytes ← IO.FS.readBinFile cliCo1
     let layCo1 := OpLean.AMDGPU.computeElfCoLayout doubleBufWmmaGemmRdna3Verified.compiled.name 0 0
     assertEq (cliCo1Bytes.extract 0 4).toList [0x7F, 69, 76, 70] "ELF64 magic in emitted cli_wmma.co"
     assertTrue ((cliCo1Bytes.size > layCo1.rodataOff + 64)) "cli_wmma.co covers .rodata descriptor"
+
+/-- gfx1100 `.s` path: VMEM stores go to `VS_CNT` (`issueVs`), `s_waitcnt_vscnt null, imm` is
+honoured (`waitVscnt`), and the fixture is scoreboard-safe. -/
+def testRdna3AsmVscntFixture (repoRoot : System.FilePath) : IO Unit := do
+  let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+  IO.FS.withTempDir fun tmpDir => do
+    let asmPath := tmpDir / "rdna3_vscnt.s"
+    IO.FS.writeFile asmPath (String.intercalate "\n" [
+      ".amdgcn_target \"amdgcn-amd-amdhsa--gfx1100\"",
+      ".text",
+      ".globl rdna3_vscnt",
+      "rdna3_vscnt:",
+      "    global_load_b32 v1, v[2:3], off",
+      "    s_waitcnt vmcnt(0)",
+      "    global_store_b32 v[2:3], v1, off",
+      "    s_waitcnt_vscnt null, 0x0",
+      "    v_mov_b32 v1, 0",
+      "    s_endpgm",
+      "",
+      ".amdhsa_kernel rdna3_vscnt",
+      "    .amdhsa_group_segment_fixed_size 0",
+      "    .amdhsa_private_segment_fixed_size 0",
+      "    .amdhsa_next_free_vgpr 8",
+      "    .amdhsa_next_free_sgpr 16",
+      ".end_amdhsa_kernel",
+      ""])
+    let ir ← parseAmdgpuCfgAsm asmPath isaPath
+    assertEq ir.targetArch "gfx1100" "rdna3 .s fixture target arch"
+    let ops := ir.blocks.toList.flatMap (fun b => b.instrs.toList.map (·.sbOp))
+    assertTrue (ops.any fun op => match op with | .issueVs _ => true | _ => false)
+      "gfx1100 global_store_b32 classified as issueVs (VS_CNT)"
+    assertTrue (ops.any fun op => op == .waitVscnt 0)
+      "s_waitcnt_vscnt null, 0x0 classified as waitVscnt 0"
+    assertTrue (!(ops.any fun op => match op with | .issueVm _ [] true => true | _ => false))
+      "no gfx1100 store counted on VM_CNT"
+    let sol := solveCfgScoreboard ir
+    assertTrue sol.cfgSafe "rdna3 vscnt fixture cfgSafe"
+    assertTrue sol.cfgRegSafe "rdna3 vscnt fixture cfgRegSafe"
 
 def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_common_sha256_and_decode_core", testCommonAndSha256),
@@ -2028,7 +2078,8 @@ def allTests : List (String × (System.FilePath → IO Unit)) := [
   ("test_high_level_sem_and_audit_dsl_hl_live_lean", testHighLevelSemAndAuditDslHlLiveLean),
   ("test_autoverify_soundness_and_diagnostics", testAutoverifySoundnessAndDiagnostics),
   ("test_strong_ir_complexity_and_zero_touch_co_live_lean", testStrongIrComplexityAndZeroTouchCoLiveLean),
-  ("test_high_flagship_hopper_ptx_and_cli_live_lean", testHighFlagshipHopperPtxAndCliLiveLean)
+  ("test_high_flagship_hopper_ptx_and_cli_live_lean", testHighFlagshipHopperPtxAndCliLiveLean),
+  ("test_rdna3_asm_vscnt_fixture", testRdna3AsmVscntFixture)
 ]
 
 end OpLeanTool.Tests
@@ -2038,7 +2089,9 @@ def main (_args : List String) : IO UInt32 := do
   let tStart ← IO.monoMsNow
   let mut passed := 0
   let mut failed := 0
-  for (name, fn) in OpLeanTool.Tests.allTests do
+  -- Optional test-name filter: `oplean_test name1 name2 ...` runs only those tests.
+  let sel := OpLeanTool.Tests.allTests.filter (fun (n, _) => _args.isEmpty || _args.contains n)
+  for (name, fn) in sel do
     let t0 ← IO.monoMsNow
     try
       fn root

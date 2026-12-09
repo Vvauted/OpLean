@@ -990,7 +990,9 @@ def buildVerifiedKernel (k : GKernel) (minWaves : Nat) (postSync : AbsScoreboard
     (hLayout : checkLayoutSafeBool k.body = true)
     (hAbi : checkAbiValidBool k = true)
     (hReal : checkRealizableBool k minWaves = true)
-    (SpecProp : Prop) (specProof : SpecProp) : VerifiedKernel where
+    (SpecProp : Prop) (specProof : SpecProp)
+    (hEmit : gfx11EmitCheck (elideFallthrough (compileKernel k)) = true := by decide +kernel) :
+    VerifiedKernel where
   kernel := k
   postSync := postSync
   syncProof := checkSyncAuto_sound k.arch emptyAbs postSync k.body hSync
@@ -1002,5 +1004,6 @@ def buildVerifiedKernel (k : GKernel) (minWaves : Nat) (postSync : AbsScoreboard
   costProof := fun _ => GCostBound.of_eq rfl
   SpecProp := SpecProp
   specProof := specProof
+  emitProof := hEmit
 
 end OpLean.Lang

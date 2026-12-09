@@ -40,6 +40,8 @@ public import OpLean.AMDGPU.BinaryLifters
 public import OpLean.AMDGPU.BinaryPatch
 public import OpLean.AMDGPU.ScalarFeasibility
 public import OpLean.AMDGPU.LdsAudit
+public import OpLean.AMDGPU.Gfx11Hazards
+public import OpLean.AMDGPU.EncodeCheck
 public import OpLean.Lang.Core
 public import OpLean.Lang.CompileCore
 public import OpLean.Lang.Semantics
@@ -58,6 +60,7 @@ public import OpLean.Lang.WorkgroupSem
 public import OpLean.Lang.BarrierReduction
 public import OpLean.Lang.CompileSemSound
 public import OpLean.Lang.Verified
+public import OpLean.Lang.Gfx11Emit
 public import OpLean.Lang.Syntax
 public import OpLean.Lang.SymbolicExec.Word
 public import OpLean.Lang.SymbolicExec.BvFrame
