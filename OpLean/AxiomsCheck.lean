@@ -775,3 +775,16 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.Auto.Sched.lnSched9_auto
 #print axioms OpLean.High.Auto.Sched.lnSched10_auto
 #print axioms OpLean.High.Auto.Sched.lnSched11_auto
+#print axioms OpLean.High.Auto.foldl_add_le_self
+#print axioms OpLean.High.Auto.Sched.lnSched0_wf
+#print axioms OpLean.High.Auto.Sched.lnSched1_wf
+#print axioms OpLean.High.Auto.Sched.lnSched2_wf
+#print axioms OpLean.High.Auto.Sched.lnSched3_wf
+#print axioms OpLean.High.Auto.Sched.lnSched4_wf
+#print axioms OpLean.High.Auto.Sched.lnSched5_wf
+#print axioms OpLean.High.Auto.Sched.lnSched6_wf
+#print axioms OpLean.High.Auto.Sched.lnSched7_wf
+#print axioms OpLean.High.Auto.Sched.lnSched8_wf
+#print axioms OpLean.High.Auto.Sched.lnSched9_wf
+#print axioms OpLean.High.Auto.Sched.lnSched10_wf
+#print axioms OpLean.High.Auto.Sched.lnSched11_wf
