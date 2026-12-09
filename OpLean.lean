@@ -164,3 +164,4 @@ public import OpLean.High.Auto.Reproofs.GemmEpilogue
 public import OpLean.High.Auto.Reproofs.ScheduleVariants
 public import OpLean.Llm.Verified
 public import OpLean.Llm.Spec
+public import OpLean.High.InflightSingleWave
