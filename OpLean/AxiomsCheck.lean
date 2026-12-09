@@ -956,3 +956,27 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Llm.causalSoftmaxC8_opt_elfCo_vertical_sound
 #print axioms OpLean.Llm.wordAddr_lane_inj
 #print axioms OpLean.Llm.packBf16_den_spec
+
+-- Emitted-binary (`vk.emitted`) in-flight simulation & end-to-end soundness (`OpLean.High.InflightEmit`)
+#print axioms OpLean.Lang.gfx11FixHazards_inflightFtRun
+#print axioms OpLean.Lang.prologue_inflightFtRun
+#print axioms OpLean.Lang.gfx11EmitStage_inflightFtRun
+#print axioms OpLean.Lang.VerifiedKernel.emitted_inflightFtRun
+#print axioms OpLean.Lang.VerifiedKernel.emitted_inflightRun
+#print axioms OpLean.High.inflightFt_emitted_of_walkCert_vk
+#print axioms OpLean.High.inflightFt_emitted_of_lockTraceCert_vk
+#print axioms OpLean.High.lowerHKernel_emitted_inflightFt_of_check
+#print axioms OpLean.High.strongIR_wgMatrix_to_elfCo_emitted_inflight_sound
+#print axioms OpLean.High.gemm128Ablation2x4Hoisted1Deep_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128FastRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128ReluRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128ScaleRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128BiasAddRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128ScaleReluRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128AffineRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128AffineReluRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128Exp2Rdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128SquareRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.multiWaveWmmaGemm128ClampLowRdna3_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.gemm128Ablation1Deep_sched_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.gemm128Fast_sched_emitted_inflight_refines_hbm_bv

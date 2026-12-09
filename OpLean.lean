@@ -139,6 +139,7 @@ public import OpLean.High.InflightGeneric
 public import OpLean.High.InflightAuto
 public import OpLean.High.InflightCrossK
 public import OpLean.High.InflightGenericChecks
+public import OpLean.High.InflightEmit
 public import OpLean.High.SuiteAuto
 public import OpLean.High.SuiteNormReduce
 public import OpLean.High.SuiteTailCond
