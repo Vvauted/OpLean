@@ -502,14 +502,12 @@ private lemma mw64_wmma_frag_step
   · exact hAccPrev
   · exact hTotalNat
 
-/-- **Bit-exact 4-Wave `64×64×16` WMMA Double-Buffered GEMM End-to-End Theorem**:
-Proves under schedule-universal `BvWgExec` (all `4!` wave interleavings of 4 waves × 32 lanes):
-1. Every entry `(R, C)` inside the `64×64` CTA C-tile equals exact FP32 dot product over `K`.
-2. Every address outside the CTA's `64×64` C-tile preserves `hbmInit` unchanged. -/
-theorem multiWaveWmmaGemm64Rdna3_wg_refines_hbm
-    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
-    (hka : HKernelKernargMatches multiWaveWmmaGemm64Rdna3HK ptrs u32s kernarg)
-    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+/-- **Workgroup-Level `HWgMatrixExecWP` Specification for 4-Wave `64×64×16` WMMA GEMM**:
+Reusable across both barrier-epoch `BvWgExec` and asynchronous multi-queue `vk.emitted`
+`InflightFtRun`. -/
+theorem multiWaveWmmaGemm64Rdna3_execWP
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY : Nat)
     (Amat BmatT : Nat → Nat → Nat)
     (hA_lt : ∀ r k, r < 64 → k < 16 * (2 * (u32s 2).toNat + 1) → Amat (64 * wgY + r) k < 256)
     (hB_lt : ∀ c k, c < 64 → k < 16 * (2 * (u32s 2).toNat + 1) → BmatT (64 * wgX + c) k < 256)
@@ -528,19 +526,22 @@ theorem multiWaveWmmaGemm64Rdna3_wg_refines_hbm
     (hBoundB : 2 * ((64 * wgX + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN64 : 64 * wgX + 64 ≤ (u32s 1).toNat)
     (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32) :
-    ∃ stF : BvWorkgroupState 4 32,
-      BvWgExec multiWaveWmmaGemm64Rdna3Verified.compiled
-        (abiInitBvWorkgroupState 4 32 multiWaveWmmaGemm64Rdna3Verified.kernel.abi hbmInit kernarg
-          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
-      (∀ r c : Nat, r < 64 → c < 64 →
-        stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((64 * wgY + r) * (u32s 1).toNat + (64 * wgX + c)))) =
-          natToF32Bits
-            (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
-              Amat (64 * wgY + r) k.val * BmatT (64 * wgX + c) k.val)) ∧
-      (∀ a : BitVec 64,
+    HWgMatrixExecWP multiWaveWmmaGemm64Rdna3HK 4 multiWaveWmmaGemm64Rdna3HK.body
+      { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
+        loopIters := fun _ => 0#32,
+        loopLims := collectPipelinedLoopLims multiWaveWmmaGemm64Rdna3HK.u32Params u32s
+          multiWaveWmmaGemm64Rdna3HK.body (fun _ => 0#32),
+        vregs := fun _ _ _ => 0#32 }
+      (fun stF =>
         (∀ r c : Nat, r < 64 → c < 64 →
-          ptrs 2 + BitVec.ofNat 64 (4 * ((64 * wgY + r) * (u32s 1).toNat + (64 * wgX + c))) ≠ a) →
-        stF.hbm a = hbmInit a) := by
+          stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((64 * wgY + r) * (u32s 1).toNat + (64 * wgX + c)))) =
+            natToF32Bits
+              (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
+                Amat (64 * wgY + r) k.val * BmatT (64 * wgX + c) k.val)) ∧
+        (∀ a : BitVec 64,
+          (∀ r c : Nat, r < 64 → c < 64 →
+            ptrs 2 + BitVec.ofNat 64 (4 * ((64 * wgY + r) * (u32s 1).toNat + (64 * wgX + c))) ≠ a) →
+          stF.hbm a = hbmInit a)) := by
   set K := (u32s 0).toNat
   set N := (u32s 1).toNat
   set kh := (u32s 2).toNat
@@ -1102,16 +1103,12 @@ theorem multiWaveWmmaGemm64Rdna3_wg_refines_hbm
         (by rw [hW_pt, hS_pt, h4_pt, hL_pt]) (by rw [hW_u, hS_u, h4_u, hL_u])
         (by rw [hW_li, hS_li, h4_li, hL_li]) (by rw [hW_ll, hS_ll, h4_ll, hL_ll])
         (by rw [hW_lds]; exact hLdsNext) hAccW)
-  suffices hMainWP : HWgMatrixExecWP multiWaveWmmaGemm64Rdna3HK 4 multiWaveWmmaGemm64Rdna3HK.body
+  show HWgMatrixExecWP multiWaveWmmaGemm64Rdna3HK 4 multiWaveWmmaGemm64Rdna3HK.body
       { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
         loopIters := fun _ => 0#32,
         loopLims := collectPipelinedLoopLims multiWaveWmmaGemm64Rdna3HK.u32Params u32s
           multiWaveWmmaGemm64Rdna3HK.body (fun _ => 0#32),
-        vregs := fun _ _ _ => 0#32 } Q by
-    obtain ⟨stF, hExec, _, hHbmEq, _, _, hQF⟩ :=
-      lowerHKernel_wgMatrix_refines_bvWgExec_wp multiWaveWmmaGemm64Rdna3HK multiWaveWmmaGemm64Rdna3Verified
-        rfl multiWaveWmmaGemm64Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hMainWP
-    exact ⟨stF, hExec, hHbmEq ▸ hQF.1, fun a ha => hHbmEq ▸ hQF.2 a ha⟩
+        vregs := fun _ _ _ => 0#32 } Q
   dsimp only [multiWaveWmmaGemm64Rdna3HK]
   refine HWgMatrixExecWP.parGrid ?_
   refine wg_seq_let (HWgMatrixExecWP.tileZero acc00 _ rfl) ?_
@@ -1378,6 +1375,52 @@ theorem multiWaveWmmaGemm64Rdna3_wg_refines_hbm
           · exact hFromSub 1 0 (by decide) (by decide) w r c hr hc hR hC
           · exact hFromSub 1 1 (by decide) (by decide) w r c hr hc hR hC)
 
+/-- **Bit-exact 4-Wave `64×64×16` WMMA Double-Buffered GEMM End-to-End Theorem**:
+Proves under schedule-universal `BvWgExec` (all `4!` wave interleavings of 4 waves × 32 lanes):
+1. Every entry `(R, C)` inside the `64×64` CTA C-tile equals exact FP32 dot product over `K`.
+2. Every address outside the CTA's `64×64` C-tile preserves `hbmInit` unchanged. -/
+theorem multiWaveWmmaGemm64Rdna3_wg_refines_hbm
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches multiWaveWmmaGemm64Rdna3HK ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    (Amat BmatT : Nat → Nat → Nat)
+    (hA_lt : ∀ r k, r < 64 → k < 16 * (2 * (u32s 2).toNat + 1) → Amat (64 * wgY + r) k < 256)
+    (hB_lt : ∀ c k, c < 64 → k < 16 * (2 * (u32s 2).toNat + 1) → BmatT (64 * wgX + c) k < 256)
+    (hInitA : ∀ r j, r < 64 → 2 * j < 16 * (2 * (u32s 2).toNat + 1) →
+      hbmInit (ptrs 0 + BitVec.ofNat 64 (2 * ((64 * wgY + r) * (u32s 0).toNat + 2 * j))) =
+        packBf16Pair (natToBf16Bits (Amat (64 * wgY + r) (2 * j)))
+                     (natToBf16Bits (Amat (64 * wgY + r) (2 * j + 1))))
+    (hInitB : ∀ c j, c < 64 → 2 * j < 16 * (2 * (u32s 2).toNat + 1) →
+      hbmInit (ptrs 1 + BitVec.ofNat 64 (2 * ((64 * wgX + c) * (u32s 0).toNat + 2 * j))) =
+        packBf16Pair (natToBf16Bits (BmatT (64 * wgX + c) (2 * j)))
+                     (natToBf16Bits (BmatT (64 * wgX + c) (2 * j + 1))))
+    (hTotLt : ∀ r c, r < 64 → c < 64 →
+      (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
+        Amat (64 * wgY + r) k.val * BmatT (64 * wgX + c) k.val) < 2 ^ 24)
+    (hBoundA : 2 * ((64 * wgY + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
+    (hBoundB : 2 * ((64 * wgX + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
+    (hN64 : 64 * wgX + 64 ≤ (u32s 1).toNat)
+    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32) :
+    ∃ stF : BvWorkgroupState 4 32,
+      BvWgExec multiWaveWmmaGemm64Rdna3Verified.compiled
+        (abiInitBvWorkgroupState 4 32 multiWaveWmmaGemm64Rdna3Verified.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      (∀ r c : Nat, r < 64 → c < 64 →
+        stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((64 * wgY + r) * (u32s 1).toNat + (64 * wgX + c)))) =
+          natToF32Bits
+            (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
+              Amat (64 * wgY + r) k.val * BmatT (64 * wgX + c) k.val)) ∧
+      (∀ a : BitVec 64,
+        (∀ r c : Nat, r < 64 → c < 64 →
+          ptrs 2 + BitVec.ofNat 64 (4 * ((64 * wgY + r) * (u32s 1).toNat + (64 * wgX + c))) ≠ a) →
+        stF.hbm a = hbmInit a) := by
+  obtain ⟨stF, hExec, _, hHbmEq, _, _, hQF⟩ :=
+    lowerHKernel_wgMatrix_refines_bvWgExec_wp multiWaveWmmaGemm64Rdna3HK multiWaveWmmaGemm64Rdna3Verified
+      rfl multiWaveWmmaGemm64Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+      (multiWaveWmmaGemm64Rdna3_execWP ptrs u32s hbmInit wgX wgY Amat BmatT hA_lt hB_lt
+        hInitA hInitB hTotLt hBoundA hBoundB hN64 hBoundC)
+  exact ⟨stF, hExec, hHbmEq ▸ hQF.1, fun a ha => hHbmEq ▸ hQF.2 a ha⟩
+
 -- ===========================================================================
 -- 3. Bit-Exact End-to-End HBM Refinement (`128×128×16` 8-Wave GEMM)
 -- ===========================================================================
@@ -1480,14 +1523,12 @@ private lemma mw128_wmma_frag_step
   · exact hAccPrev
   · exact hTotalNat
 
-/-- **Bit-exact 8-Wave `128×128×16` WMMA Double-Buffered GEMM End-to-End Theorem**:
-Proves under schedule-universal `BvWgExec` (all `8!` wave interleavings of 8 waves × 32 lanes):
-1. Every entry `(R, C)` inside the `128×128` CTA C-tile equals exact FP32 dot product over `K`.
-2. Every address outside the CTA's `128×128` C-tile preserves `hbmInit` unchanged. -/
-theorem multiWaveWmmaGemm128Rdna3_wg_refines_hbm
-    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
-    (hka : HKernelKernargMatches multiWaveWmmaGemm128Rdna3HK ptrs u32s kernarg)
-    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+/-- **Workgroup-Level `HWgMatrixExecWP` Specification for 8-Wave `128×128×16` WMMA GEMM**:
+Reusable across both barrier-epoch `BvWgExec` and asynchronous multi-queue `vk.emitted`
+`InflightFtRun`. -/
+theorem multiWaveWmmaGemm128Rdna3_execWP
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY : Nat)
     (Amat BmatT : Nat → Nat → Nat)
     (hA_lt : ∀ r k, r < 128 → k < 16 * (2 * (u32s 2).toNat + 1) → Amat (128 * wgY + r) k < 256)
     (hB_lt : ∀ c k, c < 128 → k < 16 * (2 * (u32s 2).toNat + 1) → BmatT (128 * wgX + c) k < 256)
@@ -1506,19 +1547,22 @@ theorem multiWaveWmmaGemm128Rdna3_wg_refines_hbm
     (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
     (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32) :
-    ∃ stF : BvWorkgroupState 8 32,
-      BvWgExec multiWaveWmmaGemm128Rdna3Verified.compiled
-        (abiInitBvWorkgroupState 8 32 multiWaveWmmaGemm128Rdna3Verified.kernel.abi hbmInit kernarg
-          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
-      (∀ r c : Nat, r < 128 → c < 128 →
-        stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
-          natToF32Bits
-            (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
-              Amat (128 * wgY + r) k.val * BmatT (128 * wgX + c) k.val)) ∧
-      (∀ a : BitVec 64,
+    HWgMatrixExecWP multiWaveWmmaGemm128Rdna3HK 8 multiWaveWmmaGemm128Rdna3HK.body
+      { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
+        loopIters := fun _ => 0#32,
+        loopLims := collectPipelinedLoopLims multiWaveWmmaGemm128Rdna3HK.u32Params u32s
+          multiWaveWmmaGemm128Rdna3HK.body (fun _ => 0#32),
+        vregs := fun _ _ _ => 0#32 }
+      (fun stF =>
         (∀ r c : Nat, r < 128 → c < 128 →
-          ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
-        stF.hbm a = hbmInit a) := by
+          stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
+            natToF32Bits
+              (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
+                Amat (128 * wgY + r) k.val * BmatT (128 * wgX + c) k.val)) ∧
+        (∀ a : BitVec 64,
+          (∀ r c : Nat, r < 128 → c < 128 →
+            ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
+          stF.hbm a = hbmInit a)) := by
   set K := (u32s 0).toNat
   set N := (u32s 1).toNat
   set kh := (u32s 2).toNat
@@ -2155,16 +2199,12 @@ theorem multiWaveWmmaGemm128Rdna3_wg_refines_hbm
   let PostLoop (stE : HWgMatrixState 8) : Prop :=
     stE.hbm = hbmInit ∧ stE.wgX = wgX ∧ stE.wgY = wgY ∧
     stE.ptrs = ptrs ∧ stE.u32s = u32s ∧ AccInv (2 * kh + 1) stE
-  suffices hMainWP : HWgMatrixExecWP multiWaveWmmaGemm128Rdna3HK 8 multiWaveWmmaGemm128Rdna3HK.body
+  show HWgMatrixExecWP multiWaveWmmaGemm128Rdna3HK 8 multiWaveWmmaGemm128Rdna3HK.body
       { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
         loopIters := fun _ => 0#32,
         loopLims := collectPipelinedLoopLims multiWaveWmmaGemm128Rdna3HK.u32Params u32s
           multiWaveWmmaGemm128Rdna3HK.body (fun _ => 0#32),
-        vregs := fun _ _ _ => 0#32 } Q by
-    obtain ⟨stF, hExec, _, hHbmEq, _, _, hQF⟩ :=
-      lowerHKernel_wgMatrix_refines_bvWgExec_wp multiWaveWmmaGemm128Rdna3HK multiWaveWmmaGemm128Rdna3Verified
-        rfl multiWaveWmmaGemm128Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hMainWP
-    exact ⟨stF, hExec, hHbmEq ▸ hQF.1, fun a ha => hHbmEq ▸ hQF.2 a ha⟩
+        vregs := fun _ _ _ => 0#32 } Q
   dsimp only [multiWaveWmmaGemm128Rdna3HK]
   refine HWgMatrixExecWP.parGrid ?_
   refine wg_seq_let (HWgMatrixExecWP.tileZero acc00 _ rfl) ?_
@@ -2439,5 +2479,51 @@ theorem multiWaveWmmaGemm128Rdna3_wg_refines_hbm
           rcases hW with ⟨sr, hsr, sc, hsc, _, w, r, hr, c, hc, hR, hC⟩ | ⟨w, r, c, hr, hc, hR, hC⟩
           · exact hFromSub sr sc hsr hsc w r c hr hc hR hC
           · exact hFromSub 3 1 (by decide) (by decide) w r c hr hc hR hC)
+
+/-- **Bit-exact 8-Wave `128×128×16` WMMA Double-Buffered GEMM End-to-End Theorem**:
+Proves under schedule-universal `BvWgExec` (all `8!` wave interleavings of 8 waves × 32 lanes):
+1. Every entry `(R, C)` inside the `128×128` CTA C-tile equals exact FP32 dot product over `K`.
+2. Every address outside the CTA's `128×128` C-tile preserves `hbmInit` unchanged. -/
+theorem multiWaveWmmaGemm128Rdna3_wg_refines_hbm
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches multiWaveWmmaGemm128Rdna3HK ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    (Amat BmatT : Nat → Nat → Nat)
+    (hA_lt : ∀ r k, r < 128 → k < 16 * (2 * (u32s 2).toNat + 1) → Amat (128 * wgY + r) k < 256)
+    (hB_lt : ∀ c k, c < 128 → k < 16 * (2 * (u32s 2).toNat + 1) → BmatT (128 * wgX + c) k < 256)
+    (hInitA : ∀ r j, r < 128 → 2 * j < 16 * (2 * (u32s 2).toNat + 1) →
+      hbmInit (ptrs 0 + BitVec.ofNat 64 (2 * ((128 * wgY + r) * (u32s 0).toNat + 2 * j))) =
+        packBf16Pair (natToBf16Bits (Amat (128 * wgY + r) (2 * j)))
+                     (natToBf16Bits (Amat (128 * wgY + r) (2 * j + 1))))
+    (hInitB : ∀ c j, c < 128 → 2 * j < 16 * (2 * (u32s 2).toNat + 1) →
+      hbmInit (ptrs 1 + BitVec.ofNat 64 (2 * ((128 * wgX + c) * (u32s 0).toNat + 2 * j))) =
+        packBf16Pair (natToBf16Bits (BmatT (128 * wgX + c) (2 * j)))
+                     (natToBf16Bits (BmatT (128 * wgX + c) (2 * j + 1))))
+    (hTotLt : ∀ r c, r < 128 → c < 128 →
+      (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
+        Amat (128 * wgY + r) k.val * BmatT (128 * wgX + c) k.val) < 2 ^ 24)
+    (hBoundA : 2 * ((128 * wgY + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
+    (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
+    (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
+    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32) :
+    ∃ stF : BvWorkgroupState 8 32,
+      BvWgExec multiWaveWmmaGemm128Rdna3Verified.compiled
+        (abiInitBvWorkgroupState 8 32 multiWaveWmmaGemm128Rdna3Verified.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      (∀ r c : Nat, r < 128 → c < 128 →
+        stF.hbm (ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c)))) =
+          natToF32Bits
+            (∑ k : Fin (16 * (2 * (u32s 2).toNat + 1)),
+              Amat (128 * wgY + r) k.val * BmatT (128 * wgX + c) k.val)) ∧
+      (∀ a : BitVec 64,
+        (∀ r c : Nat, r < 128 → c < 128 →
+          ptrs 2 + BitVec.ofNat 64 (4 * ((128 * wgY + r) * (u32s 1).toNat + (128 * wgX + c))) ≠ a) →
+        stF.hbm a = hbmInit a) := by
+  obtain ⟨stF, hExec, _, hHbmEq, _, _, hQF⟩ :=
+    lowerHKernel_wgMatrix_refines_bvWgExec_wp multiWaveWmmaGemm128Rdna3HK multiWaveWmmaGemm128Rdna3Verified
+      rfl multiWaveWmmaGemm128Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+      (multiWaveWmmaGemm128Rdna3_execWP ptrs u32s hbmInit wgX wgY Amat BmatT hA_lt hB_lt
+        hInitA hInitB hTotLt hBoundA hBoundB hN128 hBoundC)
+  exact ⟨stF, hExec, hHbmEq ▸ hQF.1, fun a ha => hHbmEq ▸ hQF.2 a ha⟩
 
 end OpLean.High

@@ -1050,3 +1050,21 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.Suite.wg4WaveCondReduceU32Rdna3_emitted_inflight_refines_hbm
 #print axioms OpLean.High.Suite.wg8WaveSumReduceU32Rdna3_emitted_inflight_refines_hbm
 #print axioms OpLean.High.Suite.wg8WaveCondDotOrSumFp32Rdna3_emitted_inflight_refines_hbm
+
+-- Cooperative-matrix & FlashAttention-2 (`vk.emitted`) in-flight coverage (`OpLean.High.AsyncLoweringG`, `OpLean.High.InflightMatrixKernels`)
+#print axioms OpLean.High.HStmt.asyncOkG_traced
+#print axioms OpLean.High.lowerHKernelRaw_trace_drfG
+#print axioms OpLean.High.lockTraceCert_of_asyncCheckG
+#print axioms OpLean.High.HKernel.cfgAsyncCheckG_gkernelInflightCheck
+#print axioms OpLean.High.lowerHKernel_emitted_inflightFt_of_checkG
+#print axioms OpLean.High.CrossCertsU.multiWaveWmmaGemm64Rdna3_crossCheck
+#print axioms OpLean.High.CrossCertsU.multiWaveWmmaGemm128Rdna3_crossCheck
+#print axioms OpLean.High.CrossCertsU.gemm128Ablation2x4Unhoisted_crossCheck
+#print axioms OpLean.High.CrossCertsU.flashAttn2Rdna3_crossCheck
+#print axioms OpLean.High.gemm64_storeBounds
+#print axioms OpLean.High.mw128_storeBounds
+#print axioms OpLean.High.fa2_storeBounds
+#print axioms OpLean.High.multiWaveWmmaGemm64Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.multiWaveWmmaGemm128Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.gemm128Ablation2x4Unhoisted_emitted_inflight_refines_hbm_bv
+#print axioms OpLean.High.flashAttn2Rdna3_emitted_inflight_refines_hbm_bv

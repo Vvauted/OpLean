@@ -169,3 +169,9 @@ public import OpLean.High.InflightSingleWave
 public import OpLean.High.LaneAsyncDefs
 public import OpLean.High.LaneAsync
 public import OpLean.High.InflightScalarWg
+public import OpLean.High.AsyncLeavesU
+public import OpLean.High.AsyncLoweringG
+public import OpLean.High.InflightCrossCertsU
+public import OpLean.High.InflightCrossCertUnhoist
+public import OpLean.High.InflightCrossCertFa2
+public import OpLean.High.InflightMatrixKernels

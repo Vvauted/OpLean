@@ -1643,16 +1643,12 @@ private lemma fa2KvLoopBody_wp {hbmInit ptrQ ptrK ptrVT wgX wgY kvTiles Qmat Kma
 -- ===========================================================================
 
 set_option maxHeartbeats 800000 in
-/-- **Bit-Exact End-to-End Refinement Theorem for `flashAttn2Rdna3Verified`**:
-Under schedule-universal `BvWgExec` (all `4!` wave interleavings of 4 Wave32 warps) for arbitrary
-`BitVec 16` input tensors `Qmat`, `Kmat`, `VTmat` and arbitrary `scaleLog2e : BitVec 32`, every
-output dword `(r, c)` inside this CTA's `64×64` tile of `O` equals the exact multi-pass base-2
-FlashAttention-2 specification `fa2FinalOut` across all `kvTiles` KV blocks, and every HBM dword
-outside that tile preserves `hbmInit` unchanged. -/
-theorem flashAttn2Rdna3_wg_refines_hbm_bv
-    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
-    (hka : HKernelKernargMatches flashAttn2Rdna3HK ptrs u32s kernarg)
-    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+/-- **Workgroup-Level `HWgMatrixExecWP` Specification for FlashAttention-2 (`64×64` CTA, 4 Waves)**:
+Reusable across both barrier-epoch `BvWgExec` and asynchronous multi-queue `vk.emitted`
+`InflightFtRun`. -/
+theorem flashAttn2Rdna3_execWP
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY : Nat)
     (Qmat Kmat VTmat : Nat → Nat → BitVec 16)
     (hN : (u32s 0).toNat = 64 * (u32s 2).toNat)
     (hD : (u32s 1).toNat = 64)
@@ -1673,17 +1669,19 @@ theorem flashAttn2Rdna3_wg_refines_hbm_bv
     (hBoundK : 2 * ((64 * (wgX * (u32s 2).toNat + (u32s 2).toNat) + 64) * 64 + 64) < 2 ^ 32)
     (hBoundVT : 2 * ((64 * wgX + 64) * (64 * (u32s 2).toNat) + (64 * (u32s 2).toNat + 16)) < 2 ^ 32)
     (hBoundO : 4 * ((64 * (wgX * (u32s 2).toNat + wgY) + 64) * 64 + 64) < 2 ^ 32) :
-    ∃ stF : BvWorkgroupState 4 32,
-      BvWgExec flashAttn2Rdna3Verified.compiled
-        (abiInitBvWorkgroupState 4 32 flashAttn2Rdna3Verified.kernel.abi hbmInit kernarg
-          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
-      (∀ r c : Nat, r < 64 → c < 64 →
-        stF.hbm (ptrs 3 + BitVec.ofNat 64 (4 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + c))) =
-          fa2FinalOut Qmat Kmat VTmat (u32s 3) wgX wgY (u32s 2).toNat r c) ∧
-      (∀ a : BitVec 64,
+    HWgMatrixExecWP flashAttn2Rdna3HK 4 flashAttn2Rdna3HK.body
+      { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
+        loopIters := fun _ => 0#32,
+        loopLims := collectPipelinedLoopLims flashAttn2Rdna3HK.u32Params u32s flashAttn2Rdna3HK.body (fun _ => 0#32),
+        vregs := fun _ _ _ => 0#32 }
+      (fun stF =>
         (∀ r c : Nat, r < 64 → c < 64 →
-          ptrs 3 + BitVec.ofNat 64 (4 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + c)) ≠ a) →
-        stF.hbm a = hbmInit a) := by
+          stF.hbm (ptrs 3 + BitVec.ofNat 64 (4 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + c))) =
+            fa2FinalOut Qmat Kmat VTmat (u32s 3) wgX wgY (u32s 2).toNat r c) ∧
+        (∀ a : BitVec 64,
+          (∀ r c : Nat, r < 64 → c < 64 →
+            ptrs 3 + BitVec.ofNat 64 (4 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + c)) ≠ a) →
+          stF.hbm a = hbmInit a)) := by
   set kvTiles := (u32s 2).toNat
   set scaleLog2e := u32s 3
   have hkvLt : kvTiles < 2 ^ 32 := BitVec.isLt (u32s 2)
@@ -1774,10 +1772,54 @@ theorem flashAttn2Rdna3_wg_refines_hbm_bv
         (congrArg BitVec.toNat (congrFun hU 0) |>.trans hN)
         (congrArg BitVec.toNat (congrFun hU 1) |>.trans hD) hFaN)
         (fun stF ⟨hW, hF⟩ => ⟨fun r c hr hc => by simpa [Nat.add_sub_cancel_left] using hW r c hr hc, hF⟩)⟩
+  exact hExecWP
+
+/-- **End-to-End 4-Wave RDNA3 FlashAttention-2 HBM Refinement Theorem**:
+Under every wave interleaving of `BvWgExec` over `4 × 32 = 128` lanes, the compiled kernel
+`flashAttn2Rdna3Verified` terminates and writes the `64 × 64` output tile `O` matching the exact
+FlashAttention-2 specification `fa2FinalOut` across all `kvTiles` KV blocks, and every HBM dword
+outside that tile preserves `hbmInit` unchanged. -/
+theorem flashAttn2Rdna3_wg_refines_hbm_bv
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches flashAttn2Rdna3HK ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    (Qmat Kmat VTmat : Nat → Nat → BitVec 16)
+    (hN : (u32s 0).toNat = 64 * (u32s 2).toNat)
+    (hD : (u32s 1).toNat = 64)
+    (hInitQ : ∀ r j, r < 64 → 2 * j < 64 →
+      hbmInit (ptrs 0 + BitVec.ofNat 64 (2 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + 2 * j))) =
+        packBf16Pair (Qmat (64 * (wgX * (u32s 2).toNat + wgY) + r) (2 * j))
+                     (Qmat (64 * (wgX * (u32s 2).toNat + wgY) + r) (2 * j + 1)))
+    (hInitK : ∀ kvIdx r j, kvIdx < (u32s 2).toNat → r < 64 → 2 * j < 64 →
+      hbmInit (ptrs 1 + BitVec.ofNat 64 (2 * ((64 * (wgX * (u32s 2).toNat + kvIdx) + r) * 64 + 2 * j))) =
+        packBf16Pair (Kmat (64 * (wgX * (u32s 2).toNat + kvIdx) + r) (2 * j))
+                     (Kmat (64 * (wgX * (u32s 2).toNat + kvIdx) + r) (2 * j + 1)))
+    (hInitVT : ∀ dCol kvIdx j, dCol < 64 → kvIdx < (u32s 2).toNat →
+        64 * kvIdx ≤ 2 * j → 2 * j < 64 * kvIdx + 64 →
+      hbmInit (ptrs 2 + BitVec.ofNat 64 (2 * ((64 * wgX + dCol) * (64 * (u32s 2).toNat) + 2 * j))) =
+        packBf16Pair (VTmat (64 * wgX + dCol) (2 * j))
+                     (VTmat (64 * wgX + dCol) (2 * j + 1)))
+    (hBoundQ : 2 * ((64 * (wgX * (u32s 2).toNat + wgY) + 64) * 64 + 64) < 2 ^ 32)
+    (hBoundK : 2 * ((64 * (wgX * (u32s 2).toNat + (u32s 2).toNat) + 64) * 64 + 64) < 2 ^ 32)
+    (hBoundVT : 2 * ((64 * wgX + 64) * (64 * (u32s 2).toNat) + (64 * (u32s 2).toNat + 16)) < 2 ^ 32)
+    (hBoundO : 4 * ((64 * (wgX * (u32s 2).toNat + wgY) + 64) * 64 + 64) < 2 ^ 32) :
+    ∃ stF : BvWorkgroupState 4 32,
+      BvWgExec flashAttn2Rdna3Verified.compiled
+        (abiInitBvWorkgroupState 4 32 flashAttn2Rdna3Verified.kernel.abi hbmInit kernarg
+          (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
+      (∀ r c : Nat, r < 64 → c < 64 →
+        stF.hbm (ptrs 3 + BitVec.ofNat 64 (4 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + c))) =
+          fa2FinalOut Qmat Kmat VTmat (u32s 3) wgX wgY (u32s 2).toNat r c) ∧
+      (∀ a : BitVec 64,
+        (∀ r c : Nat, r < 64 → c < 64 →
+          ptrs 3 + BitVec.ofNat 64 (4 * ((64 * (wgX * (u32s 2).toNat + wgY) + r) * 64 + c)) ≠ a) →
+        stF.hbm a = hbmInit a) := by
   obtain ⟨stF, hWg, _, hHbmEq, _, _, hQ⟩ :=
     lowerHKernel_wgMatrix_refines_bvWgExec_wp flashAttn2Rdna3HK
       flashAttn2Rdna3Verified rfl flashAttn2Rdna3_wf
-      ptrs u32s kernarg hka hbmInit wgX wgY wgZ hExecWP
+      ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+      (flashAttn2Rdna3_execWP ptrs u32s hbmInit wgX wgY Qmat Kmat VTmat hN hD
+        hInitQ hInitK hInitVT hBoundQ hBoundK hBoundVT hBoundO)
   exact ⟨stF, hWg,
     fun r c hr hc => by rw [hHbmEq]; exact hQ.1 r c hr hc,
     fun a ha => by rw [hHbmEq]; exact hQ.2 a ha⟩
