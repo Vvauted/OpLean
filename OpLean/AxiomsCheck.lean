@@ -1024,3 +1024,29 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Llm.causalSoftmaxC4_emitted_inflight_functional
 #print axioms OpLean.Llm.causalSoftmaxC8_gInflightCheck
 #print axioms OpLean.Llm.causalSoftmaxC8_emitted_inflight_functional
+
+-- Multi-wave scalar & butterfly-reduction (`vk.emitted`) in-flight coverage (`OpLean.High.LaneAsync`, `OpLean.High.InflightScalarWg`)
+#print axioms OpLean.High.lowerHKernel_wg_bvWgGStmtWP
+#print axioms OpLean.High.TraceTaggedS.drf
+#print axioms OpLean.High.lowerHKernelRaw_scalar_trace_drf
+#print axioms OpLean.High.lockTraceCert_of_scalar_wp
+#print axioms OpLean.High.lockTraceCert_of_wg
+#print axioms OpLean.High.lowerHKernel_scalar_emitted_inflightFt
+#print axioms OpLean.High.Auto.symWg_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Auto.symWg_emitted_inflight_refines_hbm_single
+#print axioms OpLean.High.Examples.multiWaveFmaReduceRdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.expSumNorm64Wg2Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.expSumNorm128Wg4Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.rmsVarNorm64Wg2Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.rmsVarNorm128Wg4Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.layerNormCore64Wg2Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.residualRmsVarNorm64Wg2Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.l2EnergyNorm256Wg8Fp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg2WaveAddU32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg4WaveBiasReluFp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg8WaveAxpyFp32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg2WaveSumReduceU32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg4WaveDotReduceU32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg4WaveCondReduceU32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg8WaveSumReduceU32Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.Suite.wg8WaveCondDotOrSumFp32Rdna3_emitted_inflight_refines_hbm

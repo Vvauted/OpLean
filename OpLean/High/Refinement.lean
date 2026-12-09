@@ -5323,6 +5323,38 @@ private lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
       · simpa [hstF, tree, stg, initFn, hCtaEq] using hmF
       · simpa [hstF, tree, stg, initFn, Nat.max_eq_right hStgPos1] using hQ
 
+/-- **`StrongIR` → `BvWgGStmtWP (lowerHKernel hk).body` bridge**:
+Given a high-level `HWgExec hk NW W 0 hk.body initHst Q` proof, produces the structured
+`BvWgGStmtWP (lowerHKernel hk).body` derivation directly (before collapsing to `BvWgExec`). -/
+theorem lowerHKernel_wg_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
+    (hwf : hk.wfForRefinement NW W = true)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches hk ptrs u32s kernarg)
+    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat)
+    (hBound : 4 * (wgX * (NW * W) + NW * W) < 2 ^ 32)
+    {Q : HWgState NW W → Prop}
+    (hExec : HWgExec hk NW W 0 hk.body
+      { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, ptrs := ptrs, u32s := u32s,
+        tregs := fun _ _ _ => 0#32 } Q) :
+    BvWgGStmtWP (lowerHKernel hk).body
+      (abiInitBvWorkgroupState NW W (buildAbiConfig hk) hbmInit kernarg
+        (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ))
+      (fun bvF => ∃ hstF : HWgState NW W, HWgMatchesBv hk NW W ptrs u32s hstF bvF ∧ Q hstF) := by
+  have hwf' := hwf
+  simp only [HKernel.wfForRefinement, Bool.and_eq_true] at hwf'
+  have hNoHo : hk.hoistMatrixAddrs = none := Option.isNone_iff_eq_none.mp hwf'.2
+  let initBv := abiInitBvWorkgroupState NW W (buildAbiConfig hk) hbmInit kernarg
+    (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)
+  have hAbiWP := abi_init_wg_prologue hk hwf ptrs u32s kernarg hka hbmInit wgX wgY wgZ
+  have hRawWP : BvWgGStmtWP (lowerHKernelRaw hk) initBv
+      (fun bvF => ∃ hstF, HWgMatchesBv hk NW W ptrs u32s hstF bvF ∧ hstF.wgX = wgX ∧ Q hstF) := by
+    unfold lowerHKernelRaw
+    rw [hNoHo]
+    exact .seq _ _ hAbiWP (fun bv1 hm1 =>
+      lowerHStmtRawAux_refines_bvWgGStmtWP hk ptrs u32s hwf hwf'.1.2 hBound hExec bv1 hm1)
+  exact .mono (insertAutoSync_preserves_bvWgExec hk.arch hRawWP)
+    (fun _ ⟨hstF, hmF, _, hqF⟩ => ⟨hstF, hmF, hqF⟩)
+
 /-- **Automated Schedule-Universal Multi-Wave Compiler Refinement (`BvWgExec`)**:
 Given ONLY a high-level `HWgExec hk NW W 0 hk.body initHst Q` proof in `StrongIR`, automatically
 proves that compiled ELF64 machine execution (`BvWgExec (compileKernel (lowerHKernel hk))`) satisfies

@@ -5,7 +5,7 @@ Released under Apache 2.0 license.
 
 module
 
-public import OpLean.High.InflightEmit
+public import OpLean.High.InflightEmitCore
 public import OpLean.High.InflightGenericChecks
 public import OpLean.High.Auto.Reproofs.WordExamples
 public import OpLean.High.Auto.Reproofs.WordSuiteNormReduce

@@ -139,6 +139,7 @@ public import OpLean.High.InflightGeneric
 public import OpLean.High.InflightAuto
 public import OpLean.High.InflightCrossK
 public import OpLean.High.InflightGenericChecks
+public import OpLean.High.InflightEmitCore
 public import OpLean.High.InflightEmit
 public import OpLean.High.SuiteAuto
 public import OpLean.High.SuiteNormReduce
@@ -165,3 +166,6 @@ public import OpLean.High.Auto.Reproofs.ScheduleVariants
 public import OpLean.Llm.Verified
 public import OpLean.Llm.Spec
 public import OpLean.High.InflightSingleWave
+public import OpLean.High.LaneAsyncDefs
+public import OpLean.High.LaneAsync
+public import OpLean.High.InflightScalarWg
