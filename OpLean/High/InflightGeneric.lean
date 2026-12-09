@@ -26,9 +26,10 @@ The kernel-independent part of the in-flight theorems, over any compiled `GKerne
   lock-step walk of the CFG is race free (`DrfAlongLockstep`) and ends in `MProg.lockRun tr st₀`;
 * `LockTraceCert k st₀ P`: a structured trace of `k.body` from `st₀`, race free along its lock-step
   run, whose lock-step final state satisfies `P` (the kernel-specific input);
-* `GKernel.inflightCheck k NW`: the program-level side conditions (control purity,
-  `progInflightWf`, and for `NW ≠ 1` the cross-barrier check `crossOk` (`crossCheck`, or the
-  path-sensitive `crossCheckK`) and the WGP-mode coherence check `wgpOk`);
+* `GKernel.inflightCheck k NW W`: the program-level side conditions (control purity,
+  `progInflightWf`, for `NW ≠ 1` the cross-barrier check `crossOk` (`crossCheck`, or the
+  path-sensitive `crossCheckK`) and the WGP-mode coherence check `wgpOk`, and `launchOk NW W`:
+  the kernel's wave size is `W` and its required workgroup size is `(NW * W, 1, 1)`);
 * `WalkCert prog st₀ P`: every lock-step walk of the CFG is race free and ends in a state
   satisfying `P` (wave-size generic); `walkCert_of_lockTraceCert`, `walkCert_one`;
   `inflight_of_walkCert`, `inflightFt_of_walkCert`, `inflightFt_of_walkCert_vk`: the in-flight
@@ -305,58 +306,86 @@ theorem wgpOk_sound {NW W : Nat} {prog : Cdna3Program} (hc : wgpOk prog = true)
 theorem wgpOk_of_tail {prog : Cdna3Program} (h : wgpTailCheck prog = true) : wgpOk prog = true := by
   simp [wgpOk, h]
 
+/-- The launch the in-flight theorems speak about is the kernel's real launch: the wave size `W`
+is the kernel's `wavefrontSize`, and `NW` waves of `W` lanes fill its one-dimensional required
+workgroup size (`reqdWorkgroupSize = (NW * W, 1, 1)`). Without it `NW` and `W` would be free
+parameters, and a theorem for one wave could be stated for a kernel launched with several. -/
+def GKernel.launchOk (k : GKernel) (NW W : Nat) : Bool :=
+  decide (k.wavefrontSize = W ∧ NW * W = k.abi.reqdWorkgroupSize.1 ∧
+    k.abi.reqdWorkgroupSize.2 = (1, 1))
+
 /-- Program-level side conditions of the in-flight theorems, on the compiled program of a
-`GKernel` (no `HKernel` structure): at least one wave; control purity of the compiled program and
-of the kernel body (the condition flag is written only by compiled loop headers);
-`progInflightWf`; and, for more than one wave, the cross-barrier checker `crossOk` (`crossCheck`,
-or else the path-sensitive `crossCheckK` of `OpLean.High.InflightCrossK`) and the
-WGP-mode hardware-coherence condition `wgpOk` (see `HKernel.inflightCheck` and
-`OpLean.Lang.InflightWgp`). Both multi-wave conditions concern pairs of distinct waves: with one
-wave there is no other wave to race with, and no other CU whose L0 could hold a stale line (a
-wave's own store/load pairs are ordered by its own cache path), so neither is required. -/
-def GKernel.inflightCheck (k : GKernel) (NW : Nat) : Bool :=
+`GKernel` (no `HKernel` structure), for a launch of `NW` waves of `W` lanes: at least one wave;
+control purity of the compiled program and of the kernel body (the condition flag is written only
+by compiled loop headers); `progInflightWf`; for more than one wave, the cross-barrier checker
+`crossOk` (`crossCheck`, or else the path-sensitive `crossCheckK` of
+`OpLean.High.InflightCrossK`) and the WGP-mode hardware-coherence condition `wgpOk` (see
+`HKernel.inflightCheck` and `OpLean.Lang.InflightWgp`); and `launchOk NW W` (the launch is the
+kernel's own).
+
+`crossOk` is needed by the proofs only for several waves: with one wave there is no pair of
+distinct waves (`drfInflight_one`). `wgpOk` is not used by any proof; it delimits the programs for
+which the coherent-HBM model of the in-flight semantics is faithful to WGP-mode hardware. Not
+requiring it for one wave is a **modelling assumption**, not a theorem: a single wave's vector
+memory operations go through one CU's L0 cache, so a wave's own global store is visible to its
+own later global load of the same address (the stale-L0 hazard `wgpCoherentOk` excludes needs a
+store by a wave on the other CU of the WGP). -/
+def GKernel.inflightCheck (k : GKernel) (NW W : Nat) : Bool :=
   decide (0 < NW) && (compileKernel k).ctrlPure &&
     k.body.checkAll instrCtrlPure (fun _ => true) &&
     progInflightWf (compileKernel k) &&
-    (decide (NW = 1) || (wgpOk (compileKernel k) && crossOk (compileKernel k)))
+    (decide (NW = 1) || (wgpOk (compileKernel k) && crossOk (compileKernel k))) &&
+    k.launchOk NW W
 
 /-- The facts certified by `GKernel.inflightCheck`. -/
-structure GKernel.InflightFacts (k : GKernel) (NW : Nat) : Prop where
+structure GKernel.InflightFacts (k : GKernel) (NW W : Nat) : Prop where
   nwPos : 0 < NW
   ctrlPure : (compileKernel k).ctrlPure = true
   bodyCtrlPure : k.body.checkAll instrCtrlPure (fun _ => true) = true
   wf : progInflightWf (compileKernel k) = true
   multi : NW = 1 ∨ (wgpOk (compileKernel k) = true ∧ crossOk (compileKernel k) = true)
+  launch : k.wavefrontSize = W ∧ NW * W = k.abi.reqdWorkgroupSize.1 ∧
+    k.abi.reqdWorkgroupSize.2 = (1, 1)
 
-theorem GKernel.inflightCheck_sound {k : GKernel} {NW : Nat} (h : k.inflightCheck NW = true) :
-    k.InflightFacts NW := by
-  unfold GKernel.inflightCheck at h
+theorem GKernel.inflightCheck_sound {k : GKernel} {NW W : Nat}
+    (h : k.inflightCheck NW W = true) : k.InflightFacts NW W := by
+  unfold GKernel.inflightCheck GKernel.launchOk at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨hNW, hC⟩, hP⟩, hW⟩, hX⟩ := h
-  exact ⟨hNW, hC, hP, hW, hX⟩
+  obtain ⟨⟨⟨⟨⟨hNW, hC⟩, hP⟩, hW⟩, hX⟩, hL⟩ := h
+  exact ⟨hNW, hC, hP, hW, hX, hL⟩
+
+/-- `GKernel.inflightCheck` fixes the launch: the kernel's wave size is `W` and its required
+workgroup size is `(NW * W, 1, 1)`. -/
+theorem GKernel.inflightCheck_launch {k : GKernel} {NW W : Nat}
+    (h : k.inflightCheck NW W = true) :
+    k.wavefrontSize = W ∧ k.abi.reqdWorkgroupSize = (NW * W, 1, 1) := by
+  obtain ⟨hW, h1, h2⟩ := (GKernel.inflightCheck_sound h).launch
+  exact ⟨hW, Prod.ext h1.symm h2⟩
 
 /-- Assemble `GKernel.inflightCheck` for any number of waves from `wgpOk` and `crossOk`. -/
-theorem GKernel.inflightCheck_of {k : GKernel} {NW : Nat} (hNW : 0 < NW)
+theorem GKernel.inflightCheck_of {k : GKernel} {NW W : Nat} (hNW : 0 < NW)
     (hC : (compileKernel k).ctrlPure = true)
     (hP : k.body.checkAll instrCtrlPure (fun _ => true) = true)
     (hW : progInflightWf (compileKernel k) = true) (hG : wgpOk (compileKernel k) = true)
-    (hX : crossOk (compileKernel k) = true) : k.inflightCheck NW = true := by
+    (hX : crossOk (compileKernel k) = true) (hL : k.launchOk NW W = true) :
+    k.inflightCheck NW W = true := by
   unfold GKernel.inflightCheck
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq]
-  exact ⟨⟨⟨⟨hNW, hC⟩, hP⟩, hW⟩, Or.inr ⟨hG, hX⟩⟩
+  exact ⟨⟨⟨⟨⟨hNW, hC⟩, hP⟩, hW⟩, Or.inr ⟨hG, hX⟩⟩, hL⟩
 
 /-- Assemble `GKernel.inflightCheck` for one wave (no `wgpOk`, no `crossOk`). -/
-theorem GKernel.inflightCheck_one_of {k : GKernel}
+theorem GKernel.inflightCheck_one_of {k : GKernel} {W : Nat}
     (hC : (compileKernel k).ctrlPure = true)
     (hP : k.body.checkAll instrCtrlPure (fun _ => true) = true)
-    (hW : progInflightWf (compileKernel k) = true) : k.inflightCheck 1 = true := by
+    (hW : progInflightWf (compileKernel k) = true) (hL : k.launchOk 1 W = true) :
+    k.inflightCheck 1 W = true := by
   unfold GKernel.inflightCheck
-  simp [hC, hP, hW]
+  simp [hC, hP, hW, hL]
 
 /-- For more than one wave, `GKernel.inflightCheck` includes the WGP-mode coherence check: every
 lock-step walk of the compiled program satisfies `wgpCoherentOk`. -/
-theorem GKernel.inflightCheck_wgp {k : GKernel} {NW : Nat} (h : k.inflightCheck NW = true)
-    (hNW : NW ≠ 1) {W : Nat} {st : BvWorkgroupState NW W} {σ : List Cdna3Instr}
+theorem GKernel.inflightCheck_wgp {k : GKernel} {NW W : Nat} (h : k.inflightCheck NW W = true)
+    (hNW : NW ≠ 1) {W' : Nat} {st : BvWorkgroupState NW W'} {σ : List Cdna3Instr}
     (hw : LockWalk (compileKernel k) (some (0, 0)) st σ) : wgpCoherentOk σ := by
   rcases (GKernel.inflightCheck_sound h).multi with h1 | ⟨hG, _⟩
   · exact absurd h1 hNW
@@ -429,7 +458,7 @@ theorem walkCert_of_lockTraceCert {NW : Nat} {k : GKernel} (hNW : 0 < NW)
   exact ⟨hDσ, by rw [hLR]; exact hQ⟩
 
 /-- **Generic in-flight theorem from a walk-level certificate (compiled CFG, any wave size).** -/
-theorem inflight_of_walkCert {NW W : Nat} {k : GKernel} (hI : k.inflightCheck NW = true)
+theorem inflight_of_walkCert {NW W : Nat} {k : GKernel} (hI : k.inflightCheck NW W = true)
     (hSafe : CfgSafe (compileKernel k).toSbCfg) {st₀ : BvWorkgroupState NW W}
     (hU : CtrlUniform st₀) {P : BvWorkgroupState NW W → Prop}
     (hC : WalkCert (compileKernel k) st₀ P) :
@@ -446,7 +475,7 @@ theorem inflight_of_walkCert {NW W : Nat} {k : GKernel} (hI : k.inflightCheck NW
   exact hQ
 
 /-- As `inflight_of_walkCert`, for the emitted (fallthrough-elided) program. -/
-theorem inflightFt_of_walkCert {NW W : Nat} {k : GKernel} (hI : k.inflightCheck NW = true)
+theorem inflightFt_of_walkCert {NW W : Nat} {k : GKernel} (hI : k.inflightCheck NW W = true)
     (hSafe : CfgSafe (compileKernel k).toSbCfg) {st₀ : BvWorkgroupState NW W}
     (hU : CtrlUniform st₀) {P : BvWorkgroupState NW W → Prop}
     (hC : WalkCert (compileKernel k) st₀ P) :
@@ -455,7 +484,7 @@ theorem inflightFt_of_walkCert {NW W : Nat} {k : GKernel} (hI : k.inflightCheck 
 
 /-- As `inflightFt_of_walkCert`, for a verified kernel (scoreboard safety from the kernel). -/
 theorem inflightFt_of_walkCert_vk {NW W : Nat} (vk : VerifiedKernel)
-    (hI : vk.kernel.inflightCheck NW = true) {st₀ : BvWorkgroupState NW W}
+    (hI : vk.kernel.inflightCheck NW W = true) {st₀ : BvWorkgroupState NW W}
     (hU : CtrlUniform st₀) {P : BvWorkgroupState NW W → Prop}
     (hC : WalkCert vk.compiled st₀ P) :
     ∀ stF, InflightFtRun vk.compiledOptimized st₀ stF → P stF :=
@@ -469,7 +498,7 @@ final state from the certificate's trace to every lock-step walk of the CFG
 (`walkCert_of_lockTraceCert`); then `inflight_of_walkCert`: `inflightWorkgroupLink` gives the
 lock-step walk `σ` of the run, and `crossOk_drfInflight` (or `drfInflight_one` for one wave) gives
 race freedom over flight intervals, the proviso of the link. -/
-theorem inflight_of_lockTraceCert {NW : Nat} {k : GKernel} (hI : k.inflightCheck NW = true)
+theorem inflight_of_lockTraceCert {NW : Nat} {k : GKernel} (hI : k.inflightCheck NW 32 = true)
     (hSafe : CfgSafe (compileKernel k).toSbCfg) {st₀ : BvWorkgroupState NW 32}
     (hU : CtrlUniform st₀) {P : BvWorkgroupState NW 32 → Prop} (hL : LockTraceCert k st₀ P) :
     ∀ stF, InflightRun (compileKernel k) st₀ stF → P stF :=
@@ -479,7 +508,7 @@ theorem inflight_of_lockTraceCert {NW : Nat} {k : GKernel} (hI : k.inflightCheck
 /-- **Generic in-flight theorem (emitted program).** As `inflight_of_lockTraceCert`, for every
 complete in-flight run with sequential-PC fallthrough (`InflightFtRun`) of the fallthrough-elided
 compiled program (`VerifiedKernel.compiledOptimized`). -/
-theorem inflightFt_of_lockTraceCert {NW : Nat} {k : GKernel} (hI : k.inflightCheck NW = true)
+theorem inflightFt_of_lockTraceCert {NW : Nat} {k : GKernel} (hI : k.inflightCheck NW 32 = true)
     (hSafe : CfgSafe (compileKernel k).toSbCfg) {st₀ : BvWorkgroupState NW 32}
     (hU : CtrlUniform st₀) {P : BvWorkgroupState NW 32 → Prop} (hL : LockTraceCert k st₀ P) :
     ∀ stF, InflightFtRun (elideFallthrough (compileKernel k)) st₀ stF → P stF :=
@@ -488,7 +517,7 @@ theorem inflightFt_of_lockTraceCert {NW : Nat} {k : GKernel} (hI : k.inflightChe
 /-- **Generic in-flight theorem for a verified kernel.** Scoreboard safety comes from the
 `VerifiedKernel` itself; the program is the one its `.co` certificate encodes. -/
 theorem inflightFt_of_lockTraceCert_vk {NW : Nat} (vk : VerifiedKernel)
-    (hI : vk.kernel.inflightCheck NW = true) {st₀ : BvWorkgroupState NW 32}
+    (hI : vk.kernel.inflightCheck NW 32 = true) {st₀ : BvWorkgroupState NW 32}
     (hU : CtrlUniform st₀) {P : BvWorkgroupState NW 32 → Prop}
     (hL : LockTraceCert vk.kernel st₀ P) :
     ∀ stF, InflightFtRun vk.compiledOptimized st₀ stF → P stF :=
@@ -523,17 +552,42 @@ theorem lockTraceCert_of_asyncCheck {hk : HKernel} {NW : Nat} (hC : hk.asyncChec
     lowerHKernel_lockTrace_of_check hC ptrs u32s wgX wgY hBounds kernarg hka hbmInit wgZ hExecWP
   exact ⟨tr, hT, hD, hstF, hH, hL, hQ⟩
 
+/-- The matrix well-formedness check pins the architecture and the launch: `gfx1100` and
+`blockDim = (NW * 32, 1, 1)`. -/
+theorem HKernel.wfForWgMatrixRefinement_launch {hk : HKernel} {NW : Nat}
+    (h : hk.wfForWgMatrixRefinement NW = true) :
+    hk.arch = "gfx1100" ∧ hk.blockDim = (NW * 32, 1, 1) := by
+  unfold HKernel.wfForWgMatrixRefinement at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1.1.1.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.2⟩
+
+/-- A `gfx1100` high-level kernel with `blockDim = (NW * 32, 1, 1)` lowers to a kernel whose
+launch is `NW` Wave32s. -/
+theorem lowerHKernel_launchOk {hk : HKernel} {NW : Nat} (hA : hk.arch = "gfx1100")
+    (hB : hk.blockDim = (NW * 32, 1, 1)) : (lowerHKernel hk).launchOk NW 32 = true := by
+  have hWs : (lowerHKernel hk).wavefrontSize = 32 := by
+    show (if hk.arch == "gfx1100" then 32 else 64) = 32
+    rw [hA]; rfl
+  have hR : (lowerHKernel hk).abi.reqdWorkgroupSize = (NW * 32, 1, 1) := by
+    show (buildAbiConfig hk).reqdWorkgroupSize = _
+    show hk.blockDim = _
+    exact hB
+  unfold GKernel.launchOk
+  rw [hWs, hR]
+  simp
+
 /-- `HKernel.cfgAsyncCheck` with `progInflightWf`, `wgpTailCheck` and `crossCheck` of the compiled
-program gives `GKernel.inflightCheck` of the lowered kernel. -/
+program gives `GKernel.inflightCheck` of the lowered kernel, for its launch of `NW` Wave32s. -/
 theorem HKernel.cfgAsyncCheck_gkernelInflightCheck {hk : HKernel} {NW : Nat}
     (hC : hk.cfgAsyncCheck NW = true)
     (hW : progInflightWf (compileKernel (lowerHKernel hk)) = true)
     (hG : wgpTailCheck (compileKernel (lowerHKernel hk)) = true)
     (hX : crossCheck (compileKernel (lowerHKernel hk)) = true) :
-    (lowerHKernel hk).inflightCheck NW = true := by
+    (lowerHKernel hk).inflightCheck NW 32 = true := by
   obtain ⟨hA, hCtrl, hP⟩ := HKernel.cfgAsyncCheck_sound hC
   obtain ⟨_, F⟩ := HKernel.asyncCheck_sound hA
+  obtain ⟨hArch, hB⟩ := HKernel.wfForWgMatrixRefinement_launch F.wf
   exact GKernel.inflightCheck_of (by have := F.nwGt; omega) hCtrl hP hW (wgpOk_of_tail hG)
-    (crossOk_of_crossCheck hX)
+    (crossOk_of_crossCheck hX) (lowerHKernel_launchOk hArch hB)
 
 end OpLean.High

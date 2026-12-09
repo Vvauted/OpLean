@@ -77,7 +77,7 @@ theorem HKernel.inflightCheck_of {hk : HKernel} {NW : Nat} (hC : hk.cfgAsyncChec
 
 /-- `HKernel.inflightCheck` implies the generic `GKernel.inflightCheck` of the lowered kernel. -/
 theorem HKernel.inflightCheck_gkernel {hk : HKernel} {NW : Nat} (h : hk.inflightCheck NW = true) :
-    (lowerHKernel hk).inflightCheck NW = true := by
+    (lowerHKernel hk).inflightCheck NW 32 = true := by
   obtain ⟨hC, hW, hG, hX⟩ := HKernel.inflightCheck_sound h
   exact HKernel.cfgAsyncCheck_gkernelInflightCheck hC hW hG hX
 
