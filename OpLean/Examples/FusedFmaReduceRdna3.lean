@@ -79,7 +79,7 @@ roof_kernel FusedFmaReduceRdna3 (G) where
       if_scalar "reduce_mode" s[12] then {
         s_movk s[13], 16256
         s_lshl s[13], s[13], 16
-        v_add_op v[8], s[13], v[10]
+        v_mov v[8], s[13]
         v_shl v[1], 2, v[0]
         lds_write addr v[1], v[3], off 0 width b32 swizzle linear(128) replays 0
         wait_lgkm 0
@@ -479,7 +479,6 @@ structure WavePostFmaInv (outPtr : BitVec 64) (mode : BitVec 32) (wgX : Nat)
   v0 : ∀ l : Fin 32, wp.vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)
   v2 : ∀ l : Fin 32, wp.vgprs l 2 = BitVec.ofNat 32 (4 * (wgX * 128 + (w.val * 32 + l.val)))
   v3 : ∀ l : Fin 32, wp.vgprs l 3 = natToF32Bits (val0 (w.val * 32 + l.val))
-  v10 : ∀ l : Fin 32, wp.vgprs l 10 = 0#32
 
 /-- Per-wave state invariant across the 7-stage butterfly reduction loop. -/
 structure WaveButterflyInv (outPtr : BitVec 64) (wgX : Nat) (val0 : Nat → Nat)
@@ -619,18 +618,15 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
       exact f32Fma_nat _ _ _ hE.1 hE.2.1 hE.2.2.2
     have hv0_init : ∀ l : Fin 32, (waveView st₀ w).vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) :=
       fun l => by simp [st₀, waveView, abiInitBvWorkgroupState_waves_vgprs]
-    have hv10_init : ∀ l : Fin 32, (waveView st₀ w).vgprs l 10 = 0#32 :=
-      fun l => by simp [st₀, waveView, abiInitBvWorkgroupState_waves_vgprs]
-    roof_bv_exec [bv32_shl7 _ h128wg, hv0_init, hv10_init, hOff64, hAt, hBt, hCt, hFma]
+    roof_bv_exec [bv32_shl7 _ h128wg, hv0_init, hOff64, hAt, hBt, hCt, hFma]
     refine ⟨?_, ?_, ?_⟩
-    · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · roof_bv_peel; roof_bv_simp
       · roof_bv_peel; roof_bv_simp
       · roof_bv_peel; roof_bv_simp
       · intro l; roof_bv_peel; roof_bv_simp [hv0_init l]
       · intro l; roof_bv_peel; exact hOff l
       · intro l; roof_bv_peel
-      · intro l; roof_bv_peel; roof_bv_peel; exact hv10_init l
     · roof_bv_peel
     · roof_bv_peel
   · intro stepOut hP hHbm hLds
@@ -670,7 +666,6 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
         have hwP := hP w
         have hv0 : ∀ l : Fin 32, (stepOut w).vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val) := hwP.v0
         have hv3 : ∀ l : Fin 32, (stepOut w).vgprs l 3 = natToF32Bits (val0 (w.val * 32 + l.val)) := hwP.v3
-        have hv10 : ∀ l : Fin 32, (stepOut w).vgprs l 10 = 0#32 := hwP.v10
         have hw := w.isLt
         have hShl : ∀ l : Fin 32,
             (BitVec.ofNat 32 (w.val * 32 + l.val) <<< ((2#32).toNat % 32)).toNat =
@@ -680,7 +675,7 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
             BitVec.ofNat 32 (w.val * 32 + l.val) <<< ((2#32).toNat % 32) =
               BitVec.ofNat 32 (4 * (w.val * 32 + l.val)) := fun l =>
           bv32_shl2_tid _ (by have := l.isLt; omega)
-        roof_bv_exec [hv0, hv3, hv10, hShl, bv32_movk_f32_one]
+        roof_bv_exec [hv0, hv3, hShl, bv32_movk_f32_one]
         refine ⟨?_, ?_, ?_, ?_⟩
         · roof_bv_peel
         · intro a ha
