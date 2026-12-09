@@ -703,3 +703,5 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Llm.causalSoftmaxC4_opt_elfCo_vertical_sound
 #print axioms OpLean.Llm.causalSoftmaxC8_functional
 #print axioms OpLean.Llm.causalSoftmaxC8_opt_elfCo_vertical_sound
+#print axioms OpLean.Llm.wordAddr_lane_inj
+#print axioms OpLean.Llm.packBf16_den_spec

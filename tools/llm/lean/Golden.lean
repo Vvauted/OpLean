@@ -11,7 +11,7 @@ def genMem (n : Nat) (seed : UInt64) : Array UInt32 := Id.run do
     s := lcg s
     let r : UInt32 := (s >>> 20).toUInt32
     let sign : UInt32 := (r >>> 31) &&& 1
-    let ex : UInt32 := 120 + ((r >>> 23) &&& 15) % 15
+    let ex : UInt32 := (120 : UInt32) + ((r >>> 23) &&& (15 : UInt32)) % (15 : UInt32)
     let mant : UInt32 := r &&& 0x7FFFFF
     a := a.push ((sign <<< 31) ||| (ex <<< 23) ||| mant)
   return a

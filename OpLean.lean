@@ -144,3 +144,4 @@ public import OpLean.High.SuiteMatrixEpilogueDefs
 public import OpLean.High.SuiteMatrixEpilogue
 public import OpLean.High.SuiteMatrixEpilogueCert
 public import OpLean.Llm.Verified
+public import OpLean.Llm.Spec
