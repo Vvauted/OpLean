@@ -5,39 +5,31 @@ Released under Apache 2.0 license.
 
 module
 
-public import OpLean.Lang.InflightGroup
-public import OpLean.High.CfgAsyncElided
+public import OpLean.High.InflightGeneric
 public import OpLean.High.InflightCrossCerts
-public import OpLean.Lang.InflightWgp
 
 /-!
 # In-Flight Memory Operations on the Compiled Kernels (`OpLean.High.InflightAuto`)
 
-Plugs the workgroup link `inflightWorkgroupLink` (`OpLean.Lang.InflightGroup`) into the kernel
-theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`.
+Plugs the generic core of `OpLean.High.InflightGeneric` (the workgroup link
+`inflightWorkgroupLink` of `OpLean.Lang.InflightGroup` packaged as `inflight_of_lockTraceCert`)
+into the kernel theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`. The
+in-flight semantics with fallthrough (`InflightFtRun`), `inflightFtRun_compileKernel` and
+`lockWalk_drf_lockRun` live in `OpLean.High.InflightGeneric`.
 
-* `InflightFtStep`, `InflightFtExec`, `InflightFtRun`: the in-flight semantics with hardware
-  sequential-PC fallthrough (`InflightStep` with `fallOff` replaced by the `fallThrough` rule of
-  `CfgFtAsyncStep`), the semantics of fallthrough-elided programs (`compiledOptimized` and the
-  emitted `vk.emitted`);
-  `inflightFtRun_elide`, `inflightFtRun_compileKernel`: every complete fallthrough in-flight run of
-  `elideFallthrough prog` is a complete `InflightRun` of `prog` (blocks ending in `s_endpgm` or
-  `s_branch`, in particular every `compileKernel k`);
 * `HKernel.inflightCheck`: `HKernel.cfgAsyncCheck` plus the decidable side conditions
   `progInflightWf`, `crossCheck` of the compiled program, and the hardware-coherence condition
   `wgpTailCheck` (WGP mode: no global load after a global store of an earlier barrier epoch; not
   used by the proofs, it delimits the kernels for which the coherent-`hbm` model is faithful, see
-  `OpLean.Lang.InflightWgp`);
-* `lockWalk_drf_lockRun`: for a compiled kernel with a race-free structured trace `tr`, the
-  lock-step walk of the CFG is race free (`DrfAlongLockstep`) and ends in `MProg.lockRun tr st₀`;
+  `OpLean.Lang.InflightWgp`); `HKernel.inflightCheck_gkernel`: it implies the generic
+  `GKernel.inflightCheck` of the lowered kernel;
 * `lowerHKernel_inflight_of_check` (generic, compiled CFG), `lowerHKernel_inflightFt_of_check`
   (generic, elided CFG), `strongIR_wgMatrix_to_elfCo_opt_inflight_sound` (end to end): from
   `HKernel.inflightCheck` and `CfgSafe` of the compiled program's scoreboard CFG (which every
   `VerifiedKernel` of the kernel provides: `cfgSafe_of_verified`; or `checkSyncAuto`:
   `cfgSafe_of_checkSyncAuto`), every complete in-flight free-running run satisfies the `StrongIR`
-  postcondition. The proof: `inflightWorkgroupLink` gives the walk `σ` and, under
-  `DrfInflightAlongLockstep σ`, the lock-step final state; `crossCheck_drfInflight` gives
-  `DrfInflightAlongLockstep σ` from `DrfAlongLockstep σ` (`lockWalk_drf_lockRun`);
+  postcondition. The proof is the generic `inflight_of_lockTraceCert` applied to the certificate
+  `lockTraceCert_of_asyncCheck`;
 * `…_inflightCheck`, `…_cfgSafe`, `…_inflight_refines_hbm_bv`: the eleven hoisted `128×128` GEMM
   kernels, for the emitted program under `InflightFtRun`. `crossCheck` of each compiled kernel is
   proved in `OpLean.High.InflightCrossCerts` from chunked `decide +kernel` facts (a single
@@ -45,182 +37,6 @@ theorems of `OpLean.High.CfgAsyncAuto` / `OpLean.High.CfgAsyncElided`.
 -/
 
 @[expose] public section
-
-namespace OpLean.Lang
-
--- ===========================================================================
--- 1. In-Flight Semantics with Sequential-PC Fallthrough
--- ===========================================================================
-
-/-- One step of the in-flight machine with sequential-PC fallthrough: `InflightStep`, except that
-a wave past the end of its block continues at `cfgFtNext` (as in `CfgFtAsyncStep`). -/
-inductive InflightFtStep {NW W : Nat} (prog : Cdna3Program) :
-    InflightState NW W → InflightState NW W → Prop where
-  /-- A non-memory, non-synchronisation instruction acts immediately (`execBvInstr`). -/
-  | exec (s : InflightState NW W) (w : Fin NW) (p : CfgPos) (ins : Cdna3Instr) :
-      s.pos w = some p → cfgInstrAt prog p = some ins →
-      hwQueue? prog.arch ins = none → isSyncInstr ins = false →
-      InflightFtStep prog s
-        { s with
-          wg := applyWaveResult s.wg w (execBvInstr ins (waveView s.wg w))
-          pos := updWave s.pos w (cfgSucc p ins (execBvInstr ins (waveView s.wg w)).scc) }
-  /-- A memory instruction is issued. -/
-  | issue (s : InflightState NW W) (w : Fin NW) (p : CfgPos) (ins : Cdna3Instr) (q : MemQueue) :
-      s.pos w = some p → cfgInstrAt prog p = some ins → hwQueue? prog.arch ins = some q →
-      InflightFtStep prog s
-        { s with
-          pos := updWave s.pos w (cfgSucc p ins (s.wg.waves w).scc)
-          pend := updWave s.pend w
-            (s.pend w ++ [{ ins := ins, queue := q, issueRegs := s.wg.waves w }]) }
-  /-- `s_waitcnt vm lgkm` passes when the counters are small enough. -/
-  | waitcnt (s : InflightState NW W) (w : Fin NW) (p : CfgPos) (vm lgkm : Nat) :
-      s.pos w = some p → cfgInstrAt prog p = some (.sWaitcnt vm lgkm) →
-      queueCount .vm (s.pend w) ≤ vm → queueCount .lgkm (s.pend w) ≤ lgkm →
-      InflightFtStep prog s { s with pos := updWave s.pos w (some (p.1, p.2 + 1)) }
-  /-- `s_waitcnt_vscnt k` passes when the `vs` counter is at most `k`. -/
-  | waitVs (s : InflightState NW W) (w : Fin NW) (p : CfgPos) (k : Nat) :
-      s.pos w = some p → cfgInstrAt prog p = some (.sWaitcntVscnt k) →
-      queueCount .vs (s.pend w) ≤ k →
-      InflightFtStep prog s { s with pos := updWave s.pos w (some (p.1, p.2 + 1)) }
-  /-- Entry `i` of wave `w` performs its memory access. -/
-  | perform (s : InflightState NW W) (w : Fin NW) (i : Nat) (e : InflightOp W) :
-      (s.pend w)[i]? = some e → PerformOk (s.pend w) (s.wg.waves w) i e →
-      InflightFtStep prog s
-        { s with
-          wg := { s.wg with
-            hbm := (e.perform s.wg (s.wg.waves w)).hbm
-            lds := (e.perform s.wg (s.wg.waves w)).lds }
-          pend := updWave s.pend w
-            ((s.pend w).set i { e with result := some (e.perform s.wg (s.wg.waves w)) }) }
-  /-- Performed entry `i` of wave `w` retires, writing its destination registers. -/
-  | retire (s : InflightState NW W) (w : Fin NW) (i : Nat) (e : InflightOp W)
-      (v : BvWaveState W) :
-      (s.pend w)[i]? = some e → e.result = some v → RetireOrderOk (s.pend w) i e →
-      InflightFtStep prog s
-        { s with
-          wg := { s.wg with waves := updWave s.wg.waves w (retireRegs e.ins (s.wg.waves w) v) }
-          pend := updWave s.pend w ((s.pend w).eraseIdx i) }
-  /-- Wave `w` is past the end of its block: it falls through to the next physical block
-  (`cfgFtNext`), or halts if there is none (its in-flight entries continue). -/
-  | fallThrough (s : InflightState NW W) (w : Fin NW) (p : CfgPos) :
-      s.pos w = some p → cfgInstrAt prog p = none →
-      InflightFtStep prog s { s with pos := updWave s.pos w (cfgFtNext prog p) }
-  /-- Every wave stands at an `s_barrier`; all pass it together. Nothing is drained. -/
-  | barrier (s : InflightState NW W) (ps : Fin NW → CfgPos) :
-      (∀ w, s.pos w = some (ps w)) → (∀ w, cfgInstrAt prog (ps w) = some .sBarrier) →
-      InflightFtStep prog s { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) }
-
-/-- Reflexive-transitive closure of `InflightFtStep`. -/
-inductive InflightFtExec {NW W : Nat} (prog : Cdna3Program) :
-    InflightState NW W → InflightState NW W → Prop where
-  | refl (s : InflightState NW W) : InflightFtExec prog s s
-  | step {s₁ s₂ s₃ : InflightState NW W} :
-      InflightFtStep prog s₁ s₂ → InflightFtExec prog s₂ s₃ → InflightFtExec prog s₁ s₃
-
-/-- A complete in-flight fallthrough run: all waves start at `(0, 0)` with nothing in flight; at
-the end every wave has halted and every in-flight operation has performed and retired. -/
-def InflightFtRun {NW W : Nat} (prog : Cdna3Program) (st₀ stF : BvWorkgroupState NW W) : Prop :=
-  InflightFtExec prog ⟨st₀, fun _ => some (0, 0), fun _ => []⟩ ⟨stF, fun _ => none, fun _ => []⟩
-
-/-- Every wave of `s` stands at a good position of `prog`. -/
-def InflightState.Good {NW W : Nat} (prog : Cdna3Program) (s : InflightState NW W) : Prop :=
-  ∀ w p, s.pos w = some p → CfgGoodPos prog p
-
-theorem inflightState_good_upd {NW W : Nat} {prog : Cdna3Program} {s : InflightState NW W}
-    (hG : s.Good prog) {w : Fin NW} {x : Option CfgPos} (hx : ∀ p, x = some p → CfgGoodPos prog p) :
-    ∀ u p, updWave s.pos w x u = some p → CfgGoodPos prog p := by
-  intro u p hp
-  by_cases hu : u = w
-  · subst hu; rw [updWave_self] at hp; exact hx p hp
-  · rw [updWave_ne _ _ hu] at hp; exact hG u p hp
-
-theorem inflightFtStep_elide_sim {NW W : Nat} {prog : Cdna3Program}
-    (hT : ∀ b ∈ prog.blocks, EndsInTermOrBranch b.instrs) {s s' : InflightState NW W}
-    (h : InflightFtStep (elideFallthrough prog) s s') (hG : s.Good prog) :
-    InflightStep prog s s' ∧ s'.Good prog := by
-  cases h with
-  | exec w p ins hp hins hq hs =>
-    have hins' := elideFallthrough_cfgInstrAt_some hins
-    exact ⟨.exec s w p ins hp hins' hq hs,
-      inflightState_good_upd hG (fun q hq' => cfgGoodPos_succ hT hins' hq')⟩
-  | issue w p ins q hp hins hq =>
-    have hins' := elideFallthrough_cfgInstrAt_some hins
-    exact ⟨.issue s w p ins q hp hins' hq,
-      inflightState_good_upd hG (fun q' hq' => cfgGoodPos_succ hT hins' hq')⟩
-  | waitcnt w p vm lgkm hp hins h1 h2 =>
-    have hins' := elideFallthrough_cfgInstrAt_some hins
-    exact ⟨.waitcnt s w p vm lgkm hp hins' h1 h2, inflightState_good_upd hG (fun q hq => by
-      cases hq; exact cfgGoodPos_next hT hins' (by intro h; cases h) (fun t h => by cases h))⟩
-  | waitVs w p k hp hins h1 =>
-    have hins' := elideFallthrough_cfgInstrAt_some hins
-    exact ⟨.waitVs s w p k hp hins' h1, inflightState_good_upd hG (fun q hq => by
-      cases hq; exact cfgGoodPos_next hT hins' (by intro h; cases h) (fun t h => by cases h))⟩
-  | perform w i e hget hpo => exact ⟨.perform s w i e hget hpo, hG⟩
-  | retire w i e v hget hres hro => exact ⟨.retire s w i e v hget hres hro, hG⟩
-  | fallThrough w p hp hnone =>
-    cases hb : prog.blocks[p.1]? with
-    | none =>
-      have hFt : cfgFtNext (elideFallthrough prog) p = none := by
-        simp [cfgFtNext, elideFallthrough_blocks_getElem?, hb]
-      have hnone' : cfgInstrAt prog p = none := by simp [cfgInstrAt, hb]
-      rw [hFt]
-      exact ⟨.fallOff s w p hp hnone', inflightState_good_upd hG (fun q hq => by cases hq)⟩
-    | some blk =>
-      rcases hG w p hp with hb' | hs
-      · rw [hb] at hb'; cases hb'
-      obtain ⟨x, hx⟩ := Option.isSome_iff_exists.1 hs
-      obtain ⟨nid, rfl, hFt⟩ := elideFallthrough_fallThrough hb hx hnone
-      rw [hFt]
-      have e : ({ s with
-            wg := applyWaveResult s.wg w (execBvInstr (.sBranch nid) (waveView s.wg w))
-            pos := updWave s.pos w
-              (cfgSucc p (.sBranch nid) (execBvInstr (.sBranch nid) (waveView s.wg w)).scc) } :
-            InflightState NW W) =
-          { s with pos := updWave s.pos w (some (nid, 0)) } := by
-        show ({ s with wg := applyWaveResult s.wg w (waveView s.wg w)
-                       pos := updWave s.pos w (some (nid, 0)) } : InflightState NW W) = _
-        rw [applyWaveResult_waveView_self]
-      exact ⟨e ▸ InflightStep.exec s w p _ hp hx rfl rfl,
-        inflightState_good_upd hG (fun q hq => by cases hq; exact cfgGoodPos_target hT nid)⟩
-  | barrier ps hps hbar =>
-    have hbar' : ∀ w, cfgInstrAt prog (ps w) = some .sBarrier :=
-      fun w => elideFallthrough_cfgInstrAt_some (hbar w)
-    refine ⟨.barrier s ps hps hbar', ?_⟩
-    intro u q hq
-    simp only [Option.some.injEq] at hq
-    subst hq
-    exact cfgGoodPos_next hT (hbar' u) (by intro h; cases h) (fun t h => by cases h)
-
-/-- **Simulation.** For a program whose blocks all end in `s_endpgm` or `s_branch`, every
-in-flight fallthrough execution of the elided program from a state whose waves stand at good
-positions is an `InflightExec` of the original program between the same states. -/
-theorem inflightFtExec_elide_sim {NW W : Nat} {prog : Cdna3Program}
-    (hT : ∀ b ∈ prog.blocks, EndsInTermOrBranch b.instrs) {s t : InflightState NW W}
-    (h : InflightFtExec (elideFallthrough prog) s t) (hG : s.Good prog) :
-    InflightExec prog s t := by
-  induction h with
-  | refl s => exact .refl s
-  | step hs _ ih =>
-    obtain ⟨hs', hG'⟩ := inflightFtStep_elide_sim hT hs hG
-    exact .step hs' (ih hG')
-
-/-- **Complete runs.** -/
-theorem inflightFtRun_elide {NW W : Nat} {prog : Cdna3Program}
-    (hT : ∀ b ∈ prog.blocks, EndsInTermOrBranch b.instrs) {st₀ stF : BvWorkgroupState NW W}
-    (h : InflightFtRun (elideFallthrough prog) st₀ stF) : InflightRun prog st₀ stF :=
-  inflightFtExec_elide_sim hT h fun _ p hp => by
-    obtain rfl : ((0, 0) : CfgPos) = p := Option.some.inj hp
-    exact cfgGoodPos_target hT 0
-
-/-- **Complete runs of compiled kernels.** Every complete in-flight fallthrough run of
-`elideFallthrough (compileKernel k)` (= `vk.compiledOptimized` for `vk.kernel = k`) is a complete
-`InflightRun` of `compileKernel k`. -/
-theorem inflightFtRun_compileKernel {NW W : Nat} (k : GKernel) {st₀ stF : BvWorkgroupState NW W}
-    (h : InflightFtRun (elideFallthrough (compileKernel k)) st₀ stF) :
-    InflightRun (compileKernel k) st₀ stF :=
-  inflightFtRun_elide (compileKernel_contiguous_and_terminated k).2 h
-
-end OpLean.Lang
 
 namespace OpLean.High
 
@@ -259,6 +75,12 @@ theorem HKernel.inflightCheck_of {hk : HKernel} {NW : Nat} (hC : hk.cfgAsyncChec
   rw [hC, hW, hS, hX]
   rfl
 
+/-- `HKernel.inflightCheck` implies the generic `GKernel.inflightCheck` of the lowered kernel. -/
+theorem HKernel.inflightCheck_gkernel {hk : HKernel} {NW : Nat} (h : hk.inflightCheck NW = true) :
+    (lowerHKernel hk).inflightCheck NW 32 = true := by
+  obtain ⟨hC, hW, hG, hX⟩ := HKernel.inflightCheck_sound h
+  exact HKernel.cfgAsyncCheck_gkernelInflightCheck hC hW hG hX
+
 /-- Scoreboard safety of the compiled program from any verified kernel of `hk`. -/
 theorem cfgSafe_of_verified {hk : HKernel} (vk : VerifiedKernel) (hVk : vk.kernel = lowerHKernel hk) :
     CfgSafe (compileKernel (lowerHKernel hk)).toSbCfg := by
@@ -275,43 +97,7 @@ theorem cfgSafe_of_checkSyncAuto {hk : HKernel} {postS : AbsScoreboard}
   compileKernel_toSbCfg_safe _ (checkSyncAuto_sound _ _ _ _ h)
 
 -- ===========================================================================
--- 3. The Lock-Step Walk of a Compiled Kernel
--- ===========================================================================
-
-/-- For a compiled kernel whose body writes the condition flag only through compiled loop headers
-and has a structured trace `tr` race free along its lock-step run, the lock-step walk of the CFG
-from `(0, 0)` is race free along its lock-step run and ends in `MProg.lockRun tr st₀`. -/
-theorem lockWalk_drf_lockRun {NW : Nat} (hNW : 0 < NW) (k : GKernel)
-    {st₀ : BvWorkgroupState NW 32} {tr : MProg 32}
-    (hT : GTrace k.body st₀ tr) (hD : DrfAlongLockstep tr st₀)
-    (hP : k.body.checkAll instrCtrlPure (fun _ => true) = true)
-    (hU : ∀ w w' : Fin NW, (st₀.waves w).sgprs = (st₀.waves w').sgprs ∧
-      (st₀.waves w).scc = (st₀.waves w').scc)
-    {σ : List Cdna3Instr} (hW : LockWalk (compileKernel k) (some (0, 0)) st₀ σ) :
-    DrfAlongLockstep (σ.map (cfgItem (W := 32))) st₀ ∧
-      MProg.lockRun (σ.map (cfgItem (W := 32))) st₀ = MProg.lockRun tr st₀ := by
-  have hSU : CtrlUniform st₀ := hU
-  obtain ⟨σ₁, hPath, hRef⟩ := hT.lockPath_of_checkAll (compileKernel k) 0 (compileStmtLen k.body)
-    (bvProgBlocksMatch_compileKernel k) hP hSU
-  obtain ⟨b, hb⟩ := (hT.sccUniformAlong hP hSU).last
-  have hW1 : LockWalk (compileKernel k) (some (compileStmtLen k.body, 0))
-      (MProg.lockRun tr st₀) [Cdna3Instr.sEndpgm] :=
-    LockWalk.step _ _ b _ (cfgInstrAt_compileKernel_exit k)
-      (fun w => by
-        show ((MProg.lockRun [MItem.op (instrOp .sEndpgm)] _).waves w).scc = b
-        rw [lockRun_sEndpgm]; exact hb w)
-      (LockWalk.halted _)
-  obtain rfl := LockWalk.det hNW hW (hPath.walk hW1)
-  have hRef' : TraceRefines st₀ ((σ₁ ++ [Cdna3Instr.sEndpgm]).map (cfgItem (W := 32))) (tr ++ []) := by
-    rw [List.map_append]
-    refine TraceRefines.append hRef ?_
-    show TraceRefines _ [MItem.op (instrOp .sEndpgm)] []
-    exact TraceRefines.insert (fun _ => rfl) (lockRun_sEndpgm _) (TraceRefines.nil _)
-  rw [List.append_nil] at hRef'
-  exact ⟨hRef'.drf hD, hRef'.lockRun⟩
-
--- ===========================================================================
--- 4. The Generic Theorems
+-- 3. The Generic Theorems
 -- ===========================================================================
 
 /-- **In-flight correctness from one check.** If `hk.inflightCheck NW` holds, the compiled
@@ -340,20 +126,11 @@ theorem lowerHKernel_inflight_of_check {hk : HKernel} {NW : Nat} (hI : hk.inflig
         (abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF →
       ∃ hstF : HWgMatrixState NW, stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧ Q hstF := by
-  intro stF hRun
-  obtain ⟨hC, hWf, _hG, hX⟩ := HKernel.inflightCheck_sound hI
-  obtain ⟨hA, hCtrl, hP⟩ := HKernel.cfgAsyncCheck_sound hC
-  have hNW : 0 < NW := by
-    obtain ⟨_, F⟩ := HKernel.asyncCheck_sound hA
-    have := F.nwGt
-    omega
-  obtain ⟨tr, hT, hD, hstF, hH, hL, hQ⟩ :=
-    lowerHKernel_lockTrace_of_check hA ptrs u32s wgX wgY hBounds kernarg hka hbmInit wgZ hExecWP
-  obtain ⟨σ, hW, hEq⟩ := inflightWorkgroupLink NW 32 _ hNW hCtrl hSafe hWf _ stF
-    (fun _ _ => ⟨rfl, rfl⟩) hRun
-  obtain ⟨hDσ, hLR⟩ := lockWalk_drf_lockRun hNW _ hT hD hP (fun _ _ => ⟨rfl, rfl⟩) hW
-  rw [hEq (crossCheck_drfInflight hX hW hDσ), hLR]
-  exact ⟨hstF, hH, hL, hQ⟩
+  obtain ⟨hC, _, _, _⟩ := HKernel.inflightCheck_sound hI
+  exact inflight_of_lockTraceCert (HKernel.inflightCheck_gkernel hI) hSafe
+    (ctrlUniform_abiInit _ _ _ _ _ _ _ _)
+    (lockTraceCert_of_asyncCheck (HKernel.cfgAsyncCheck_sound hC).1 ptrs u32s wgX wgY hBounds
+      kernarg hka hbmInit wgZ hExecWP)
 
 /-- **In-flight correctness of the emitted program.** As `lowerHKernel_inflight_of_check`, for
 every complete in-flight run with sequential-PC fallthrough (`InflightFtRun`) of the
@@ -378,12 +155,15 @@ theorem lowerHKernel_inflightFt_of_check {hk : HKernel} {NW : Nat}
       InflightFtRun (elideFallthrough (compileKernel (lowerHKernel hk)))
         (abiInitBvWorkgroupState NW 32 (buildAbiConfig hk) hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF →
-      ∃ hstF : HWgMatrixState NW, stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧ Q hstF :=
-  fun stF hRun => lowerHKernel_inflight_of_check hI hSafe ptrs u32s wgX wgY hBounds kernarg hka
-    hbmInit wgZ hExecWP stF (inflightFtRun_compileKernel _ hRun)
+      ∃ hstF : HWgMatrixState NW, stF.hbm = hstF.hbm ∧ stF.lds = hstF.lds ∧ Q hstF := by
+  obtain ⟨hC, _, _, _⟩ := HKernel.inflightCheck_sound hI
+  exact inflightFt_of_lockTraceCert (HKernel.inflightCheck_gkernel hI) hSafe
+    (ctrlUniform_abiInit _ _ _ _ _ _ _ _)
+    (lockTraceCert_of_asyncCheck (HKernel.cfgAsyncCheck_sound hC).1 ptrs u32s wgX wgY hBounds
+      kernarg hka hbmInit wgZ hExecWP)
 
 -- ===========================================================================
--- 5. End-to-End
+-- 4. End-to-End
 -- ===========================================================================
 
 /-- **Vertical soundness with in-flight memory operations on the fallthrough-elided CFG.** The conclusion of
@@ -437,7 +217,7 @@ theorem strongIR_wgMatrix_to_elfCo_opt_inflight_sound {NW : Nat} (hk : HKernel)
     kernarg hka hbmInit wgZ hExecWP stF hRun'
 
 -- ===========================================================================
--- 6. Per-Kernel Instances (the kernels of `GemmAsync` and `GemmEpilogueAsync`)
+-- 5. Per-Kernel Instances (the kernels of `GemmAsync` and `GemmEpilogueAsync`)
 -- ===========================================================================
 
 open OpLean.High.Examples
@@ -595,7 +375,7 @@ theorem gemm128Epilogue_inflight_refines_hbm_bv {hk : HKernel}
   exact ⟨fun r c hr hc => by rw [hH]; exact hQ.1 r c hr hc, fun a ha => by rw [hH]; exact hQ.2 a ha⟩
 
 -- ===========================================================================
--- 6.1 `multiWaveWmmaGemm128ReluRdna3HK`
+-- 5.1 `multiWaveWmmaGemm128ReluRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -652,7 +432,7 @@ theorem multiWaveWmmaGemm128ReluRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128ReluRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.2 `multiWaveWmmaGemm128ScaleRdna3HK`
+-- 5.2 `multiWaveWmmaGemm128ScaleRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -709,7 +489,7 @@ theorem multiWaveWmmaGemm128ScaleRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128ScaleRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.3 `multiWaveWmmaGemm128BiasAddRdna3HK`
+-- 5.3 `multiWaveWmmaGemm128BiasAddRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -764,7 +544,7 @@ theorem multiWaveWmmaGemm128BiasAddRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128BiasAddRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.4 `multiWaveWmmaGemm128ScaleReluRdna3HK`
+-- 5.4 `multiWaveWmmaGemm128ScaleReluRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -821,7 +601,7 @@ theorem multiWaveWmmaGemm128ScaleReluRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128ScaleReluRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.5 `multiWaveWmmaGemm128AffineRdna3HK`
+-- 5.5 `multiWaveWmmaGemm128AffineRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -876,7 +656,7 @@ theorem multiWaveWmmaGemm128AffineRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128AffineRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.6 `multiWaveWmmaGemm128AffineReluRdna3HK`
+-- 5.6 `multiWaveWmmaGemm128AffineReluRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -933,7 +713,7 @@ theorem multiWaveWmmaGemm128AffineReluRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128AffineReluRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.7 `multiWaveWmmaGemm128Exp2Rdna3HK`
+-- 5.7 `multiWaveWmmaGemm128Exp2Rdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -988,7 +768,7 @@ theorem multiWaveWmmaGemm128Exp2Rdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128Exp2Rdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.8 `multiWaveWmmaGemm128SquareRdna3HK`
+-- 5.8 `multiWaveWmmaGemm128SquareRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
@@ -1045,7 +825,7 @@ theorem multiWaveWmmaGemm128SquareRdna3_inflight_refines_hbm_bv
       (multiWaveWmmaGemm128SquareRdna3_epilogue_ok ptrs u32s hbmInit wgX wgY Amat BmatT))
 
 -- ===========================================================================
--- 6.9 `multiWaveWmmaGemm128ClampLowRdna3HK`
+-- 5.9 `multiWaveWmmaGemm128ClampLowRdna3HK`
 -- ===========================================================================
 
 set_option maxRecDepth 16384 in
