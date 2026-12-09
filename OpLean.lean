@@ -161,3 +161,5 @@ public import OpLean.High.Auto.Reproofs.WordSuiteNormReduce
 public import OpLean.High.Auto.Reproofs.WordExamples
 public import OpLean.High.Auto.Reproofs.GemmEpilogue
 public import OpLean.High.Auto.Reproofs.ScheduleVariants
+public import OpLean.Llm.Verified
+public import OpLean.Llm.Spec

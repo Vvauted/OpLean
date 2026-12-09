@@ -1,0 +1,12 @@
+{"name":"rope_bf16_rdna3","tensors":["X","CS","OUT"],"u32":["xs_in","ys_in","ys_cs","xs_out","ys_out","c7fff","sel"],"ninstr":37,"stmt":[
+["bind",["op","shl",["imm",2],["op","add",["op","add",["op","mullo",["wgx"],["u32",0]],["op","mullo",["wgy"],["u32",1]]],["op","shl",["imm",1],["lane"]]]]],
+["bind",["load",0,["var",0]]],
+["bind",["load",0,["op","add",["imm",4],["var",0]]]],
+["bind",["op","shl",["imm",2],["op","add",["op","mullo",["wgy"],["u32",2]],["op","shl",["imm",1],["lane"]]]]],
+["bind",["load",1,["var",3]]],
+["bind",["load",1,["op","add",["imm",4],["var",3]]]],
+["bind",["op","fsub",["op","fmul",["var",1],["var",4]],["op","fmul",["var",2],["var",5]]]],
+["bind",["op","fadd",["op","fmul",["var",1],["var",5]],["op","fmul",["var",2],["var",4]]]],
+["bind",["op","add",["op","and",["imm",1],["op","shr",["imm",16],["var",6]]],["op","add",["u32",5],["var",6]]]],
+["bind",["op","add",["op","and",["imm",1],["op","shr",["imm",16],["var",7]]],["op","add",["u32",5],["var",7]]]],
+["store",2,["op","shl",["imm",2],["op","add",["op","add",["op","mullo",["wgx"],["u32",3]],["op","mullo",["wgy"],["u32",4]]],["lane"]]],["op","perm",["var",9],["var",8],["u32",6]]]]}

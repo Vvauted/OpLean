@@ -29,6 +29,7 @@ import OpLean.High.SuiteMatrixEpilogueDefs
 import OpLean.High.SuiteTailCond
 import OpLean.High.SuiteMultiWave
 import OpLean.High.MultiWaveGemmScaleDefs
+import OpLean.Llm.Verified
 
 namespace OpLeanTool
 
@@ -101,7 +102,23 @@ private def highKernelCatalog :
   , ("multi_wave_wmma_gemm128_square_rdna3", OpLean.High.multiWaveWmmaGemm128SquareRdna3HK,
       some OpLean.High.multiWaveWmmaGemm128SquareRdna3Verified)
   , ("multi_wave_wmma_gemm128_clamp_low_rdna3", OpLean.High.multiWaveWmmaGemm128ClampLowRdna3HK,
-      some OpLean.High.multiWaveWmmaGemm128ClampLowRdna3Verified) ]
+      some OpLean.High.multiWaveWmmaGemm128ClampLowRdna3Verified)
+  , ("pack_bf16_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.packBf16LK),
+      some OpLean.Llm.packBf16Verified)
+  , ("swiglu_bf16_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.swigluLK),
+      some OpLean.Llm.swigluVerified)
+  , ("rope_bf16_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.ropeLK),
+      some OpLean.Llm.ropeVerified)
+  , ("res_rmsnorm_bf16_c2_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.resRmsNormLK 2),
+      some OpLean.Llm.resRmsNormC2Verified)
+  , ("res_rmsnorm_bf16_c10_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.resRmsNormLK 10),
+      some OpLean.Llm.resRmsNormC10Verified)
+  , ("causal_softmax_bf16_c2_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.causalSoftmaxLK 2),
+      some OpLean.Llm.causalSoftmaxC2Verified)
+  , ("causal_softmax_bf16_c4_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.causalSoftmaxLK 4),
+      some OpLean.Llm.causalSoftmaxC4Verified)
+  , ("causal_softmax_bf16_c8_rdna3", OpLean.Llm.LaneKernel.shell (OpLean.Llm.causalSoftmaxLK 8),
+      some OpLean.Llm.causalSoftmaxC8Verified) ]
 
 private def findHighKernel? (name : String) :
     Option (String × OpLean.High.HKernel × Option OpLean.Lang.VerifiedKernel) :=
