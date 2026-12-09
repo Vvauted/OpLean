@@ -152,3 +152,12 @@ public import OpLean.High.SuiteMatrixEpilogueCert
 public import OpLean.High.SchedEquiv
 public import OpLean.High.SchedInflight
 public import OpLean.High.SchedCands
+public import OpLean.High.Auto.WordSym
+public import OpLean.High.Auto.WordAuto
+public import OpLean.High.Auto.EpilogueSym
+public import OpLean.High.Auto.Reproofs.WordSuiteTailCond
+public import OpLean.High.Auto.Reproofs.WordSuiteMultiWave
+public import OpLean.High.Auto.Reproofs.WordSuiteNormReduce
+public import OpLean.High.Auto.Reproofs.WordExamples
+public import OpLean.High.Auto.Reproofs.GemmEpilogue
+public import OpLean.High.Auto.Reproofs.ScheduleVariants
