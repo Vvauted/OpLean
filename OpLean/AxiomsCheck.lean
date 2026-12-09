@@ -679,3 +679,11 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.checkCdna3InstrRdna3OkBool_sound
 #print axioms OpLean.High.HKernel.asyncCheck_sound
 #print axioms OpLean.High.HKernel.inflightCheck_sound
+-- Schedule equivalence transfer (schedeq)
+#print axioms OpLean.High.Sched.execWP_of_schedEquiv
+#print axioms OpLean.High.Sched.collectPipelinedLoopLims_of_schedEquiv
+#print axioms OpLean.High.Sched.execWP_init_of_schedEquivK
+#print axioms OpLean.High.Sched.storeSites_of_schedEquivK
+#print axioms OpLean.High.cfgSafe_of_checkSyncAuto_isSome
+#print axioms OpLean.High.gemm128Ablation1Deep_sched_inflight_refines_hbm_bv
+#print axioms OpLean.High.gemm128Fast_sched_inflight_refines_hbm_bv
