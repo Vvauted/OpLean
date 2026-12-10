@@ -223,6 +223,14 @@ public import OpLean.Compiler.IR.ScalarComplete
 public import OpLean.Compiler.IR.Sugar
 public import OpLean.Examples.IR.IRCatalog
 public import OpLean.Examples.IR.IRPorts
+public import OpLean.Compiler.IR.Frame
+public import OpLean.Compiler.IR.Lockstep
+public import OpLean.Compiler.IR.LockstepKernel
+public import OpLean.Compiler.IR.TheoremWg
+public import OpLean.Compiler.IR.PhaseRace
+public import OpLean.Compiler.IR.TheoremMix
+public import OpLean.Examples.IR.MixedKernel
+public import OpLean.Examples.IR.IRCatalogMix
 public import OpLean.Numerics.F32Real
 public import OpLean.Numerics.F32Round
 public import OpLean.Numerics.F32OpsErr
