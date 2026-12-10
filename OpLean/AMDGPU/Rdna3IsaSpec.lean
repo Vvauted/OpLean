@@ -753,7 +753,7 @@ def rdna3Chunk_17 : List Rdna3InstrMeta := [
   mkRdna3Entry "s_sethalt" .other .none false false false false false false false,
   mkRdna3Entry "s_setkill" .other .none false false false false false false false,
   mkRdna3Entry "s_setpc_b64" .branch .none false false false false true false false,
-  mkRdna3Entry "s_setprio" .branch .none false false false false true false false
+  mkRdna3Entry "s_setprio" .other .none false false false false false false false
 ]
 theorem rdna3Chunk_17_scratchInv : rdna3Chunk_17.all rdna3ScratchInv = true := by decide
 

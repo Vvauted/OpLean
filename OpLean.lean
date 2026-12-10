@@ -184,3 +184,5 @@ public import OpLean.Lang.DefUseCfg
 public import OpLean.Lang.DefUseInflight
 public import OpLean.High.EmittedProgress
 public import OpLean.High.InitFidelity
+public import OpLean.AMDGPU.CfgScoreboardR
+public import OpLean.Lang.InflightRelaxed

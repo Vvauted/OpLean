@@ -1103,3 +1103,18 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.lowerHKernel_emitted_inflightFt_anyLaunch_of_check
 #print axioms OpLean.High.gfx1100VerifiedCatalog_all_defUseOk
 #print axioms OpLean.High.gfx1100VerifiedCatalog_emitted_anyLaunch_and_progress
+
+-- Phase 1: Relaxed In-Order LDS Scoreboard (`CfgSafeR`) & `s_setprio` (`OpLean.AMDGPU.CfgScoreboardR`, `OpLean.Lang.InflightRelaxed`):
+#print axioms OpLean.AMDGPU.stepSafe_implies_stepSafeR
+#print axioms OpLean.AMDGPU.checkCfgInvariantR_sound
+#print axioms OpLean.AMDGPU.maskExecBlockR_sound
+#print axioms OpLean.AMDGPU.sameWave_dsWrite_dsLoad_cfgSafeR
+#print axioms OpLean.AMDGPU.sameWave_dsWrite_dsLoad_not_strict
+#print axioms OpLean.AMDGPU.vmLdsDma_dsLoad_rejected_cfgSafeR
+#print axioms OpLean.AMDGPU.dsWrite_barrier_rejected_cfgSafeR
+#print axioms OpLean.AMDGPU.rdna3_s_setprio_is_other
+#print axioms OpLean.AMDGPU.encodeSetprioRdna3_matches_llvm
+#print axioms OpLean.AMDGPU.gfx11HzOp_setprio_safe
+#print axioms OpLean.Lang.issue_pairOk_of_stepSafeR
+#print axioms OpLean.Lang.nonMem_disj_of_stepSafeR
+#print axioms OpLean.Lang.relaxed_barrier_still_drains
