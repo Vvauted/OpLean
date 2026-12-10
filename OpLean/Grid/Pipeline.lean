@@ -130,18 +130,18 @@ theorem linearRmsNorm_pipeline_sound
   obtain ⟨stF, hRun, hAg⟩ := hT₂ r hr
   have hw : c / 32 < 4 := by omega
   have hl : c % 32 < 32 := Nat.mod_lt _ (by decide)
-  have post := (rmsVarNorm128Wg4Fp32Rdna3_emitted_inflight_refines_hbm ptrs₂ u32s₂ ka₂ hka₂ gs₁.hbm
+  have hpost := (rmsVarNorm128Wg4Fp32Rdna3_emitted_inflight_refines_hbm ptrs₂ u32s₂ ka₂ hka₂ gs₁.hbm
     r 0 0 (lane_bound hr (by decide)) (hSep₂ r hr) stF hRun).1 ⟨c / 32, hw⟩ ⟨c % 32, hl⟩
   have hidx : c / 32 * 32 + c % 32 = c := Nat.div_add_mod' c 32
-  dsimp only at post
-  rw [hidx] at post
-  rw [hAg _ ⟨⟨c / 32, hw⟩, ⟨c % 32, hl⟩, trivial, by simp only [hidx]⟩, post]
+  dsimp only at hpost
+  rw [hidx] at hpost
+  rw [hAg _ ⟨⟨c / 32, hw⟩, ⟨c % 32, hl⟩, trivial, by simp only [hidx]⟩, hpost]
   unfold linearRmsNormSpec
   dsimp only
   rw [hX c hc, hOther 1 (Or.inl rfl) c hc, hOther 2 (Or.inr rfl) c hc,
     butterflyTree_congr (n := 7) .sum (g := fun j =>
       f32Mul (wmmaBlockDotBv Amat BmatT (2 * (u32s₁ 2).toNat + 2) r j)
         (wmmaBlockDotBv Amat BmatT (2 * (u32s₁ 2).toNat + 2) r j))
-      (fun j hj => by simp only; rw [hX j (by simpa using hj)]) 7 le_rfl c (by simpa using hc)]
+      (fun j hj => by simp only [hX j (by simpa using hj)]) 7 le_rfl c (by simpa using hc)]
 
 end OpLean.Grid
