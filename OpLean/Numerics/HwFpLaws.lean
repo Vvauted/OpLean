@@ -22,7 +22,7 @@ following **named, documented hypotheses** as an explicit argument; nothing is a
   `|c| + Σ |a_k b_k| ≤ 2¹²⁷`. The vendor documents no accuracy, summation order or
   intermediate precision for WMMA, so `(ε, η)` stays a free parameter of every GEMM bound.
   A sequential FP32 accumulation satisfies it with `ε ≈ 17·2⁻²⁴`; a fused exact-then-round dot
-  product satisfies it with `(u32, eta32)` (`wmmaDotAcc_fused`).
+  product satisfies it with `(u32, 2·eta32)` (`wmmaDotAcc_fused`, `OpLean.Numerics.HwFpModel`).
 * `RcpAcc hw ε` — `v_rcp_f32` on finite inputs with `2⁻¹²⁶ ≤ |x| ≤ 2¹²⁶` returns a finite value
   within relative error `ε` of `1/x`. The RDNA3 ISA guide (§16.12) states "1ULP accuracy,
   denormals are flushed"; `ε = 2⁻²²` covers every reading of "1 ulp" (`docRcpEps`).
@@ -30,7 +30,7 @@ following **named, documented hypotheses** as an explicit argument; nothing is a
   `ε · 2^x + η` of the real `2^x` (`Real.rpow`). ISA: "1ULP accuracy, denormals are flushed";
   `ε = 2⁻²²`, `η = 2⁻¹²⁶` covers the flush of denormal outputs (`docExp2Eps`, `docExp2Eta`).
 
-`hwFpLaws_satisfiable` exhibits one `HwFp` satisfying all three laws at the documented constants
+`hwFpLaws_satisfiable` (`OpLean.Numerics.HwFpModel`) exhibits one `HwFp` satisfying all three laws at the documented constants
 (correctly rounded reciprocal / exponential, fused dot product), so the hypotheses are consistent.
 -/
 
