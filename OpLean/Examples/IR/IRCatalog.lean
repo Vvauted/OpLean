@@ -15,7 +15,7 @@ All 43 `StrongIR` (`HKernel`) binaries of the 58-kernel `gfx1100` catalogue are 
 pass the decidable gates `IR.Gates`, so the ONE theorem `HKernel.compile_sound` gives each of them
 the end-to-end statement w.r.t. the reference interpreter `HStmt.run` (`irCatalog_sound`):
 
-* multi-wave matrix fragment (16): the 2 one-deep and 10 fused `128×128` GEMMs, the unhoisted
+* multi-wave matrix fragment (15): the 2 one-deep and 10 fused `128×128` GEMMs, the unhoisted
   `64×64` (4 waves) and `128×128` (8 waves) GEMMs, FlashAttention-2 (4 waves);
 * single-wave matrix fragment (1): the double-buffered WMMA GEMM;
 * multi-wave scalar fragment (16) and single-wave scalar fragment (11).
