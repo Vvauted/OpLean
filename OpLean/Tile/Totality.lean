@@ -415,4 +415,170 @@ theorem block_total (p : Prog) (L : Launch) (hW : WellTyped p) (hL : LaunchPre p
 
 end Exec
 
+
+/-! ## Grid: disjointness of the blocks and totality of the composition -/
+
+theorem mem_blocks {gx gy : Nat} {b : Nat × Nat} : b ∈ blocks gx gy ↔ b.1 < gx ∧ b.2 < gy := by
+  obtain ⟨x, y⟩ := b
+  simp only [blocks, List.mem_flatMap, List.mem_range, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro ⟨a, ha, a1, ha1, rfl, rfl⟩; exact ⟨ha1, ha⟩
+  · rintro ⟨hx, hy⟩; exact ⟨y, hy, x, hx, rfl, rfl⟩
+
+theorem foldlM_some {α β : Type} (F : α → β → Option α) :
+    ∀ (l : List β) (a : α), (∀ a b, b ∈ l → ∃ a', F a b = some a') → ∃ m, l.foldlM F a = some m
+  | [], a, _ => ⟨a, rfl⟩
+  | b :: bs, a, h => by
+      obtain ⟨a', ha'⟩ := h a b (by simp)
+      obtain ⟨m, hm⟩ := foldlM_some F bs a' (fun x y hy => h x y (by simp [hy]))
+      exact ⟨m, by simp [List.foldlM_cons, ha', hm]⟩
+
+theorem sep_eq {a b S o₁ o₂ : Nat} (h : a * S + o₁ = b * S + o₂) (h₁ : o₁ < S) (h₂ : o₂ < S) :
+    a = b := by
+  have hS : 0 < S := by omega
+  have e₁ : (a * S + o₁) / S = a := by
+    rw [Nat.add_comm, Nat.add_mul_div_right _ _ hS, Nat.div_eq_of_lt h₁, Nat.zero_add]
+  have e₂ : (b * S + o₂) / S = b := by
+    rw [Nat.add_comm, Nat.add_mul_div_right _ _ hS, Nat.div_eq_of_lt h₂, Nat.zero_add]
+  rw [← e₁, ← e₂, h]
+
+theorem own_eq {T a b i : Nat} (h₁ : T * a ≤ i) (h₂ : i < T * a + T) (h₃ : T * b ≤ i)
+    (h₄ : i < T * b + T) : a = b := by
+  have ha : a < b + 1 := Nat.lt_of_mul_lt_mul_left (a := T) (by rw [Nat.mul_succ]; omega)
+  have hb : b < a + 1 := Nat.lt_of_mul_lt_mul_left (a := T) (by rw [Nat.mul_succ]; omega)
+  omega
+
+theorem ownAx_eq_x {o : Own} (hu : o.usesAxis .x = true) {bx₁ by₁ bx₂ by₂ i : Nat}
+    (h₁ : OwnAx o bx₁ by₁ i) (h₂ : OwnAx o bx₂ by₂ i) : bx₁ = bx₂ := by
+  rcases o with _ | ⟨_ | _, T⟩
+  · simp [Own.usesAxis] at hu
+  · exact own_eq h₁.1 h₁.2 h₂.1 h₂.2
+  · simp [Own.usesAxis] at hu
+
+theorem ownAx_eq_y {o : Own} (hu : o.usesAxis .y = true) {bx₁ by₁ bx₂ by₂ i : Nat}
+    (h₁ : OwnAx o bx₁ by₁ i) (h₂ : OwnAx o bx₂ by₂ i) : by₁ = by₂ := by
+  rcases o with _ | ⟨_ | _, T⟩
+  · simp [Own.usesAxis] at hu
+  · simp [Own.usesAxis] at hu
+  · exact own_eq h₁.1 h₁.2 h₂.1 h₂.2
+
+theorem eq_of_mem_of_length_le_one {α : Type} {a b : α} :
+    ∀ {l : List α}, a ∈ l → b ∈ l → l.length ≤ 1 → a = b
+  | [], ha, _, _ => absurd ha (List.not_mem_nil)
+  | [x], ha, hb, _ => by simp at ha hb; rw [ha, hb]
+  | _ :: _ :: _, _, _, h => by simp at h
+
+theorem sepBy_bound {rs rows S : Lin} (h : SepBy rs rows S) (P : Nat → Nat) {i j : Nat}
+    (hi : i < rows.eval P) (hj : j < rs.eval P) : i * rs.eval P + j < S.eval P := by
+  rcases rs with _ | ⟨k, _ | ⟨_, _⟩⟩
+  · exact absurd h id
+  · have hk : Lin.eval P [k] = k := Lin.eval_const P k
+    have hS := (show Lin.Le (Lin.smul k rows) S from h).eval_le P
+    rw [Lin.eval_smul] at hS
+    rw [hk] at hj ⊢
+    have : (i + 1) * k ≤ rows.eval P * k := Nat.mul_le_mul_right _ hi
+    rw [Nat.succ_mul] at this
+    rw [Nat.mul_comm] at hS
+    omega
+  · exact absurd h id
+
+/-- **Disjointness of the blocks' own tiles**: two distinct blocks of the grid never own the same
+global element. -/
+theorem ownedBy_disjoint (p : Prog) (hP : ProgOk p) (P : Nat → Nat) {bx₁ by₁ bx₂ by₂ : Nat}
+    (hx₁ : bx₁ < p.gridX.eval P) (hy₁ : by₁ < p.gridY.eval P)
+    (hx₂ : bx₂ < p.gridX.eval P) (hy₂ : by₂ < p.gridY.eval P)
+    (hne : (bx₁, by₁) ≠ (bx₂, by₂)) {b n : Nat}
+    (o₁ : OwnedBy p P bx₁ by₁ b n) (o₂ : OwnedBy p P bx₂ by₂ b n) : False := by
+  obtain ⟨v₁, V, B₁, hv₁, hb₁, hr₁, hbuf₁, i₁, j₁, ⟨hi₁, hj₁⟩, he₁, ha₁, hc₁⟩ := o₁
+  obtain ⟨v₂, V₂, B₂, hv₂, hb₂, hr₂, hbuf₂, i₂, j₂, ⟨hi₂, hj₂⟩, he₂, ha₂, hc₂⟩ := o₂
+  have hmem₁ : V ∈ p.views := List.mem_of_getElem? hv₁
+  have hmem₂ : V₂ ∈ p.views := List.mem_of_getElem? hv₂
+  have hblt : V.buf < p.bufs.length := (List.getElem?_eq_some_iff.1 hb₁).1
+  have huniq := hP.2.2.2 V.buf hblt
+  rw [hb₁] at huniq
+  have hlen := huniq hr₁
+  have hV : V = V₂ := eq_of_mem_of_length_le_one
+    (List.mem_filter.2 ⟨hmem₁, by simp⟩) (List.mem_filter.2 ⟨hmem₂, by simp [hbuf₂, hbuf₁]⟩) hlen
+  subst hV
+  have hok : OutViewOk p V := by
+    have := hP.2.2.1 V hmem₁
+    rw [hb₁] at this
+    exact this hr₁
+  obtain ⟨hcs, hcolrs, covx, covy⟩ := hok
+  have hW : V.cols.eval P ≤ V.rs.eval P := hcolrs.eval_le P
+  simp only [GView.elem, hcs, Lin.eval_const, Nat.mul_one] at he₁ he₂
+  have heq : bx₁ * V.bxs.eval P + by₁ * V.bys.eval P + (i₁ * V.rs.eval P + j₁) =
+      bx₂ * V.bxs.eval P + by₂ * V.bys.eval P + (i₂ * V.rs.eval P + j₂) := by omega
+  have baseEq : bx₁ * V.bxs.eval P + by₁ * V.bys.eval P = bx₂ * V.bxs.eval P + by₂ * V.bys.eval P →
+      i₁ = i₂ ∧ j₁ = j₂ := fun hb =>
+    rowMajor_inj (W := V.rs.eval P) (by omega) (by omega) (by omega)
+  have gx1 : p.gridX = Lin.const 1 → bx₁ = bx₂ := fun h => by
+    rw [h, Lin.eval_const] at hx₁ hx₂; omega
+  have gy1 : p.gridY = Lin.const 1 → by₁ = by₂ := fun h => by
+    rw [h, Lin.eval_const] at hy₁ hy₂; omega
+  have sepX : V.bys = [] → SepBy V.rs V.rows V.bxs → bx₁ = bx₂ := fun h0 hs => by
+    rw [h0, Lin.eval_nil, Nat.mul_zero, Nat.mul_zero, Nat.add_zero, Nat.add_zero] at heq
+    exact sep_eq heq (sepBy_bound hs P hi₁ (by omega)) (sepBy_bound hs P hi₂ (by omega))
+  have sepY : V.bxs = [] → SepBy V.rs V.rows V.bys → by₁ = by₂ := fun h0 hs => by
+    rw [h0, Lin.eval_nil, Nat.mul_zero, Nat.mul_zero, Nat.zero_add, Nat.zero_add] at heq
+    exact sep_eq heq (sepBy_bound hs P hi₁ (by omega)) (sepBy_bound hs P hi₂ (by omega))
+  have ownX : (V.ownR.usesAxis .x = true ∨ V.ownC.usesAxis .x = true) → i₁ = i₂ ∧ j₁ = j₂ →
+      bx₁ = bx₂ := fun hu hij => by
+    obtain ⟨rfl, rfl⟩ := hij
+    rcases hu with hu | hu
+    · exact ownAx_eq_x hu ha₁ ha₂
+    · exact ownAx_eq_x hu hc₁ hc₂
+  have ownY : (V.ownR.usesAxis .y = true ∨ V.ownC.usesAxis .y = true) → i₁ = i₂ ∧ j₁ = j₂ →
+      by₁ = by₂ := fun hu hij => by
+    obtain ⟨rfl, rfl⟩ := hij
+    rcases hu with hu | hu
+    · exact ownAx_eq_y hu ha₁ ha₂
+    · exact ownAx_eq_y hu hc₁ hc₂
+  have both : bx₁ = bx₂ ∧ by₁ = by₂ := by
+    rcases covx with cx | ⟨hbx0, hux⟩ | ⟨hby0, hsx⟩ <;>
+      rcases covy with cy | ⟨hby0', huy⟩ | ⟨hbx0', hsy⟩
+    · exact ⟨gx1 cx, gy1 cy⟩
+    · have ex := gx1 cx
+      exact ⟨ex, ownY huy (baseEq (by rw [hby0', ex]; simp)) ⟩
+    · exact ⟨gx1 cx, sepY hbx0' hsy⟩
+    · have ey := gy1 cy
+      exact ⟨ownX hux (baseEq (by rw [hbx0, ey]; simp)), ey⟩
+    · have hij := baseEq (by rw [hbx0, hby0']; simp)
+      exact ⟨ownX hux hij, ownY huy hij⟩
+    · have ey := sepY hbx0' hsy
+      exact ⟨ownX hux (baseEq (by rw [hbx0, ey]; simp)), ey⟩
+    · exact ⟨sepX hby0 hsx, gy1 cy⟩
+    · have ex := sepX hby0 hsx
+      exact ⟨ex, ownY huy (baseEq (by rw [hby0', ex]; simp))⟩
+    · exact ⟨sepX hby0 hsx, sepY hbx0' hsy⟩
+  exact hne (by rw [both.1, both.2])
+
+/-- **D2 — totality of the grid semantics.** For every element model, a well-typed program
+launched under its launch precondition has a defined grid semantics: every block runs, and no two
+blocks write the same global element. -/
+theorem grid_defined (M : ElemModel) [HwFp] (p : Prog) (L : Launch) (hW : WellTyped p)
+    (hL : LaunchPre p L) : GridDefined M p L := by
+  constructor
+  · unfold gridRun
+    apply foldlM_some
+    intro mem b hb
+    obtain ⟨hx, hy⟩ := mem_blocks.1 hb
+    obtain ⟨st, h, -⟩ := block_total M p L hW hL b.1 b.2 hx hy
+    exact ⟨_, by rw [h]; rfl⟩
+  · intro b₁ hb₁ b₂ hb₂ hne s₁ s₂ h₁ h₂ buf n
+    by_contra hc
+    simp only [not_or] at hc
+    obtain ⟨hx₁, hy₁⟩ := mem_blocks.1 hb₁
+    obtain ⟨hx₂, hy₂⟩ := mem_blocks.1 hb₂
+    obtain ⟨st₁, e₁, o₁⟩ := block_total M p L hW hL b₁.1 b₁.2 hx₁ hy₁
+    obtain ⟨st₂, e₂, o₂⟩ := block_total M p L hW hL b₂.1 b₂.2 hx₂ hy₂
+    rw [h₁] at e₁; cases e₁
+    rw [h₂] at e₂; cases e₂
+    exact ownedBy_disjoint p hW.1 L.P hx₁ hy₁ hx₂ hy₂ (by simpa using hne) (o₁ buf n hc.1) (o₂ buf n hc.2)
+
+/-- D2 for the hardware element model. -/
+theorem grid_defined_hw [HwFp] (p : Prog) (L : Launch) (hW : WellTyped p) (hL : LaunchPre p L) :
+    GridDefined hwModel p L :=
+  grid_defined hwModel p L hW hL
+
 end OpLean.TileLang
