@@ -1177,3 +1177,18 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Examples.Language.gemmId1DeepHoisted_compiled_sound
 #print axioms OpLean.Examples.Language.gemmId1DeepUnhoisted_compiled_sound
 #print axioms OpLean.Examples.Language.scaledSwiglu_compiled_sound
+
+-- Main line stage 1: unified source AST `KernelAst` and the proved-once end-to-end compiler theorem (`OpLean.Compiler.Language.OneWaveRun`, `OpLean.Compiler.Language.Unified`):
+#print axioms OpLean.Compiler.Language.lockWalk_exists_of_bvCfgExec_one
+#print axioms OpLean.Compiler.Language.inflightFtRun_emitted_anyLaunch_exists_of_bvCfgExec
+#print axioms OpLean.Compiler.Language.packBf16Pair_unpack
+#print axioms OpLean.Compiler.Language.gemmInit_decode
+#print axioms OpLean.Compiler.Language.tileWg_inflightSound
+#print axioms OpLean.Compiler.Language.oneWave_inflightSound
+#print axioms OpLean.Compiler.Language.tileWave_inflightSound
+#print axioms OpLean.Compiler.Language.lane_inflightSound
+#print axioms OpLean.Compiler.Language.epStep_storeSites_lims
+#print axioms OpLean.Compiler.Language.mkFastGemm128_storeSites_of_epStep
+#print axioms OpLean.Compiler.Language.gemmFast_inflightSound
+#print axioms OpLean.Compiler.Language.gemm_inflightSound
+#print axioms OpLean.Compiler.Language.KernelAst.compile_sound
