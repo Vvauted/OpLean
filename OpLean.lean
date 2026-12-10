@@ -19,6 +19,17 @@ public import OpLean.Tile.Typing
 public import OpLean.Tile.Examples
 public import OpLean.Tile.GemmSpec
 public import OpLean.Tile.Totality
+public import OpLean.Tile.Elab
+public import OpLean.Tile.ElabBasic
+public import OpLean.Tile.ElabLeaf
+public import OpLean.Tile.ElabSimA
+public import OpLean.Tile.ElabSimB
+public import OpLean.Tile.ElabSimC
+public import OpLean.Tile.ElabSimD
+public import OpLean.Tile.ElabCorrect
+public import OpLean.Tile.ElabExamples
+public import OpLean.Tile.ElabGrid
+public import OpLean.Tile.ElabComplete
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
