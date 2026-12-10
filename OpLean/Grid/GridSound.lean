@@ -725,43 +725,48 @@ Hypotheses (all about the isolated behaviour of one workgroup):
   `hbm` field;
 * `hConf`: every state workgroup `g` reaches **in isolation** from its launch state on `hbm₀`
   is `FpConfined O` (reads outside `O`, writes inside `O`);
-* `hFunc`: for every initial HBM `h` agreeing with `hbm₀` outside `O`, every complete isolated
-  run of workgroup `g` ends with `val g` on `tile g` and `h` elsewhere;
+* `hFunc`: every complete isolated run of workgroup `g` from its launch state on `hbm₀` ends in
+  an HBM satisfying the per-workgroup postcondition `Post g`;
+* `hFrame`: for every initial HBM `h` agreeing with `hbm₀` outside `O`, every complete isolated
+  run of workgroup `g` leaves every address outside `tile g` at its value in `h`;
+* `hPostLocal`: `Post g` only looks at `tile g`;
 * `hDisj`: the tiles are pairwise disjoint.
 
 Conclusion: every complete concurrent execution of the whole grid from `gridInit launch hbm₀`
-(any interleaving) ends with `val g` on every `tile g` and `hbm₀` outside all tiles. -/
+(any interleaving) ends in an HBM satisfying every `Post g` and equal to `hbm₀` outside all
+tiles. -/
 theorem inflightGrid_sound_of_confined {N NW W : Nat} (prog : Cdna3Program)
     (launch : Fin N → (BitVec 64 → BitVec 32) → BvWorkgroupState NW W)
     (hLhbm : ∀ g h, (launch g h).hbm = h)
     (hLind : ∀ g h h', { launch g h with hbm := h' } = launch g h')
     (hbm₀ : BitVec 64 → BitVec 32) (O : BitVec 64 → Prop)
-    (tile : Fin N → BitVec 64 → Prop) (val : Fin N → BitVec 64 → BitVec 32)
+    (tile : Fin N → BitVec 64 → Prop) (Post : Fin N → (BitVec 64 → BitVec 32) → Prop)
+    (hPostLocal : ∀ g (h h' : BitVec 64 → BitVec 32), (∀ a, tile g a → h a = h' a) →
+      Post g h → Post g h')
     (hDisj : ∀ g₁ g₂ a, g₁ ≠ g₂ → tile g₁ a → ¬ tile g₂ a)
     (hConf : ∀ g s, InflightFtExec prog (inflightInit (launch g hbm₀)) s → FpConfined O s)
-    (hFunc : ∀ g (h : BitVec 64 → BitVec 32), (∀ a, ¬ O a → h a = hbm₀ a) →
-      ∀ stF, InflightFtRun prog (launch g h) stF →
-        (∀ a, tile g a → stF.hbm a = val g a) ∧ (∀ a, ¬ tile g a → stF.hbm a = h a))
+    (hFunc : ∀ g stF, InflightFtRun prog (launch g hbm₀) stF → Post g stF.hbm)
+    (hFrame : ∀ g (h : BitVec 64 → BitVec 32), (∀ a, ¬ O a → h a = hbm₀ a) →
+      ∀ stF, InflightFtRun prog (launch g h) stF → ∀ a, ¬ tile g a → stF.hbm a = h a)
     {gsF : InflightGridState N NW W} (hComplete : GridComplete gsF)
     (hExec : InflightGridExec prog (gridInit launch hbm₀) gsF) :
-    (∀ g a, tile g a → gsF.hbm a = val g a) ∧ (∀ a, (∀ g, ¬ tile g a) → gsF.hbm a = hbm₀ a) := by
+    (∀ g, Post g gsF.hbm) ∧ (∀ a, (∀ g, ¬ tile g a) → gsF.hbm a = hbm₀ a) := by
   -- invariant over the concurrent execution
   have main : ∀ {gs₁ gs₃ : InflightGridState N NW W}, InflightGridExec prog gs₁ gs₃ →
       GridComplete gs₃ → ∀ iso : Fin N → InflightState NW W, GridRel O gs₁ iso →
       (∀ g, InflightFtExec prog (inflightInit (launch g hbm₀)) (iso g)) →
       (∀ g a, tile g a → gs₁.hbm a = (iso g).wg.hbm a) →
       (∀ a, (∀ g, ¬ tile g a) → gs₁.hbm a = hbm₀ a) →
-      (∀ g a, tile g a → gs₃.hbm a = val g a) ∧ (∀ a, (∀ g, ¬ tile g a) → gs₃.hbm a = hbm₀ a) := by
+      (∀ g, Post g gs₃.hbm) ∧ (∀ a, (∀ g, ¬ tile g a) → gs₃.hbm a = hbm₀ a) := by
     intro gs₁ gs₃ hex
     induction hex with
     | refl gs =>
         intro hC iso hR hReach hTile hOut
-        refine ⟨fun g a ha => ?_, hOut⟩
+        refine ⟨fun g => ?_, hOut⟩
         have hiso := hR.complete hC g
         have hRun : InflightFtRun prog (launch g hbm₀) (iso g).wg := by
           have := hReach g; rw [hiso] at this; exact this
-        rw [hTile g a ha]
-        exact (hFunc g hbm₀ (fun _ _ => rfl) _ hRun).1 a ha
+        exact hPostLocal g _ _ (fun a ha => (hTile g a ha).symm) (hFunc g _ hRun)
     | @step gs₁ gs₂ gs₃ hStep hTail ih =>
         intro hC iso hR hReach hTile hOut
         cases hStep with
@@ -846,8 +851,8 @@ theorem inflightGrid_sound_of_confined {N NW W : Nat} (prog : Cdna3Program)
               have hRunT : InflightFtRun prog (launch gAct h') tF.wg := by
                 have := (hext.gridSnoc hst₂).gridTrans hexTF
                 rw [htFeq] at this; exact this
-              have e1 := (hFunc gAct hbm₀ (fun _ _ => rfl) _ hRunF).2 b hnt
-              have e2 := (hFunc gAct h' hadm _ hRunT).2 b hnt
+              have e1 := hFrame gAct hbm₀ (fun _ _ => rfl) _ hRunF b hnt
+              have e2 := hFrame gAct h' hadm _ hRunT b hnt
               have e3 := hAgTF b (fun h => h)
               simp only [h', Function.update_self] at e2
               exact bitvec_ne_add_one (hbm₀ b) (e1.symm.trans (e3.trans e2))
@@ -874,5 +879,26 @@ theorem inflightGrid_sound_of_confined {N NW W : Nat} (prog : Cdna3Program)
     simp only [inflightInit]; rw [this]; exact LocEqv.refl _
   · show hbm₀ a = (launch g hbm₀).hbm a; rw [hLhbm]
   · show hbm₀ a = (launch g hbm₀).hbm a; rw [hLhbm]
+
+/-- `inflightGrid_sound_of_confined` with explicit expected values on each tile. -/
+theorem inflightGrid_sound_of_confined_val {N NW W : Nat} (prog : Cdna3Program)
+    (launch : Fin N → (BitVec 64 → BitVec 32) → BvWorkgroupState NW W)
+    (hLhbm : ∀ g h, (launch g h).hbm = h)
+    (hLind : ∀ g h h', { launch g h with hbm := h' } = launch g h')
+    (hbm₀ : BitVec 64 → BitVec 32) (O : BitVec 64 → Prop)
+    (tile : Fin N → BitVec 64 → Prop) (val : Fin N → BitVec 64 → BitVec 32)
+    (hDisj : ∀ g₁ g₂ a, g₁ ≠ g₂ → tile g₁ a → ¬ tile g₂ a)
+    (hConf : ∀ g s, InflightFtExec prog (inflightInit (launch g hbm₀)) s → FpConfined O s)
+    (hFunc : ∀ g (h : BitVec 64 → BitVec 32), (∀ a, ¬ O a → h a = hbm₀ a) →
+      ∀ stF, InflightFtRun prog (launch g h) stF →
+        (∀ a, tile g a → stF.hbm a = val g a) ∧ (∀ a, ¬ tile g a → stF.hbm a = h a))
+    {gsF : InflightGridState N NW W} (hComplete : GridComplete gsF)
+    (hExec : InflightGridExec prog (gridInit launch hbm₀) gsF) :
+    (∀ g a, tile g a → gsF.hbm a = val g a) ∧ (∀ a, (∀ g, ¬ tile g a) → gsF.hbm a = hbm₀ a) :=
+  inflightGrid_sound_of_confined prog launch hLhbm hLind hbm₀ O tile
+    (fun g h => ∀ a, tile g a → h a = val g a)
+    (fun g h h' hag hP a ha => (hag a ha).symm.trans (hP a ha)) hDisj hConf
+    (fun g stF hRun => (hFunc g hbm₀ (fun _ _ => rfl) stF hRun).1)
+    (fun g h hadm stF hRun => (hFunc g h hadm stF hRun).2) hComplete hExec
 
 end OpLean.Grid
