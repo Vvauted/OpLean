@@ -236,3 +236,183 @@ theorem writeLoc_total (p : Prog) (σ : Scope) (E : Env) (st : BState) (mask : B
       exact if_pos hcond
   | gather => exact absurd hD id
 
+
+/-! ## Workgroup totality -/
+
+section Exec
+
+variable (M : ElemModel) [HwFp]
+
+omit [HwFp] in
+theorem readLoc_onChip (p : Prog) (Γ : Ctx) (E : Env) (st : BState) (hI : Initd Γ st) (R C : Nat)
+    (l : Loc) (h : Prog.OnChipIn Γ l) : ∃ T, readLoc p E st false R C l = some T := by
+  cases l with
+  | sh s => exact Option.isSome_iff_exists.1 (hI _ h)
+  | fr f => exact Option.isSome_iff_exists.1 (hI _ h)
+  | view => exact absurd h id
+  | gather => exact absurd h id
+
+/-- **Leaf totality.** -/
+theorem leaf_total (p : Prog) (σ : Scope) (Γ : Ctx) (E : Env) (st : BState) (s : Stmt)
+    (hl : LeafOk p σ Γ s) (hI : Initd Γ st) (hr : EnvOk p E σ st) (hO : OutOwn p E st)
+    (hL : LaunchPre p E.L) :
+    ∃ st', exec M p E s st = some st' ∧ Initd (leafOut s Γ) st' ∧ OutOwn p E st' ∧ st'.it = st.it := by
+  cases s with
+  | copy src dst mask =>
+      obtain ⟨⟨R, C⟩, hcs, h1⟩ := OptP.elim hl
+      obtain ⟨ds, hds, h2⟩ := OptP.elim h1
+      obtain ⟨dd, hdd, hS, hD, -, -, -⟩ := OptP.elim h2
+      obtain ⟨T, hT⟩ := readLoc_total p σ Γ E st mask R C src hS hI hr hL
+      obtain ⟨st', hw, hit, hO', -, -, hInit⟩ :=
+        writeLoc_total p σ E st mask R C (fun i j => M.cvt ds dd (T i j)) dst hD hr hL.1 hO
+      refine ⟨st', ?_, hInit Γ hI, hO', hit⟩
+      simp only [exec, hcs, hds, hdd, hT, Option.bind_some, hw]
+  | fill dst w =>
+      obtain ⟨⟨R, C⟩, hsh, hD, -⟩ := OptP.elim hl
+      obtain ⟨st', hw, hit, hO', -, -, hInit⟩ :=
+        writeLoc_total p σ E st false R C (fun _ _ => w) dst hD hr hL.1 hO
+      exact ⟨st', by simp only [exec, hsh, hw], hInit Γ hI, hO', hit⟩
+  | gemm a b c =>
+      obtain ⟨⟨Ma, K⟩, ha, h1⟩ := OptP.elim hl
+      obtain ⟨⟨Nb, K'⟩, hb, h2⟩ := OptP.elim h1
+      obtain ⟨da, hda, h3⟩ := OptP.elim h2
+      obtain ⟨db, hdb, h4⟩ := OptP.elim h3
+      obtain ⟨Fc, hFc, hina, hinb, hinc, -⟩ := OptP.elim h4
+      obtain ⟨A, hA⟩ := readLoc_onChip p Γ E st hI Ma K a hina
+      obtain ⟨B, hB⟩ := readLoc_onChip p Γ E st hI Nb K b hinb
+      obtain ⟨Cv, hC⟩ := Option.isSome_iff_exists.1 (hI _ hinc)
+      simp only [exec, ha, hb, hda, hdb, hFc, hA, hB, hC, Option.some.injEq, exists_eq_left']
+      exact ⟨Initd.mono hI (fun _ h => h) (fun f h => upd_isSome _ _ _ _ h), hO, trivial⟩
+  | map dst e ops =>
+      obtain ⟨Fd, hFd, -, -, -, hops⟩ := OptP.elim hl
+      have hready : ops.all (Operand.ready st) = true := List.all_eq_true.2 fun o ho => by
+        have := hops o ho
+        cases o with
+        | fr f bc => exact hI _ this.1
+        | scalar => rfl
+        | lit => rfl
+      simp only [exec, hFd, hready, if_true, Option.some.injEq, exists_eq_left']
+      refine ⟨?_, hO, trivial⟩
+      exact Initd.insert_fr (Initd.mono hI (fun _ h => h) (fun f h => upd_isSome _ _ _ _ h)) (by simp)
+  | epi f e =>
+      obtain ⟨F, hF, -, hin⟩ := OptP.elim hl
+      obtain ⟨T, hT⟩ := Option.isSome_iff_exists.1 (hI _ hin)
+      simp only [exec, hT, Option.some.injEq, exists_eq_left']
+      exact ⟨Initd.mono hI (fun _ h => h) (fun f h => upd_isSome _ _ _ _ h), hO, trivial⟩
+  | reduce dst src op dim scratch =>
+      obtain ⟨Fs, hFs, h1⟩ := OptP.elim hl
+      obtain ⟨Fd, hFd, hin, -, -, -⟩ := OptP.elim h1
+      obtain ⟨S, hS⟩ := Option.isSome_iff_exists.1 (hI _ hin)
+      cases scratch with
+      | none =>
+          simp only [exec, hFs, hFd, hS, Option.some.injEq, exists_eq_left']
+          refine ⟨?_, hO, trivial⟩
+          exact Initd.insert_fr (Initd.mono hI (fun _ h => h) (fun f h => upd_isSome _ _ _ _ h)) (by simp)
+      | some s =>
+          simp only [exec, hFs, hFd, hS, Option.some.injEq, exists_eq_left']
+          refine ⟨?_, hO, trivial⟩
+          intro b hb
+          simp only [leafOut, List.mem_filter, List.mem_insert_iff, decide_eq_true_eq] at hb
+          obtain ⟨hb1, hb2⟩ := hb
+          rcases hb1 with rfl | hb1
+          · simp [upd]
+          · have := hI b hb1
+            cases b with
+            | sh s' =>
+                have hs : s' ≠ s := fun h => hb2 (h ▸ rfl)
+                simpa [upd, hs] using this
+            | fr f => exact upd_isSome _ _ _ _ this
+  | _ => exact absurd hl id
+
+omit [HwFp] in
+theorem lookup_mem {σ : Scope} {k : Nat} {t : Lin} (h : σ.lookup k = some t) : k ∈ σ.map Prod.fst := by
+  induction σ with
+  | nil => simp [List.lookup] at h
+  | cons x xs ih =>
+      obtain ⟨a, b⟩ := x
+      simp only [List.lookup] at h
+      by_cases hka : k = a
+      · simp [hka]
+      · have : (k == a) = false := by simp [hka]
+        rw [this] at h
+        simp [ih h]
+
+/-- **Workgroup totality**: a typed statement runs from every state satisfying the invariant, and
+re-establishes it (iterators of the scope unchanged). -/
+theorem exec_total (p : Prog) (E : Env) (hL : LaunchPre p E.L) :
+    ∀ {σ Γ s Γ'}, HasType p σ Γ s Γ' → ∀ st, Initd Γ st → EnvOk p E σ st → OutOwn p E st →
+      ∃ st', exec M p E s st = some st' ∧ Initd Γ' st' ∧ OutOwn p E st' ∧
+        ∀ k t, σ.lookup k = some t → st'.it k = st.it k := by
+  intro σ Γ s Γ' h
+  induction h with
+  | skip => intro st hI _ hO; exact ⟨st, rfl, hI, hO, fun _ _ _ => rfl⟩
+  | barrier => intro st hI _ hO; exact ⟨st, rfl, hI, hO, fun _ _ _ => rfl⟩
+  | seq _ _ ih1 ih2 =>
+      intro st hI hr hO
+      obtain ⟨s1, e1, i1, o1, k1⟩ := ih1 st hI hr hO
+      have hr1 : EnvOk _ E _ s1 := ⟨hr.1, hr.2.1, fun i t hl => (k1 i t hl) ▸ hr.2.2 i t hl⟩
+      obtain ⟨s2, e2, i2, o2, k2⟩ := ih2 s1 i1 hr1 o1
+      exact ⟨s2, by simp [exec, e1, e2], i2, o2, fun k t hl => (k2 k t hl).trans (k1 k t hl)⟩
+  | @loop σ Γ Γb it trips stg body hit _ hsub ih =>
+      intro st hI hr hO
+      have key : ∀ m, m ≤ trips.eval E.L.P → ∃ s, iterN (fun i s => exec M p E body
+          { s with it := upd s.it it i }) m st = some s ∧ Initd Γ s ∧ OutOwn p E s ∧
+          ∀ k t, σ.lookup k = some t → s.it k = st.it k := by
+        intro m
+        induction m with
+        | zero => intro _; exact ⟨st, rfl, hI, hO, fun _ _ _ => rfl⟩
+        | succ m ihm =>
+            intro hm
+            obtain ⟨s, es, is, os, ks⟩ := ihm (by omega)
+            have hr' : EnvOk p E ((it, trips) :: σ) { s with it := upd s.it it m } := by
+              refine ⟨hr.1, hr.2.1, fun i t hl => ?_⟩
+              simp only [List.lookup] at hl
+              by_cases hi : i = it
+              · subst hi
+                simp only [beq_self_eq_true, Option.some.injEq] at hl
+                subst hl
+                simp only [upd_same]; omega
+              · have : (i == it) = false := by simp [hi]
+                rw [this] at hl
+                simp only [upd_ne _ _ hi, ks i t hl]
+                exact hr.2.2 i t hl
+            obtain ⟨s2, e2, i2, o2, k2⟩ := ih { s with it := upd s.it it m }
+              (Initd.mono is (fun _ h => h) (fun _ h => h)) hr' os
+            refine ⟨s2, by simp only [iterN, es, Option.bind_some]; exact e2,
+              fun b hb => i2 b (hsub b hb), o2, fun k t hl => ?_⟩
+            have hk : k ≠ it := fun h => hit (h ▸ lookup_mem hl)
+            have hl2 : ((it, trips) :: σ).lookup k = some t := by
+              simp only [List.lookup]
+              have : (k == it) = false := by simp [hk]
+              rw [this]; exact hl
+            rw [k2 k t hl2]
+            simp only [upd_ne _ _ hk, ks k t hl]
+      obtain ⟨s, es, is, os, ks⟩ := key _ le_rfl
+      exact ⟨s, es, is, os, ks⟩
+  | @ite σ Γ Γ₁ Γ₂ c t e _ _ _ ih1 ih2 =>
+      intro st hI hr hO
+      by_cases hcond : c.holds E st
+      · obtain ⟨s1, e1, i1, o1, k1⟩ := ih1 st hI hr hO
+        refine ⟨s1, by simp [exec, hcond, e1], fun b hb => i1 b (List.mem_filter.1 hb).1, o1, k1⟩
+      · obtain ⟨s2, e2, i2, o2, k2⟩ := ih2 st hI hr hO
+        refine ⟨s2, by simp [exec, hcond, e2], fun b hb => i2 b ?_, o2, k2⟩
+        simpa using (List.mem_filter.1 hb).2
+  | leaf _ hl =>
+      intro st hI hr hO
+      obtain ⟨st', e, i, o, hit⟩ := leaf_total M p _ _ E st _ hl hI hr hO hL
+      exact ⟨st', e, i, o, fun k t _ => by rw [hit]⟩
+
+/-- **Block totality**: every block of the grid of a well-typed program runs, and writes only in
+its own tiles. -/
+theorem block_total (p : Prog) (L : Launch) (hW : WellTyped p) (hL : LaunchPre p L) (bx by_ : Nat)
+    (hbx : bx < p.gridX.eval L.P) (hby : by_ < p.gridY.eval L.P) :
+    ∃ st, blockRun M p L bx by_ = some st ∧ OutOwn p ⟨L, bx, by_⟩ st := by
+  obtain ⟨-, ⟨Γ, hT⟩, -, -⟩ := hW
+  obtain ⟨st, e, -, o, -⟩ := exec_total M p ⟨L, bx, by_⟩ hL hT BState.init
+    (fun b hb => by cases hb) ⟨hbx, hby, fun i t hl => by simp [List.lookup] at hl⟩
+    (fun b n h => absurd rfl h)
+  exact ⟨st, e, o⟩
+
+end Exec
+
+end OpLean.TileLang
