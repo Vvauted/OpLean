@@ -214,3 +214,10 @@ public import OpLean.Compiler.Language.Unified
 public import OpLean.Examples.Language.UnifiedPorts
 public import OpLean.Examples.Language.UnifiedPortsGemm
 public import OpLean.Examples.Language.UnifiedCatalog
+public import OpLean.Compiler.Language.MatrixEval
+public import OpLean.Compiler.IR.Semantics
+public import OpLean.Compiler.IR.Scalar
+public import OpLean.Compiler.IR.ScalarWave
+public import OpLean.Compiler.IR.Theorem
+public import OpLean.Examples.IR.IRCatalog
+public import OpLean.Examples.IR.IRPorts
