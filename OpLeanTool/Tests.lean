@@ -720,7 +720,7 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
   assertTrue (← emitBin.pathExists) s!"oplean_emit binary exists at {emitBin}"
   let rcList ← cliMain ["emit-co", "--list"] (some repoRoot)
   assertEq rcList (0 : UInt32) "emit-co --list exit 0"
-  let outSelf ← IO.Process.output {
+  let outSelf ← wrappedOutput {
     cmd := emitBin.toString
     args := #["--self-test"]
     cwd := some repoRoot
@@ -730,7 +730,7 @@ private def testVerifiedDslEmitAndAuditLiveLean (repoRoot : System.FilePath) : I
   let rdna3Dec ← loadCdna3XmlDecoder rdna3IsaPath
   IO.FS.withTempDir fun tmpDir => do
     let coOutDir := tmpDir / "verified_co"
-    let out ← IO.Process.output {
+    let out ← wrappedOutput {
       cmd := emitBin.toString
       args := #["--all", "--out", coOutDir.toString]
       cwd := some repoRoot
@@ -780,7 +780,7 @@ private def testEmitCertificationManifest (repoRoot : System.FilePath) : IO Unit
   IO.FS.withTempDir fun tmpDir => do
     let coOutDir := tmpDir / "verified_co"
     let manifestPath := tmpDir / "manifest" / "cert_manifest.json"
-    let out ← IO.Process.output {
+    let out ← wrappedOutput {
       cmd := emitBin.toString
       args := #["--all", "--out", coOutDir.toString, "--manifest", manifestPath.toString]
       cwd := some repoRoot
@@ -945,7 +945,7 @@ private def testFastCfgCertAndZeroTcbBinaryLifterLiveLean (repoRoot : System.Fil
 
   IO.FS.withTempDir fun tmpDir => do
     let swizCo := tmpDir / "swizzled_transpose_verified.co"
-    let out ← IO.Process.output {
+    let out ← wrappedOutput {
       cmd := emitBin.toString
       args := #["swizzled_transpose", "--out", swizCo.toString]
       cwd := some repoRoot

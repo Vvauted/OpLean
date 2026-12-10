@@ -631,7 +631,7 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       if !(← emitBin.pathExists) then
         eprintln s!"[emit-co] ERROR: proof-gated emitter binary not built ({emitBin}). Run `lake build oplean_emit` first."
         return 2
-      let out ← IO.Process.output {
+      let out ← wrappedOutput {
         cmd := emitBin.toString
         args := rest.toArray
         cwd := some repoRoot
