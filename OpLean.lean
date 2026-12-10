@@ -194,3 +194,8 @@ public import OpLean.Compiler.Language.Realize
 public import OpLean.Examples.Language.FlagshipGpuPrograms
 public import OpLean.Llm.SpecFull
 public import OpLean.Grid.InflightGrid
+public import OpLean.Language.Ast
+public import OpLean.Compiler.Language.Compile
+public import OpLean.Examples.Language.CompiledGpuProgramsDefs
+public import OpLean.Examples.Language.CompiledCrossCerts
+public import OpLean.Examples.Language.CompiledGpuPrograms

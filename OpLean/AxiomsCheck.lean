@@ -1154,3 +1154,26 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Grid.inflightGrid_progress
 #print axioms OpLean.Grid.inflightGrid_disjoint_sound
 #print axioms OpLean.Grid.verifiedTransformerLayer_emitted_inflight_sound
+
+-- Phase 5: Deep `gpu_program` AST, Automatic Proved-Once Compiler, & 8 Newly Compiled Verified RDNA3 Binaries (`OpLean.Language.Ast`, `OpLean.Compiler.Language.Compile`, `OpLean.Examples.Language.CompiledGpuPrograms`):
+#print axioms OpLean.Language.WordKernelAst.evalGpuM_total
+#print axioms OpLean.Language.GemmKernelAst.evalGpuM_total
+#print axioms OpLean.Compiler.Language.compileWordExpr_symStep_sound
+#print axioms OpLean.Compiler.Language.compileWordAst_symStep_sound
+#print axioms OpLean.Compiler.Language.compileWordAst_emitted_inflight_anyLaunch_sound
+#print axioms OpLean.Compiler.Language.compileEpilogue_epStep_sound
+#print axioms OpLean.Compiler.Language.compileGemmAst_2deep_zero_bankReplays
+#print axioms OpLean.Compiler.Language.gemmEvalTile_eq_wmmaBlockDotBv
+#print axioms OpLean.Compiler.Language.compileGemmAst_emitted_inflight_anyLaunch_sound
+#print axioms OpLean.Compiler.Language.compileGemmAst_id_1deep_emitted_inflight_anyLaunch_sound
+#print axioms OpLean.Compiler.Language.compileLaneAst_emitted_inflight_anyLaunch_sound
+#print axioms OpLean.Compiler.Language.compileLaneAst_emitted_inflight_anyLaunch_anyLds_sound
+#print axioms OpLean.Examples.Language.fusedAxpySumW2_compiled_sound
+#print axioms OpLean.Examples.Language.fusedAxpySumW4_compiled_sound
+#print axioms OpLean.Examples.Language.condFmaOrMaxW2_compiled_sound
+#print axioms OpLean.Examples.Language.gemmScaleBiasReluSquare_compiled_sound
+#print axioms OpLean.Examples.Language.gemmScaleBiasReluSquare_zero_bankReplays
+#print axioms OpLean.Examples.Language.gemmId2DeepHoisted_compiled_sound
+#print axioms OpLean.Examples.Language.gemmId1DeepHoisted_compiled_sound
+#print axioms OpLean.Examples.Language.gemmId1DeepUnhoisted_compiled_sound
+#print axioms OpLean.Examples.Language.scaledSwiglu_compiled_sound
