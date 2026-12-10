@@ -1207,3 +1207,6 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Examples.Language.wordBiasReluW4_unified_spec
 #print axioms OpLean.Examples.Language.fusedAxpySumW2_unified
 #print axioms OpLean.Examples.Language.gemmScaleBiasReluSquare_unified
+#print axioms OpLean.Examples.Language.gemmReluFast_gates
+#print axioms OpLean.Examples.Language.gemmReluFast_epStep
+#print axioms OpLean.Examples.Language.gemmReluFast_unified_reproves_catalogue
