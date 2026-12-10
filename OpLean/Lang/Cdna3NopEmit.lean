@@ -26,13 +26,16 @@ encodes every non-gfx1100 program with the CDNA3 tables):
    chosen at least as strict as LLVM 18 (`GCNHazardRecognizer::checkMAIVALUHazards`,
    `checkMAIHazards90A`, `checkVALUHazards` for `gfx940`/`gfx942`):
    * `v_mfma_f32_16x16x16_bf16` is a 4-pass XDL op (LLVM 18 `gfx942` sched model; `llc` inserts
-     `s_nop 6` = 7 wait states before a VALU or VMEM read of its result); any other MFMA mnemonic is
-     treated as a 16-pass XDL op, whose windows dominate every DGEMM/SMFMA window;
+     `s_nop 6` = 7 wait states before a VALU or VMEM read of its result). It is the only MFMA the
+     compiler emits; a program with any other MFMA (or a `v_wmma`) is rejected by
+     `cdna3NopCheckProgram` (`Cdna3Instr.cdna3NopModelled`), so no other pass count or
+     `srcC`-forwarding rule needs to be trusted;
    * DS instructions are classified with the `vmem` kind, which adds the MFMA-`srcC` WAR check that
      the model's `ds` kind lacks (LLVM's `IsMemOrExport` includes DS);
    * the MFMA `srcC` WAR window is applied whatever the register file of `srcC` (LLVM's
      `IsSMFMAReadAsCFn` does not restrict it to VGPRs);
-   * the same-family full-overlap `srcC` exemption only applies between identical mnemonics.
+   * the full-overlap `srcC` exemption (`0` wait states) is the model's same-family rule, which
+     LLVM also grants (any full-register overlap, except 2-pass / DGEMM 4x4 producers).
 2. **LLVM wait-state counting** (`stepNopNextL`, `CfgNopSafeL`). The model's `stepNopNext` ages the
    pending windows by `passes` at an intervening MFMA; LLVM (`SIInstrInfo::getNumWaitStates`)
    counts every instruction except `s_nop N` (`N + 1`) as one wait state. `stepNopNextL` is
@@ -98,18 +101,22 @@ def cdna3ValuIsTrans : GValuOp → Bool
   | .exp | .frcp => true
   | _ => false
 
-/-- Injective numeric code of a mnemonic (base `0x110000` digits, offset by one): the MFMA family id,
-so the model's full-overlap `srcC` exemption only applies between identical mnemonics. -/
-def cdna3MnemonicCode (m : String) : Nat :=
-  m.toList.foldl (fun a c => a * 0x110000 + c.toNat + 1) 0
+/-- The MFMA mnemonics whose gfx942 hazard shape is modelled: `v_mfma_f32_16x16x16_bf16` (gfx940
+`V_MFMA_F32_16X16X16BF16_1K`, XDL, 4 passes in the LLVM 18 sched model; `D`/`C` 4 registers, `A`/`B`
+2 registers), the only MFMA the compiler emits. -/
+def cdna3MfmaKnown (m : String) : Bool := m == "v_mfma_f32_16x16x16_bf16"
 
-/-- `(passes, dst registers, A/B registers)` of an MFMA mnemonic on gfx942.
-`v_mfma_f32_16x16x16_bf16` (gfx940 `V_MFMA_F32_16X16X16BF16_1K`, XDL): 4 passes (LLVM 18 sched
-model; `llc -mcpu=gfx942` puts `s_nop 6` between it and a VALU/VMEM read of its result), `D`/`C`
-are 4 registers, `A`/`B` 2 registers. Any other mnemonic: 16 passes, 32 / 4 registers, the most
-conservative gfx942 shape. -/
+/-- `(passes, dst registers, A/B registers)` of an MFMA mnemonic on gfx942 (16 passes, 32 / 4
+registers for an unmodelled mnemonic; such programs are rejected anyway). -/
 def cdna3MfmaShape (m : String) : Nat × Nat × Nat :=
-  if m == "v_mfma_f32_16x16x16_bf16" then (4, 4, 2) else (16, 32, 4)
+  if cdna3MfmaKnown m then (4, 4, 2) else (16, 32, 4)
+
+/-- Instructions whose CDNA3 hazard view is modelled: everything except an MFMA with an unmodelled
+mnemonic and `v_wmma` (not a gfx942 instruction). -/
+def Cdna3Instr.cdna3NopModelled : Cdna3Instr → Bool
+  | .vMfma m .. => cdna3MfmaKnown m
+  | .vWmma .. => false
+  | _ => true
 
 /-- The CDNA3 hazard-model view of an emitted instruction (see the module doc). -/
 def Cdna3Instr.cdna3NopOp : Cdna3Instr → Cdna3NopKind
@@ -139,11 +146,11 @@ def Cdna3Instr.cdna3NopOp : Cdna3Instr → Cdna3NopKind
       .vmem 0 (cdna3RegSpanMask 0 addr 1) (cdna3VecMask vdst 1) 0 0 true
   | .vMfma m vdst srcA srcB accSrc =>
       let sh := cdna3MfmaShape m
-      .mfma (cdna3MnemonicCode m) sh.1 true false false (cdna3VecMask vdst sh.2.1)
+      .mfma 1 sh.1 true false false (cdna3VecMask vdst sh.2.1)
         (cdna3VecMask srcA sh.2.2 ||| cdna3VecMask srcB sh.2.2)
         (cdna3VecMask accSrc sh.2.1 ||| cdna3VecMask { accSrc with kind := vdst.kind } sh.2.1) true
   | .vWmma m vdst srcA srcB accSrc =>
-      .mfma (cdna3MnemonicCode m) 16 true false false (cdna3VecMask vdst 32)
+      .mfma 2 16 true false false (cdna3VecMask vdst 32)
         (cdna3VecMask srcA 8 ||| cdna3VecMask srcB 8)
         (cdna3VecMask accSrc 32 ||| cdna3VecMask { accSrc with kind := vdst.kind } 32) true
   | .vAlu op dst srcs =>
@@ -323,11 +330,11 @@ def nopPairIter {α : Type} (succsOf : α → List Nat) (tf : NopPair → α →
   | 0, outs => outs
   | n + 1, outs => nopPairIter succsOf tf bs J n (nopPairPass succsOf tf J outs bs 0 [] ([], [])).2
 
-/-- Inferred block in-states: eight forward passes, then the in-states of a final pass. -/
+/-- Inferred block in-states: four forward passes, then the in-states of a final pass. -/
 def nopPairAnalyze {α : Type} (succsOf : α → List Nat) (tf : NopPair → α → NopPair)
     (bs : List α) : List NopPair :=
   let J := nopJumpEdges (bs.map succsOf)
-  (nopPairPass succsOf tf J (nopPairIter succsOf tf bs J 8 (bs.map fun _ => ([], []))) bs 0 []
+  (nopPairPass succsOf tf J (nopPairIter succsOf tf bs J 4 (bs.map fun _ => ([], []))) bs 0 []
     ([], [])).1
 
 def cdna3NopRunPair (w : NopPair) (ops : List Cdna3NopKind) : NopPair :=
@@ -346,26 +353,37 @@ both in the existing model (`CfgNopSafe`) and with LLVM wait-state counting (`Cf
 def Cdna3NopSafe (p : Cdna3Program) : Prop :=
   p.arch ≠ "gfx1100" → CfgNopSafe p.toNopCfg ∧ CfgNopSafeL p.toNopCfg
 
-def cdna3NopCheckCfg (cfg : NopCfg) : Bool :=
-  let inv := cdna3NopInv cfg
+/-- Check `cfg` against candidate invariants `inv` (any list: soundness does not depend on it). -/
+def cdna3NopCheckCfgWith (cfg : NopCfg) (inv : List NopPair) : Bool :=
   checkCfgNopSafe cfg (inv.map Prod.fst) && checkCfgNopSafeL cfg (inv.map Prod.snd)
 
-/-- Decidable program-level checker (run by `decide +kernel` in the certificates). -/
-def cdna3NopCheckProgram (p : Cdna3Program) : Bool :=
-  p.arch == "gfx1100" || cdna3NopCheckCfg p.toNopCfg
+/-- Program check against candidate invariants `inv`. -/
+def cdna3NopCheckProgramWith (p : Cdna3Program) (inv : List NopPair) : Bool :=
+  p.arch == "gfx1100" ||
+    (p.blocks.all (fun b => b.instrs.all Cdna3Instr.cdna3NopModelled) &&
+      cdna3NopCheckCfgWith p.toNopCfg inv)
 
-theorem cdna3NopCheckCfg_sound {cfg : NopCfg} (h : cdna3NopCheckCfg cfg = true) :
-    CfgNopSafe cfg ∧ CfgNopSafeL cfg := by
-  simp only [cdna3NopCheckCfg, Bool.and_eq_true] at h
+/-- Decidable program-level checker with inferred invariants. -/
+def cdna3NopCheckProgram (p : Cdna3Program) : Bool :=
+  cdna3NopCheckProgramWith p (cdna3NopInv p.toNopCfg)
+
+theorem cdna3NopCheckCfgWith_sound {cfg : NopCfg} {inv : List NopPair}
+    (h : cdna3NopCheckCfgWith cfg inv = true) : CfgNopSafe cfg ∧ CfgNopSafeL cfg := by
+  simp only [cdna3NopCheckCfgWith, Bool.and_eq_true] at h
   exact ⟨checkCfgNopSafe_sound h.1, checkCfgNopSafeL_sound h.2⟩
 
-theorem cdna3NopCheckProgram_sound {p : Cdna3Program}
-    (h : cdna3NopCheckProgram p = true) : Cdna3NopSafe p := by
+/-- **Soundness of the program checker** (any candidate invariants). -/
+theorem cdna3NopCheckProgramWith_sound {p : Cdna3Program} {inv : List NopPair}
+    (h : cdna3NopCheckProgramWith p inv = true) : Cdna3NopSafe p := by
   intro harch
-  simp only [cdna3NopCheckProgram, Bool.or_eq_true, beq_iff_eq] at h
+  simp only [cdna3NopCheckProgramWith, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h
   rcases h with h | h
   · exact absurd h harch
-  · exact cdna3NopCheckCfg_sound h
+  · exact cdna3NopCheckCfgWith_sound h.2
+
+theorem cdna3NopCheckProgram_sound {p : Cdna3Program}
+    (h : cdna3NopCheckProgram p = true) : Cdna3NopSafe p :=
+  cdna3NopCheckProgramWith_sound h
 
 -- ===========================================================================
 -- 5. The `s_nop` insertion pass
@@ -389,21 +407,19 @@ def cdna3FixInstrs : NopPair → List Cdna3Instr → List Cdna3Instr
       let r := cdna3PadCount 24 w op
       List.replicate r.1 .sNop ++ ins :: cdna3FixInstrs (stepNopNext r.2.1 op, stepNopNextL r.2.2 op) rest
 
-def cdna3FixRun (w : NopPair) (instrs : List Cdna3Instr) : NopPair :=
-  cdna3NopRunPair w ((cdna3FixInstrs w instrs).map Cdna3Instr.cdna3NopOp)
-
 def cdna3FixBlocks : List Cdna3Block → List NopPair → List Cdna3Block
   | [], _ => []
   | b :: bs, s :: ss => { b with instrs := cdna3FixInstrs s b.instrs } :: cdna3FixBlocks bs ss
   | b :: bs, [] => b :: cdna3FixBlocks bs []
 
 /-- **The gfx942 emission-stage `s_nop` pass**: the identity on programs that already pass
-`cdna3NopCheckProgram` (in particular on every gfx1100 program). -/
+`cdna3NopCheckProgram` (in particular on every gfx1100 program); otherwise every block is padded
+from the invariants inferred for the *unpadded* program. Padding only ages the windows further, so
+these invariants remain upper bounds for the padded program's block in-states, and the certificate
+(`cdna3EmitCheck`) re-checks the padded program against them. -/
 def cdna3FixNops (p : Cdna3Program) : Cdna3Program :=
   if cdna3NopCheckProgram p then p
-  else
-    let inv := nopPairAnalyze Cdna3Block.succs (fun w b => cdna3FixRun w b.instrs) p.blocks
-    { p with blocks := cdna3FixBlocks p.blocks inv }
+  else { p with blocks := cdna3FixBlocks p.blocks (cdna3NopInv p.toNopCfg) }
 
 theorem stripHzNops_replicate_sNop (n : Nat) (l : List Cdna3Instr) :
     stripHzNops (List.replicate n .sNop ++ l) = stripHzNops l := by
@@ -464,7 +480,7 @@ theorem cdna3FixNops_eq_self {p : Cdna3Program} (h : cdna3NopCheckProgram p = tr
 
 theorem cdna3FixNops_eq_self_of_gfx1100 {p : Cdna3Program} (h : p.arch = "gfx1100") :
     cdna3FixNops p = p :=
-  cdna3FixNops_eq_self (by simp [cdna3NopCheckProgram, h])
+  cdna3FixNops_eq_self (by simp [cdna3NopCheckProgram, cdna3NopCheckProgramWith, h])
 
 theorem cdna3FixNops_fields (p : Cdna3Program) :
     (cdna3FixNops p).arch = p.arch ∧ (cdna3FixNops p).wavefrontSize = p.wavefrontSize ∧
@@ -504,10 +520,11 @@ theorem cdna3FixNops_cfgRegSafe {p : Cdna3Program} (hs : CfgRegSafe p.toSbCfg) :
 -- ===========================================================================
 
 /-- On the program `q = cdna3FixNops p` that is encoded: `q` passes the CDNA3 wait-state checker
-and the whole-program encoding check. -/
+(against the invariants inferred for `p`, which `cdna3FixNops` padded from) and the whole-program
+encoding check. -/
 def cdna3EmitCheck (p : Cdna3Program) : Bool :=
   let q := cdna3FixNops p
-  cdna3NopCheckProgram q && OpLean.High.checkProgramEncodeBool q
+  cdna3NopCheckProgramWith q (cdna3NopInv p.toNopCfg) && OpLean.High.checkProgramEncodeBool q
 
 /-- Kernel-level emission check (`VerifiedKernel.cdna3Proof`): vacuous for a gfx1100 kernel (its
 encoded program is `gfx11EmitStage …` itself, covered by `gfx11EmitCheck`), `cdna3EmitCheck` of the
@@ -518,7 +535,7 @@ def cdna3KernelEmitCheck (k : GKernel) : Bool :=
 theorem cdna3EmitCheck_nopSafe {p : Cdna3Program} (h : cdna3EmitCheck p = true) :
     Cdna3NopSafe (cdna3FixNops p) := by
   simp only [cdna3EmitCheck, Bool.and_eq_true] at h
-  exact cdna3NopCheckProgram_sound h.1
+  exact cdna3NopCheckProgramWith_sound h.1
 
 theorem cdna3EmitCheck_encode {p : Cdna3Program} (h : cdna3EmitCheck p = true) :
     OpLean.High.checkProgramEncodeBool (cdna3FixNops p) = true := by
