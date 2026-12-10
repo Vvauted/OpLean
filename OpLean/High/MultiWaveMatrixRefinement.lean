@@ -33,6 +33,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Pure Straight-Line Read-Only Workgroup Lifter & BitVec Utilities
 -- ===========================================================================
@@ -99,6 +101,7 @@ def IsStraightRO : GStmt → Bool
     (st : BvWaveState W) :
     execStraightRO (.wmma dst sA sB sC k l n m) st = execBvInstr (.vWmma m dst sA sB sC) st := rfl
 
+omit [OpLean.Lang.HwFp] in
 lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
     (bvLoadKernargs st sdst count sbase offset).hbm = st.hbm ∧
     (bvLoadKernargs st sdst count sbase offset).lds = st.lds ∧
@@ -115,6 +118,7 @@ lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst count sbase 
   | nil => exact ⟨rfl, rfl, rfl⟩
   | cons d rest ih => exact ih _
 
+omit [OpLean.Lang.HwFp] in
 lemma bvWriteSpanDwords_shared_eq {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
     (count : Nat) (vals : Fin W → Nat → BitVec 32) :
     (bvWriteSpanDwords st sp count vals).hbm = st.hbm ∧
@@ -227,6 +231,7 @@ theorem execStraightRO_preserves_shared {W : Nat} :
   | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
       simp [IsStraightRO] at hro
 
+omit [OpLean.Lang.HwFp] in
 theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
     (f : Fin NW → BvWaveState W)
     (hh : ∀ w, (f w).hbm = st.hbm) (hl : ∀ w, (f w).lds = st.lds) (hk : ∀ w, (f w).kernarg = st.kernarg)
@@ -238,11 +243,13 @@ theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
       simp only [waveView, privOfWaveState, hfw] at hh' hl' hk' ⊢
       simp only [hh', hl', hk']
 
+omit [OpLean.Lang.HwFp] in
 @[simp] lemma waves_privOf_sgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
     (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
     (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).sgprs =
       (f w).sgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] lemma waves_privOf_vgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
     (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
     (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).vgprs =
@@ -341,6 +348,7 @@ lemma bvWgGStmtWP_seq_ro2 {NW : Nat} (a b c : GStmt)
       exact ⟨rfl, rfl⟩)
     rfl rfl rfl
 
+omit [OpLean.Lang.HwFp] in
 lemma bv32_lane_w_split {w l : Nat} (hw : w < 2 ^ 27) (hl : l < 32) :
     (BitVec.ofNat 32 (w * 32 + l) >>> ((BitVec.ofNat 32 5).toNat &&& 31) = BitVec.ofNat 32 w) ∧
     ((BitVec.ofNat 32 31 &&& BitVec.ofNat 32 (w * 32 + l)) = BitVec.ofNat 32 l) := by
@@ -360,6 +368,7 @@ lemma bv32_lane_w_split {w l : Nat} (hw : w < 2 ^ 27) (hl : l < 32) :
       Nat.and_comm, show (31 : Nat) = 2 ^ 5 - 1 by decide, Nat.and_two_pow_sub_one_eq_mod,
       Nat.mul_comm w 32, Nat.mul_add_mod, Nat.mod_eq_of_lt hl]
 
+omit [OpLean.Lang.HwFp] in
 lemma pow2_props_le16 :
     ∀ d : Fin 17, isPow2Bool d.val = true →
       2 ^ Nat.log2 d.val = d.val ∧ Nat.log2 d.val ≤ 4 ∧
@@ -368,6 +377,7 @@ lemma pow2_props_le16 :
         (BitVec.ofNat 32 (d.val - 1) &&& BitVec.ofNat 32 w.val = BitVec.ofNat 32 (w.val % d.val))) := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 lemma bv32_ofNat_shl_eq {x k : Nat} (hk : k < 32) :
     (BitVec.ofNat 32 x <<< ((BitVec.ofNat 32 k).toNat &&& 31)) = BitVec.ofNat 32 (x * 2 ^ k) := by
   have hk2 : k < 2 ^ 32 := lt_trans hk (by decide)
@@ -378,12 +388,14 @@ lemma bv32_ofNat_shl_eq {x k : Nat} (hk : k < 32) :
     exact ha
   rw [hMod, bv_shl_eq_mul_pow _ hk, ← BitVec.ofNat_mul]
 
+omit [OpLean.Lang.HwFp] in
 lemma bv32_shl_nat_eq {x k : Nat} (hk : k < 32) :
     (BitVec.ofNat 32 x <<< (k &&& 31)) = BitVec.ofNat 32 (x * 2 ^ k) := by
   have ha := Nat.and_two_pow_sub_one_eq_mod k 5
   rw [show 2 ^ 5 - 1 = 31 by decide, Nat.mod_eq_of_lt hk] at ha
   rw [ha, bv_shl_eq_mul_pow _ hk, ← BitVec.ofNat_mul]
 
+omit [OpLean.Lang.HwFp] in
 lemma bv32_ofNat_shr_lt {x k : Nat} (hx : x < 2 ^ 32) (hk : k < 32) :
     (BitVec.ofNat 32 x >>> ((BitVec.ofNat 32 k).toNat &&& 31)) = BitVec.ofNat 32 (x >>> k) := by
   have hk2 : k < 2 ^ 32 := lt_trans hk (by decide)
@@ -397,6 +409,7 @@ lemma bv32_ofNat_shr_lt {x k : Nat} (hx : x < 2 ^ 32) (hk : k < 32) :
   rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hx,
     Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.shiftRight_le x k) hx)]
 
+omit [OpLean.Lang.HwFp] in
 lemma bv32_ofNat_and_lt {m x : Nat} (hm : m < 2 ^ 32) (hx : x < 2 ^ 32) :
     (BitVec.ofNat 32 m &&& BitVec.ofNat 32 x) = BitVec.ofNat 32 (m &&& x) := by
   apply BitVec.eq_of_toNat_eq
@@ -404,6 +417,7 @@ lemma bv32_ofNat_and_lt {m x : Nat} (hm : m < 2 ^ 32) (hx : x < 2 ^ 32) :
     Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt hx,
     Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hm)]
 
+omit [OpLean.Lang.HwFp] in
 lemma fin32_l_decomp :
     ∀ l : Fin 32,
       ((BitVec.ofNat 32 l.val >>> ((1#32).toNat &&& 31)) = BitVec.ofNat 32 (l.val / 2)) ∧
@@ -438,6 +452,7 @@ def stageToSmemWgLds (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (fun curW w => stageToSmemLds curW (stageOff + 512 * w.val) (srcVals w))
     lds0
 
+omit [OpLean.Lang.HwFp] in
 theorem stageToSmemWgLds_outside (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) {a : Nat}
     (hout : a < stageOff ∨ stageOff + 512 * NW ≤ a) :
@@ -460,6 +475,7 @@ theorem stageToSmemWgLds_outside (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff
       rw [ih _ (fun w hw => hDisj w (List.mem_cons_of_mem x hw)),
           stageToSmemLds_outside _ _ _ (hDisj x List.mem_cons_self)]
 
+omit [OpLean.Lang.HwFp] in
 theorem stageToSmemWgLds_read_frag (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) (w : Fin NW) (hb : Nat) (l : Fin 32)
     {d : Nat} (hd : d < 4) :
@@ -535,6 +551,7 @@ def matStoreWgHbm (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
         cur)
     hbm
 
+omit [OpLean.Lang.HwFp] in
 lemma bv64_add_ofNat_inj_wg {base : BitVec 64} {a b : Nat}
     (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
     (heq : base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b) : a = b := by
@@ -545,6 +562,7 @@ lemma bv64_add_ofNat_inj_wg {base : BitVec 64} {a b : Nat}
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
   exact hto
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgByteOff_inj (wgX wgY NW ld : Nat) (lay : MatrixTileSpec)
     (hColBound : ∀ w : Fin NW, 16 * (NW * wgX + waveGridCol w.val lay) + 16 ≤ ld)
     (hBound : ∀ w : Fin NW,
@@ -596,6 +614,7 @@ lemma matStoreWgByteOff_inj (wgX wgY NW ld : Nat) (lay : MatrixTileSpec)
   have hLmod : l₁.val % 16 = l₂.val % 16 := by rw [hWcolEq] at hColEq; omega
   exact ⟨hwEq, hE, Fin.ext (by omega)⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgWaveEleHbm_lt64 {wgX wgY NW ld ele : Nat} {lay : MatrixTileSpec}
     {w : Fin NW} (l : Fin 32) (hele : ele < 8)
     (hBound : 4 * ((16 * (NW * wgY + waveGridRow w.val lay) + 16) * ld +
@@ -608,6 +627,7 @@ lemma matStoreWgWaveEleHbm_lt64 {wgX wgY NW ld ele : Nat} {lay : MatrixTileSpec}
       16 * (NW * wgY + waveGridRow w.val lay) + 16 by omega)
   omega
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreWgHbm_in_tile (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
     (hColBound : ∀ w : Fin NW, 16 * (NW * wgX + waveGridCol w.val lay) + 16 ≤ ld)
@@ -748,6 +768,7 @@ theorem matStoreWgHbm_in_tile (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (pt
             exact hStepOther y (hylt y List.mem_cons_self) (fun heq => hny (heq ▸ List.mem_cons_self)) c1
       · exact ih _ hnr (fun y hy => hlt y (List.mem_cons_of_mem x hy)) hr
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreWgHbm_outside (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
     (a : BitVec 64)
@@ -813,6 +834,7 @@ theorem matStoreWgHbm_outside (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (pt
 @[inline] def matTileRowByteOff (rowBase rowSubTile kTile ld : Nat) (l : Fin 32) : Nat :=
   2 * ((rowBase + 16 * rowSubTile + l.val / 2) * ld + (16 * kTile + 8 * (l.val % 2)))
 
+omit [OpLean.Lang.HwFp] in
 lemma matTileRowByteOff_byWg (wg rowSubTile kTile ld : Nat) (l : Fin 32) :
     matTileRowByteOff (16 * (wg)) rowSubTile kTile ld l =
       matTileByteOff (wg + rowSubTile) kTile ld l := by
@@ -836,6 +858,7 @@ lemma matTileRowByteOff_byWg (wg rowSubTile kTile ld : Nat) (l : Fin 32) :
   4 * ((rowBase + 16 * waveGridRow w.val lay + wmmaRowOf l ele) * ld +
        (colBase + 16 * waveGridCol w.val lay + wmmaColOf l))
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgRowByteOff_byWg (wgX wgY NW ld ele : Nat) (lay : MatrixTileSpec)
     (w : Fin NW) (l : Fin 32) :
     matStoreWgRowByteOff (16 * (NW * wgY)) (16 * (NW * wgX)) NW ld ele lay w l =
@@ -859,6 +882,7 @@ def matStoreWgRowHbm (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64
         cur)
     hbm
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgRowHbm_eq_byWg (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32) :
     matStoreWgRowHbm NW hbm ptr (16 * (NW * wgY)) (16 * (NW * wgX)) ld lay accVals =
@@ -866,6 +890,7 @@ lemma matStoreWgRowHbm_eq_byWg (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr :
   simp only [matStoreWgRowHbm, matStoreWgHbm, matStoreWgWaveEleRowHbm, matStoreWgWaveEleHbm,
     matStoreWgRowByteOff_byWg]
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgRowByteOff_inj (rowBase colBase NW ld : Nat) (lay : MatrixTileSpec)
     (hColBound : ∀ w : Fin NW, colBase + 16 * waveGridCol w.val lay + 16 ≤ ld)
     (hBound : ∀ w : Fin NW,
@@ -910,6 +935,7 @@ lemma matStoreWgRowByteOff_inj (rowBase colBase NW ld : Nat) (lay : MatrixTileSp
   have hLmod : l₁.val % 16 = l₂.val % 16 := by rw [hWcolEq] at hColEq; omega
   exact ⟨hwEq, hE, Fin.ext (by omega)⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgWaveEleRowHbm_lt64 {rowBase colBase NW ld ele : Nat} {lay : MatrixTileSpec}
     {w : Fin NW} (l : Fin 32) (hele : ele < 8)
     (hBound : 4 * ((rowBase + 16 * waveGridRow w.val lay + 16) * ld +
@@ -922,6 +948,7 @@ lemma matStoreWgWaveEleRowHbm_lt64 {rowBase colBase NW ld ele : Nat} {lay : Matr
       rowBase + 16 * waveGridRow w.val lay + 16 by omega)
   omega
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreWgRowHbm_in_tile (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (rowBase colBase ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
     (hColBound : ∀ w : Fin NW, colBase + 16 * waveGridCol w.val lay + 16 ≤ ld)
@@ -1043,6 +1070,7 @@ theorem matStoreWgRowHbm_in_tile (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) 
         | cons y yr ihy => simp only [List.foldl_cons]; rw [ihy _ (fun hy => hny (List.mem_cons_of_mem y hy)) (fun z hz => hylt z (List.mem_cons_of_mem y hz))]; exact hStepOther y (hylt y List.mem_cons_self) (fun heq => hny (heq ▸ List.mem_cons_self)) c1
       · exact ih _ hnr (fun y hy => hlt y (List.mem_cons_of_mem x hy)) hr
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreWgRowHbm_outside (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (rowBase colBase ld : Nat) (lay : MatrixTileSpec) (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
     (a : BitVec 64)
@@ -1082,6 +1110,7 @@ theorem matStoreWgRowHbm_outside (NW : Nat) (hbmInit : BitVec 64 → BitVec 32) 
   | nil => rfl
   | cons x rest ih => simp only [List.foldl_cons]; rw [ih _ (fun z hz => hlt z (List.mem_cons_of_mem x hz)), hStep c0 x (hlt x List.mem_cons_self)]
 
+omit [OpLean.Lang.HwFp] in
 lemma dsSwizzleBitMode_lt32 (off : Nat) (l : Fin 32) : dsSwizzleBitMode off l.val < 32 := by
   unfold dsSwizzleBitMode
   have h1 : (l.val &&& (off &&& 0x1F)) < 2 ^ 5 :=
@@ -1112,11 +1141,13 @@ lemma dsSwizzleBitMode_lt32 (off : Nat) (l : Fin 32) : dsSwizzleBitMode off l.va
   let isOdd := l.val % 2
   512 * w + 32 * rp + ((hb ^^^ rp) * 16 + 4 * d) + isOdd * (512 * NW + 64)
 
+omit [OpLean.Lang.HwFp] in
 lemma packBf16BaseOff_lt64 :
     ∀ l : Fin 32,
       32 * (l.val / 16) + (((l.val / 8) % 2 ^^^ l.val / 16) * 16 + 4 * ((l.val / 2) % 4)) < 64 := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 lemma packBf16BaseOff_inj :
     ∀ l₁ l₂ : Fin 32,
       l₁.val % 2 = l₂.val % 2 →
@@ -1125,6 +1156,7 @@ lemma packBf16BaseOff_inj :
       l₁ = l₂ := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 lemma packBf16LaneOff_inj {NW : Nat} {w₁ w₂ : Fin NW} {e₁ e₂ : Nat} (he1 : e₁ < 8) (he2 : e₂ < 8)
     {l₁ l₂ : Fin 32}
     (heq : 64 * e₁ + packBf16LaneOff NW w₁.val l₁ = 64 * e₂ + packBf16LaneOff NW w₂.val l₂) :
@@ -1164,6 +1196,7 @@ def packBf16ToSmemWgLds (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
         cur)
     lds0
 
+omit [OpLean.Lang.HwFp] in
 theorem packBf16ToSmemWgLds_outside (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) {a : Nat}
     (hout : a < stageOff ∨ (stageOff + 512 * NW ≤ a ∧ a < stageOff + 512 * NW + 64) ∨
@@ -1201,6 +1234,7 @@ theorem packBf16ToSmemWgLds_outside (NW : Nat) (lds0 : Nat → BitVec 32) (stage
   | nil => rfl
   | cons x rest ih => simp only [List.foldl_cons]; rw [ih _ (fun z hz => hlt z (List.mem_cons_of_mem x hz)), hStep c0 x (hlt x List.mem_cons_self)]
 
+omit [OpLean.Lang.HwFp] in
 theorem packBf16ToSmemWgLds_read_frag (NW : Nat) (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin NW → Fin 32 → Nat → BitVec 32) (w : Fin NW) (hb : Nat) {r d : Nat}
     (hr : r < 16) (hd : d < 4) :
@@ -1771,6 +1805,7 @@ inductive HWgMatrixExecWP (hk : HKernel) (NW : Nat) :
 -- 4. ABI Prologue, Multi-Wave Addressing & Pipelined Loop Refinement
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 lemma collectPipelinedLoopInit_straightRO (u32Params : List String) :
     ∀ s : HStmt, IsStraightRO (collectPipelinedLoopInit u32Params s) = true
   | .pipelinedLoop _ iterId trips _ _ _ _ => by
@@ -1809,6 +1844,7 @@ lemma execStraightRO_atomic_mem {W : Nat} {s : GStmt} {ins : Cdna3Instr}
   | seq a b => exact absurd rfl (hns a b)
   | _ => simp [execStraightRO, h]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitLoopInit_straightRO (iterId : Nat) (trips : GDimExpr) (u32Params : List String) :
     IsStraightRO (emitLoopInit (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) trips u32Params) = true := by
   dsimp only [emitLoopInit]
@@ -1939,6 +1975,7 @@ lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
               simp [execBvInstr, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2])
   | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ => exact False.elim hTrips
 
+omit [OpLean.Lang.HwFp] in
 lemma tripsOk_to_hTr {u32Params : List String} {trips : GDimExpr}
     (h : (match trips with | .const n => decide (n < 32768) | .param nm => decide (u32Params.length > 0) && !nm.isEmpty | _ => false) = true) :
     ValidLoopTrips u32Params trips := by
@@ -2015,6 +2052,7 @@ lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : Nat → 
       refine ⟨hEm.1, hEm.2.1, fun id hid => ?_, hEm.2.2.2⟩
       rw [hEm.2.2.1 id hid]; split <;> [rfl; exact hI0 id hid]
 
+omit [OpLean.Lang.HwFp] in
 lemma foldl_seq_straightRO (xs : List GStmt) (hxs : ∀ x ∈ xs, IsStraightRO x = true)
     (acc : GStmt) (hacc : IsStraightRO acc = true) :
     IsStraightRO (xs.foldl GStmt.seq acc) = true := by
@@ -2041,6 +2079,7 @@ lemma foldl_seq_execStraightRO {W : Nat} (xs : List GStmt)
 
 -- ---- Multi-wave straight-line operation helpers ----
 
+omit [OpLean.Lang.HwFp] in
 lemma emitZeroVgprSpan_straightRO (base : Nat) :
     ∀ n : Nat, IsStraightRO (emitZeroVgprSpan base n) = true
   | 0 => rfl
@@ -2087,6 +2126,7 @@ lemma emitZeroVgprSpan_execRO :
             · rw [hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega)]
       simpa [execBvInstr, bvEvalValuOp, bvEvalValuSrc] using hcz bv₀.vgprs base (n + 1)
 
+omit [OpLean.Lang.HwFp] in
 lemma fin32_hoist_decomp :
     ∀ l : Fin 32,
       ((BitVec.ofNat 32 31 &&& BitVec.ofNat 32 l.val) = BitVec.ofNat 32 l.val) ∧
@@ -2121,6 +2161,7 @@ lemma execStraightRO_valuOp1 (d : Nat) (op : GValuOp) (srcs : List GValuSrc) (st
   · simp only [execStraightRO_valuOp, execBvInstr, bvWriteSpanDwords_vgpr1, bvSetLaneReg_same]
   · simp only [execStraightRO_valuOp, execBvInstr, bvWriteSpanDwords_vgpr1, bvSetLaneReg_of_ne _ _ hr]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitMatrixAddrHoistPrologue_straightRO (hs : MatrixAddrHoistSpec) :
     IsStraightRO (emitMatrixAddrHoistPrologue hs) = true := by
   unfold emitMatrixAddrHoistPrologue
@@ -2641,6 +2682,7 @@ def hoistStepLdsRB (hs : MatrixAddrHoistSpec) : GStmt :=
     (.seq (.valuOp (GRegSpan.v 6 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 9, .reg (GRegSpan.v 10 1)] 0)
           (.valuOp (GRegSpan.v 7 1) .lshlAdd [.reg (GRegSpan.v 8 1), .imm 9, .reg (GRegSpan.v 11 1)] 0)))
 
+omit [OpLean.Lang.HwFp] in
 lemma emitMatrixAddrHoistPrologue_decomp (hs : MatrixAddrHoistSpec) :
     emitMatrixAddrHoistPrologue hs =
       .seq hoistStep0 (.seq (hoistStepBase hs 1 3) (.seq (hoistStepBase hs 2 2)
@@ -3026,6 +3068,7 @@ lemma abi_init_wgMatrix_prologue {NW : Nat} (hk : HKernel)
             rw [hHo] at hW
             simpa [hWaveView w, initHst] using hW l }
 
+omit [OpLean.Lang.HwFp] in
 lemma emitScalarMulConst_straightRO (dst src imm : Nat) :
     IsStraightRO (emitScalarMulConst dst src imm) = true := by
   unfold emitScalarMulConst
@@ -3066,6 +3109,7 @@ lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState 32)
       refine ⟨rfl, ?_, fun s hs hs39 => by rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]⟩
       rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same, bv_signExtend_ofNat16_lt imm (by omega)]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool) :
     IsStraightRO (emitMatrixTileAddrSpec lay ldParamId iterId iterScale iterBias isRowByWgY) = true := by
@@ -3430,6 +3474,7 @@ lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
   by_cases hsc : iterScale = 0 <;> cases isRowByWgY <;>
     simpa [hByWg, hsc, matTileRowByteOff_byWg, Nat.mul_add] using hFull
 
+omit [OpLean.Lang.HwFp] in
 lemma emitMatrixSmemWriteAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth) :
     IsStraightRO (emitMatrixSmemWriteAddrSpec spec width) = true := by
   unfold emitMatrixSmemWriteAddrSpec
@@ -3512,6 +3557,7 @@ lemma emitMatrixSmemWriteAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
       omega
     rw [Nat.mul_comm w.val 512, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hOff]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitMatrixSmemFragAddrSpec_straightRO (spec : SmemTileSpec) (width : GWidth)
     (fragIdx : Nat) (waveSel : SmemWaveSel) :
     IsStraightRO (emitMatrixSmemFragAddrSpec spec width fragIdx waveSel) = true := by
@@ -3978,6 +4024,7 @@ lemma emitMatrixSmemFragAddrSpec_wg_execRO (NW : Nat) (spec : SmemTileSpec)
         simp only [st6, st5, st4, st3, st1, execStraightRO_seq]
       rw [hFull]; exact hSt6
 
+omit [OpLean.Lang.HwFp] in
 lemma emitMatrixStoreAddrSpec_straightRO (lay : MatrixTileSpec) (ldParamId : Nat) :
     IsStraightRO (emitMatrixStoreAddrSpec lay ldParamId) = true := by
   unfold emitMatrixStoreAddrSpec
@@ -4718,6 +4765,7 @@ lemma emitStoreMatrixElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
 -- 5. Structural Multi-Wave Statement Refinement & Top-Level `BvWgExec`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 lemma pow2_props_le64 :
     ∀ d : Fin 65, isPow2Bool d.val = true →
       2 ^ Nat.log2 d.val = d.val ∧ Nat.log2 d.val ≤ 6 := by
@@ -4729,6 +4777,7 @@ lemma pow2_props_le64 :
   | .u32Param p => u32s p
   | .negInf => 0xFF800000#32
 
+omit [OpLean.Lang.HwFp] in
 lemma emitTileMapElemAux_straightRO (arch : String) (dstBase : Nat) (op : HMapOp)
     (src0 src1 : HTileSrc) (flopsPerElem ele : Nat) :
     ∀ n : Nat, IsStraightRO (emitTileMapElemAux arch dstBase op src0 src1 flopsPerElem ele n) = true
@@ -4736,6 +4785,7 @@ lemma emitTileMapElemAux_straightRO (arch : String) (dstBase : Nat) (op : HMapOp
   | n + 1 => by
       simp [emitTileMapElemAux, IsStraightRO, emitTileMapElemAux_straightRO arch dstBase op src0 src1 flopsPerElem (ele + 1) n]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitTileMapElem_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
     (src0 src1 : HTileSrc) (flopsPerElem : Nat) :
     IsStraightRO (emitTileMapElem arch dst op src0 src1 flopsPerElem) = true := by
@@ -4743,6 +4793,7 @@ lemma emitTileMapElem_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
   by_cases hinf : (src0 == .negInf || src1 == .negInf) = true <;>
     simp [hinf, IsStraightRO, emitTileMapElemAux_straightRO]
 
+omit [OpLean.Lang.HwFp] in
 lemma evalTileSrc_exec_read (dst : TileReg) (u32Len : Nat) (u32s : Nat → BitVec 32)
     (hU32Len : u32Len ≤ 16) (vInit : Fin 32 → Nat → BitVec 32) (ele : Nat) (hele : ele < dst.dwords)
     (src : HTileSrc) (hWf : wfTileSrc dst u32Len src = true)
@@ -4770,6 +4821,7 @@ lemma evalTileSrc_exec_read (dst : TileReg) (u32Len : Nat) (u32s : Nat → BitVe
       simp [lowerTileSrc, bvEvalValuSrc, bvReadSpanDword, GRegSpan.s, GRegSpan.kind, GRegSpan.base,
         Nat.add_zero, hS38 (by decide), evalTileSrcWave]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitTileMapElemAux_succ_eq (dstBase : Nat) (op : HMapOp) (src0 src1 : HTileSrc)
     (flopsPerElem ele n : Nat) (hOp : op.isUnaryWgMat = true ∨ op.isBinaryWgMat = true) :
     emitTileMapElemAux "gfx1100" dstBase op src0 src1 flopsPerElem ele (n + 1) =
@@ -4914,6 +4966,7 @@ lemma emitTileMapElem_execRO (dst : TileReg) (op : HMapOp) (src0 src1 : HTileSrc
     · simp only [hinf, Bool.false_eq_true, ↓reduceIte, execStraightRO_seq, execStraightRO]
       have hv := hAux.2.2 l d hd; rw [hSt1Neg hinf] at hv; simpa only [Nat.zero_add] using hv
 
+omit [OpLean.Lang.HwFp] in
 lemma emitTileRowReduce16Aux_straightRO (dstBase : Nat) (op : GValuOp) (flopsPerElem ele : Nat) :
     ∀ n : Nat, IsStraightRO (emitTileRowReduce16Aux dstBase op flopsPerElem ele n) = true
   | 0 => rfl
@@ -4921,6 +4974,7 @@ lemma emitTileRowReduce16Aux_straightRO (dstBase : Nat) (op : GValuOp) (flopsPer
       simp [emitTileRowReduce16Aux, IsStraightRO,
         emitTileRowReduce16Aux_straightRO dstBase op flopsPerElem (ele + 1) n]
 
+omit [OpLean.Lang.HwFp] in
 lemma emitTileRowReduce16_straightRO (arch : String) (dst : TileReg) (op : HMapOp)
     (flopsPerElem : Nat) :
     IsStraightRO (emitTileRowReduce16 arch dst op flopsPerElem) = true :=
@@ -5054,6 +5108,7 @@ lemma emitTileRowReduce16_execRO (dst : TileReg) (op : HMapOp) (flopsPerElem : N
     fun l r hr hdr => hAux.2.1 l r (by omega) (fun k hk => by simpa only [Nat.zero_add] using hdr k hk),
     fun l d hd => by simpa only [Nat.zero_add] using hAux.2.2 l d hd⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma emitTilePackBf16Setup_straightRO (spec : SmemTileSpec) :
     let shadowOff := (512 * spec.waveSlices + 64) % 65536
     let selSetup : GStmt :=
@@ -5593,6 +5648,7 @@ lemma emitTilePackBf16ElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
       rw [hEqLds] at hMF
       exact hMF
 
+omit [OpLean.Lang.HwFp] in
 lemma hoistAddrsOk_preserve {hk : HKernel} {NW : Nat}
     {st st' : HWgMatrixState NW} {bv bv' : BvWorkgroupState NW 32}
     (hWgX : st'.wgX = st.wgX) (hWgY : st'.wgY = st.wgY) (hU32 : st'.u32s = st.u32s)
@@ -5614,6 +5670,7 @@ lemma hoistAddrsOk_preserve {hk : HKernel} {NW : Nat}
         hVg w l 7 (by omega) (by omega)]
       exact ⟨h1, h2, h3, h4, h5, h6, h7⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma setAllWavesScc_matchesBv {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32}
     {hst : HWgMatrixState NW} {bv : BvWorkgroupState NW 32} {hoistLive : Bool} (b : Bool)
     (hm : HWgMatrixMatchesBv hk NW ptrs u32s hst bv hoistLive) :
@@ -5621,6 +5678,7 @@ lemma setAllWavesScc_matchesBv {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 
   ⟨hm.hbm_eq, hm.lds_eq, hm.wgX_eq, hm.wgY_eq, hm.ptrs_eq, hm.u32s_eq,
    hm.loopIters_eq, hm.loopLims_eq, hm.lane_eq, hm.vregs_eq, hm.ptrs_st, hm.u32s_st, hm.hoist_ok⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma HWgMatrixMatchesBv.dropHoist {NW : Nat} {hk : HKernel} {ptrs : Nat → BitVec 64}
     {u32s : Nat → BitVec 32} {hst : HWgMatrixState NW} {bv : BvWorkgroupState NW 32} {b : Bool}
     (hm : HWgMatrixMatchesBv hk NW ptrs u32s hst bv b) :
@@ -7039,7 +7097,7 @@ lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKernel)
                   let bCol : Fin 16 → BitVec 16 :=
                     fun k => wmmaExtractBf16 (fun l r => (waveView bv₀ w).vgprs l r) col (8 + 4 * (srcB.id % 40)) k.val
                   let acc := bvReadSpanDword (waveView bv₀ w) (physContractAcc hk.arch accSrc) l ele
-                  wmmaDot16Bf16F32 aRow bCol acc) =
+                  HwFp.wmmaDot aRow bCol acc) =
                 hWriteSpan (waveView bv₀ w).vgprs (tileRegBase accDst) 8
                   (wmmaTileStep (st.vregs w) srcA srcB accSrc) := by
               apply hWriteSpan_congr
@@ -7568,6 +7626,7 @@ def missingSyncThreadsTestStmt : HStmt :=
   .seq (.stageToSmem 0 (.vec 0 4) 0 .b128)
        (.loadFromSmem (.vec 18 8) 0 0 .b128 (.waveRow 1 2 0))
 
+omit [OpLean.Lang.HwFp] in
 theorem missingSyncThreads_fails_barrierDiscipline :
     missingSyncThreadsTestStmt.checkBarrierDiscipline = false := by
   decide
@@ -7577,6 +7636,7 @@ def restoredSyncThreadsTestStmt : HStmt :=
     (.seq .syncThreads
       (.loadFromSmem (.vec 18 8) 0 0 .b128 (.waveRow 1 2 0)))
 
+omit [OpLean.Lang.HwFp] in
 theorem restoredSyncThreads_passes_barrierDiscipline :
     restoredSyncThreadsTestStmt.checkBarrierDiscipline = true := by
   decide

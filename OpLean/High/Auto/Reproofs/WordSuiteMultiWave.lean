@@ -22,6 +22,8 @@ original statement from it.
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+variable [OpLean.Lang.HwFp]
+
 theorem wg2WaveAddU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches wg2WaveAddU32Rdna3HK ptrs u32s kernarg)
@@ -56,6 +58,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem wg4WaveBiasReluFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -92,6 +97,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem wg8WaveAxpyFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches wg8WaveAxpyFp32Rdna3HK ptrs u32s kernarg)
@@ -102,7 +110,7 @@ theorem wg8WaveAxpyFp32Rdna3_auto
         (abiInitBvWorkgroupState 8 32 wg8WaveAxpyFp32Rdna3Verified.kernel.abi hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       (∀ w : Fin 8, ∀ l : Fin 32,
-        stF.hbm (hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) = (f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 256 0 (w.val * 32 + l.val))) (hbmInit (hElemAddr64 (ptrs 1) wgX 256 0 (w.val * 32 + l.val)))) (hbmInit (hElemAddr64 (ptrs 2) wgX 256 0 (w.val * 32 + l.val))))) ∧
+        stF.hbm (hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) = (f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 256 0 (w.val * 32 + l.val))) (hbmInit (hElemAddr64 (ptrs 1) wgX 256 0 (w.val * 32 + l.val))) (hbmInit (hElemAddr64 (ptrs 2) wgX 256 0 (w.val * 32 + l.val))))) ∧
       (∀ a : BitVec 64,
         (∀ (w : Fin 8) (l : Fin 32), a ≠ hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) →
         stF.hbm a = hbmInit a) := by
@@ -118,7 +126,7 @@ theorem wg8WaveAxpyFp32Rdna3_auto_implies_orig
         (abiInitBvWorkgroupState 8 32 wg8WaveAxpyFp32Rdna3Verified.kernel.abi hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       ∀ w : Fin 8, ∀ l : Fin 32,
-        stF.hbm (hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) = (f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 256 0 (w.val * 32 + l.val))) (hbmInit (hElemAddr64 (ptrs 1) wgX 256 0 (w.val * 32 + l.val)))) (hbmInit (hElemAddr64 (ptrs 2) wgX 256 0 (w.val * 32 + l.val)))) :=
+        stF.hbm (hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) = (f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 256 0 (w.val * 32 + l.val))) (hbmInit (hElemAddr64 (ptrs 1) wgX 256 0 (w.val * 32 + l.val))) (hbmInit (hElemAddr64 (ptrs 2) wgX 256 0 (w.val * 32 + l.val)))) :=
   let ⟨stF, hEx, hV, _⟩ := wg8WaveAxpyFp32Rdna3_auto ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound
   ⟨stF, hEx, hV⟩
 
@@ -126,6 +134,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem wg2WaveSumReduceU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -165,6 +176,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem wg4WaveDotReduceU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -206,6 +220,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem wg4WaveCondReduceU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -252,6 +269,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem wg8WaveSumReduceU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches wg8WaveSumReduceU32Rdna3HK ptrs u32s kernarg)
@@ -290,6 +310,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem wg8WaveCondDotOrSumFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)

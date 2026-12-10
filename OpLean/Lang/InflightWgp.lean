@@ -48,6 +48,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. The trace condition -/
 
 /-- An instruction that reads global memory. -/
@@ -129,6 +131,7 @@ def wTraceOk : WState → List Cdna3Instr → Bool
   | _, [] => true
   | x, ins :: rest => wOk x ins && wTraceOk (wStep x ins) rest
 
+omit [OpLean.Lang.HwFp] in
 theorem wTraceOk_spec :
     ∀ (σ : List Cdna3Instr) (x : WState), wTraceOk x σ = true →
       ∀ j (hj : j < σ.length), wOk ((σ.take j).foldl wStep x) σ[j] = true
@@ -147,15 +150,18 @@ variable (σ : List Cdna3Instr)
 /-- Abstract state before index `j`. -/
 abbrev ws (j : Nat) : WState := (σ.take j).foldl wStep WState.init
 
+omit [OpLean.Lang.HwFp] in
 theorem ws_succ {j : Nat} (hj : j < σ.length) : ws σ (j + 1) = wStep (ws σ j) σ[j] := by
   simp only [ws]
   rw [List.take_add_one, List.foldl_append, List.getElem?_eq_getElem hj]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem isGlobalStore_not_barrier {ins : Cdna3Instr} (h : isGlobalStore ins = true) :
     isBarrierInstr ins = false := by
   cases ins <;> simp_all [isGlobalStore, isBarrierInstr]
 
+omit [OpLean.Lang.HwFp] in
 /-- The abstract state records every earlier store: in the current epoch by `cur`, in an earlier
 epoch by `past`. -/
 theorem ws_spec : ∀ j, j ≤ σ.length → ∀ s, s < j → ∀ is, σ[s]? = some is → isGlobalStore is = true →
@@ -204,6 +210,7 @@ theorem ws_spec : ∀ j, j ≤ σ.length → ∀ s, s < j → ∀ is, σ[s]? = s
             unfold wStep; simp only [hb, Bool.false_eq_true, ite_false]
             split <;> simp_all
 
+omit [OpLean.Lang.HwFp] in
 /-- **Trace soundness.** -/
 theorem wgpCoherentOk_of_wTraceOk (h : wTraceOk WState.init σ = true) : wgpCoherentOk σ := by
   intro s l is il hs hl hst hrd hlt
@@ -223,6 +230,7 @@ end TraceSound
 
 /-! ## 4. Lock-step walks follow the checked CFG -/
 
+omit [OpLean.Lang.HwFp] in
 theorem wCheckInv_spec {prog : Cdna3Program} {inv : List (List WState)}
     (h : wCheckInv prog inv = true) :
     WState.init ∈ inv.getD 0 [] ∧
@@ -340,6 +348,7 @@ def firstStorePos (prog : Cdna3Program) : CfgPos :=
 `wgpCheck` certifies, cheap enough for `decide +kernel` on the compiled kernels. -/
 def wgpTailCheck (prog : Cdna3Program) : Bool := wgpTailOk prog (firstStorePos prog)
 
+omit [OpLean.Lang.HwFp] in
 theorem wgpTailOk_spec {prog : Cdna3Program} {P : CfgPos} (h : wgpTailOk prog P = true)
     {p : CfgPos} {ins : Cdna3Instr} (hi : cfgInstrAt prog p = some ins) :
     wTailInstrOk P p.1 p.2 ins = true := by
@@ -356,6 +365,7 @@ theorem wgpTailOk_spec {prog : Cdna3Program} {P : CfgPos} (h : wgpTailOk prog P 
       rw [List.all_eq_true] at h1
       exact h1 (ins, i) (List.mem_zipIdx_iff_getElem?.2 hi)
 
+omit [OpLean.Lang.HwFp] in
 theorem posLe_succ {P p : CfgPos} (h : posLe P p = true) : posLe P (p.1, p.2 + 1) = true := by
   simp only [posLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
   omega
@@ -420,6 +430,7 @@ theorem lockWalk_tail {NW W : Nat} {prog : Cdna3Program} {P : CfgPos}
                 simp only [List.getElem?_cons_succ] at hs ⊢
                 exact ih s j is hs hst (by omega)
 
+omit [OpLean.Lang.HwFp] in
 theorem instrEpochOf_eq_of_noBarrier (σ : List Cdna3Instr) {s : Nat}
     (h : ∀ j, s ≤ j → σ[j]? ≠ some .sBarrier) :
     ∀ l, s ≤ l → instrEpochOf σ l = instrEpochOf σ s := by

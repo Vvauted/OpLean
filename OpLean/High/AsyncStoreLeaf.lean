@@ -27,10 +27,13 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Generic Facts about Tags
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 /-- The default tag is justified for an operation with empty footprint. -/
 private theorem storeLeaf_fpOk_empty {hk : HKernel} {NW : Nat}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
@@ -40,6 +43,7 @@ private theorem storeLeaf_fpOk_empty {hk : HKernel} {NW : Nat}
   simp only [MTag.tagged, fpOpAt, h, MemFp.empty, Bool.false_eq_true, ite_false]
   exact ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem storeLeaf_tagged_append {hk : HKernel} {NW : Nat}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
     {tr₁ : MProg 32} {st : BvWorkgroupState NW 32} {tags₁ : List MTagItem}
@@ -152,10 +156,12 @@ private theorem storeLeaf_straight {NW : Nat} :
 -- 3. The Base Invariant and the Address Computation
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem storeLeaf_bv_ofNat_toNat (x : BitVec 32) : x = BitVec.ofNat 32 x.toNat := by
   apply BitVec.eq_of_toNat_eq
   simp
 
+omit [OpLean.Lang.HwFp] in
 /-- `MInv` without hoisted pointers is preserved when scalar registers `≤ 35` and `v0` are. -/
 private theorem storeLeaf_minv_of_eq {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat} {live : Bool}
@@ -237,6 +243,7 @@ private def storeLeafInv (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec)
     (matStoreWgRowByteOff (evalStoreRowBase lay env.wgX env.wgY NW env.u32s)
       (evalStoreColBase lay env.wgX NW) NW (env.u32s ld).toNat i lay w l))
 
+omit [OpLean.Lang.HwFp] in
 private theorem storeLeafInv_congr {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
     {ld : Nat} {lay : MatrixTileSpec} {i : Nat} {S S' : BvWorkgroupState NW 32}

@@ -22,6 +22,8 @@ namespace OpLean.Llm
 
 open OpLean OpLean.Lang OpLean.AMDGPU OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
 /-- Round-to-nearest-even bf16 of an fp32 bit pattern, as computed by the kernels
 (`x + 0x7FFF + ((x >> 16) & 1)`, high half; finite inputs). -/
 def bf16RneHi (x : BitVec 32) : BitVec 16 :=
@@ -31,6 +33,7 @@ def bf16RneHi (x : BitVec 32) : BitVec 16 :=
 def wordAddr (p : BitVec 64) (i : BitVec 32) : BitVec 64 :=
   p + (i <<< 2).zeroExtend 64
 
+omit [OpLean.Lang.HwFp] in
 theorem wordAddr_lane_inj (p : BitVec 64) (b : BitVec 32) (hb : b.toNat + 32 ≤ 2 ^ 30) :
     ∀ l₁ l₂ : Fin 32, wordAddr p (b + BitVec.ofNat 32 l₁.val) = wordAddr p (b + BitVec.ofNat 32 l₂.val) →
       l₁ = l₂ := by

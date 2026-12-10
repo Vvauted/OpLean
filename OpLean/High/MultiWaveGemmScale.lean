@@ -21,6 +21,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 set_option maxHeartbeats 800000 in
 /-- The epilogue obligation (`hEp`) of `wgFastGemm128_epilogue_execWP` for `multiWaveWmmaGemm128ScaleRdna3HK`. -/
 theorem multiWaveWmmaGemm128ScaleRdna3_epilogue_ok

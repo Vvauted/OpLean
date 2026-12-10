@@ -19,7 +19,7 @@ in `roof_kernel` featuring:
 * Wave32 lane replication across lanes `0..15` and `16..31` with `global_load_b128`,
   hardware `v_wmma_f32_16x16x16_bf16`, and 8 per-element `global_store_b32` (`off 128 * ele`) +
   `s_waitcnt_vscnt null, 0` (`wait_vs 0`),
-* Exact IEEE-754 BF16→FP32 multiplication/addition machine semantics (`wmmaDot16Bf16F32_nat`)
+* Exact IEEE-754 BF16→FP32 multiplication/addition machine semantics (`WmmaIntExact`)
   directly proved on the compiled RDNA3 CFG (`wmmaGemm_rdna3_bv_refines_hbm`) with HBM frame
   preservation and `16`-wave/SIMD realizability (`GRealizable WmmaGemmRdna3.kernel 16`).
 -/
@@ -32,6 +32,8 @@ open OpLean
 open OpLean.AMDGPU
 open OpLean.Lang
 open OpLean.Lang.SymbolicExec.BitVec
+
+variable [OpLean.Lang.HwFp]
 
 roof_kernel WmmaGemmRdna3 (K) where
   arch := "gfx1100"
@@ -94,21 +96,25 @@ roof_kernel WmmaGemmRdna3 (K) where
 
 namespace WmmaGemmRdna3
 
+omit [OpLean.Lang.HwFp] in
 /-- Sound AMDGPU CFG scoreboard safety across `global_load b128`, `wmma`, and `global_store` + `wait_vs 0`. -/
 theorem sync_safe :
     GSyncTripleArch "gfx1100" emptyAbs WmmaGemmRdna3.body emptyAbs := by
   roof_sync
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified resource and alignment safety for `gfx1100` Wave32 WMMA. -/
 theorem layout_safe :
     GLayoutSafe WmmaGemmRdna3.body := by
   roof_layout using [WmmaGemmRdna3.kernel, WmmaGemmRdna3.body]
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified AMDHSA 24-byte kernarg ABI layout and `(32, 1, 1)` workgroup metadata. -/
 theorem abi_valid :
     GAbiValid WmmaGemmRdna3.kernel := by
   roof_layout using [WmmaGemmRdna3.kernel]
 
+omit [OpLean.Lang.HwFp] in
 /-- Certified `16`-wave/SIMD occupancy (`vgpr := 32 ≤ 96`, `sgpr := 16 ≤ 106`, `agpr := 0`). -/
 theorem realizable_16waves :
     GRealizable WmmaGemmRdna3.kernel 16 := by
@@ -124,6 +130,7 @@ def costModel (env : String → Nat) : HardwareCost :=
     syncBarriers := 0
     span := 28 }
 
+omit [OpLean.Lang.HwFp] in
 theorem cost_bound (env : String → Nat) :
     GCostBound env WmmaGemmRdna3.body (costModel env) := by
   unfold costModel
@@ -141,6 +148,7 @@ theorem cost_bound (env : String → Nat) :
 def dTileAddrs64 (dPtr : BitVec 64) (a : BitVec 64) : Prop :=
   ∃ row col : Fin 16, a = dCellAddr64 dPtr row.val col.val
 
+omit [OpLean.Lang.HwFp] in
 private lemma dCellAddr64_inj (dPtr : BitVec 64) {r₁ c₁ r₂ c₂ : Nat}
     (hr₁ : r₁ < 16) (hc₁ : c₁ < 16) (hr₂ : r₂ < 16) (hc₂ : c₂ < 16)
     (heq : dCellAddr64 dPtr r₁ c₁ = dCellAddr64 dPtr r₂ c₂) :
@@ -148,6 +156,7 @@ private lemma dCellAddr64_inj (dPtr : BitVec 64) {r₁ c₁ r₂ c₂ : Nat}
   simp only [dCellAddr64] at heq
   roof_bv_word at heq
 
+omit [OpLean.Lang.HwFp] in
 private lemma storeAddr_eq_dCellAddr64 (dPtr : BitVec 64) (ele : Nat) (l : Fin 32) :
     dPtr + BitVec.ofNat 64 (128 * ele) +
       (BitVec.ofNat 32 l.val >>> ((4#32).toNat % 32) <<< ((6#32).toNat % 32) +
@@ -162,6 +171,7 @@ private lemma storeAddr_eq_dCellAddr64 (dPtr : BitVec 64) (ele : Nat) (l : Fin 3
   simp only [dCellAddr64, wmmaRowOf, wmmaColOf]
   congr 2; omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma storeAddr0_eq_dCellAddr64 (dPtr : BitVec 64) (l : Fin 32) :
     dPtr +
       (BitVec.ofNat 32 l.val >>> ((4#32).toNat % 32) <<< ((6#32).toNat % 32) +
@@ -195,7 +205,8 @@ theorem wmmaGemm_rdna3_bv_refines_hbm
       hbmInit (bPtr + BitVec.ofNat 64 (32 * c.val + 4 * p.val)) =
         packBf16Pair
           (natToBf16Bits (B ⟨2 * p.val, by omega⟩ c))
-          (natToBf16Bits (B ⟨2 * p.val + 1, by omega⟩ c))) :
+          (natToBf16Bits (B ⟨2 * p.val + 1, by omega⟩ c)))
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     ∃ stF : BvWaveState 32,
       BvCfgExec WmmaGemmRdna3.compiled
         (abiInitBvWaveState 32 WmmaGemmRdna3.kernel.abi hbmInit
@@ -360,8 +371,9 @@ def verified : VerifiedKernel where
   costSpec := costModel
   costProof := cost_bound
   SpecProp := _
-  specProof := wmmaGemm_rdna3_bv_refines_hbm
+  specProof := @wmmaGemm_rdna3_bv_refines_hbm
 
+omit [OpLean.Lang.HwFp] in
 /-- Machine-checked corollary: `verified.compiled` CFG is hazard-free (`CfgSafe`). -/
 theorem compiled_cfgSafe : CfgSafe verified.compiled.toSbCfg :=
   verified.compiled_cfgSafe

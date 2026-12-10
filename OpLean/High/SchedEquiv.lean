@@ -50,6 +50,9 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+
+variable [OpLean.Lang.HwFp]
+
 namespace Sched
 
 -- ===========================================================================
@@ -178,6 +181,7 @@ def schedEquivK (NW : Nat) (ref cand : HKernel) : Bool :=
 /-- `r` lies in one of the intervals. -/
 def InIv (r : Nat) (xs : List (Nat × Nat)) : Prop := ∃ iv ∈ xs, iv.1 ≤ r ∧ r < iv.2
 
+omit [OpLean.Lang.HwFp] in
 theorem inIv_append {r : Nat} {xs ys : List (Nat × Nat)} :
     InIv r (xs ++ ys) ↔ InIv r xs ∨ InIv r ys := by
   constructor
@@ -189,6 +193,7 @@ theorem inIv_append {r : Nat} {xs ys : List (Nat × Nat)} :
     · exact ⟨iv, List.mem_append_left _ hiv, h1, h2⟩
     · exact ⟨iv, List.mem_append_right _ hiv, h1, h2⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem not_inIv_of_ovL {xs ys : List (Nat × Nat)} (h : ovL xs ys = false) {r : Nat}
     (hx : InIv r xs) : ¬ InIv r ys := by
   rintro ⟨y, hy, hy1, hy2⟩
@@ -202,6 +207,7 @@ theorem not_inIv_of_ovL {xs ys : List (Nat × Nat)} (h : ovL xs ys = false) {r :
   rw [h] at this
   exact Bool.false_ne_true this
 
+omit [OpLean.Lang.HwFp] in
 theorem inIv_single {r lo hi : Nat} : InIv r [(lo, hi)] ↔ lo ≤ r ∧ r < hi := by
   constructor
   · rintro ⟨iv, hiv, h1, h2⟩
@@ -308,14 +314,17 @@ structure CtrlEq (s1 s2 : HWgMatrixState NW) : Prop where
   loopIters : s1.loopIters = s2.loopIters
   loopLims : s1.loopLims = s2.loopLims
 
+omit [OpLean.Lang.HwFp] in
 theorem CtrlEq.symm {s1 s2 : HWgMatrixState NW} (h : CtrlEq s1 s2) : CtrlEq s2 s1 :=
   ⟨h.wgX.symm, h.wgY.symm, h.ptrs.symm, h.u32s.symm, h.loopIters.symm, h.loopLims.symm⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem CtrlEq.trans {s1 s2 s3 : HWgMatrixState NW} (h : CtrlEq s1 s2) (h' : CtrlEq s2 s3) :
     CtrlEq s1 s3 :=
   ⟨h.wgX.trans h'.wgX, h.wgY.trans h'.wgY, h.ptrs.trans h'.ptrs, h.u32s.trans h'.u32s,
    h.loopIters.trans h'.loopIters, h.loopLims.trans h'.loopLims⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem st_ext {s1 s2 : HWgMatrixState NW} (hh : s1.hbm = s2.hbm) (hl : ∀ x, s1.lds x = s2.lds x)
     (hc : CtrlEq s1 s2) (hv : ∀ w l r, s1.vregs w l r = s2.vregs w l r) : s1 = s2 := by
   rcases s1 with ⟨h1, l1, x1, y1, p1, u1, i1, m1, v1⟩
@@ -346,15 +355,19 @@ abbrev Dep (f : Fp) (F : HWgMatrixState NW → HWgMatrixState NW) : Prop :=
     (∀ x, InIv x f.wL → st1.lds x = st2.lds x → (F st1).lds x = (F st2).lds x) ∧
     (st1.hbm = st2.hbm → (F st1).hbm = (F st2).hbm)
 
+omit [OpLean.Lang.HwFp] in
 theorem bool_aux1 {a b : Bool} (h : (a && b) = false) (ha : a = true) : b = false := by
   cases a <;> cases b <;> simp_all
 
+omit [OpLean.Lang.HwFp] in
 theorem bool_aux2 {a b c : Bool} (h : (a && (b || c)) = false) (hb : b = true) : a = false := by
   cases a <;> cases b <;> cases c <;> simp_all
 
+omit [OpLean.Lang.HwFp] in
 theorem bool_aux3 {a b c : Bool} (h : (a && (b || c)) = false) (ha : a = true) : c = false := by
   cases a <;> cases b <;> cases c <;> simp_all
 
+omit [OpLean.Lang.HwFp] in
 /-- Two transformers with frame and read-dependence properties and independent footprints
 commute. -/
 theorem commute_of {fa fb : Fp} {Fa Fb : HWgMatrixState NW → HWgMatrixState NW}
@@ -406,6 +419,7 @@ theorem commute_of {fa fb : Fp} {Fa Fb : HWgMatrixState NW → HWgMatrixState NW
 -- Helper lemmas on the write primitives
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 theorem hws_out (v : Fin 32 → Nat → BitVec 32) {b n r : Nat} {vals : Fin 32 → Nat → BitVec 32}
     (l : Fin 32) (h : ¬ InIv r [(b, b + n)]) : hWriteSpan v b n vals l r = v l r := by
   rw [inIv_single] at h
@@ -413,12 +427,14 @@ theorem hws_out (v : Fin 32 → Nat → BitVec 32) {b n r : Nat} {vals : Fin 32 
   · exact hWriteSpan_lt v l h1
   · exact hWriteSpan_ge v l (by omega)
 
+omit [OpLean.Lang.HwFp] in
 theorem hws_in (v : Fin 32 → Nat → BitVec 32) {b n r : Nat} {vals : Fin 32 → Nat → BitVec 32}
     (l : Fin 32) (h : InIv r [(b, b + n)]) : hWriteSpan v b n vals l r = vals l (r - b) := by
   rw [inIv_single] at h
   have := hWriteSpan_in v (base := b) (count := n) (d := r - b) (vals := vals) l (by omega)
   rwa [show b + (r - b) = r by omega] at this
 
+omit [OpLean.Lang.HwFp] in
 theorem foldl_pt {α β γ : Type} (xs : List α) (f g : (γ → β) → α → (γ → β)) (x : γ)
     (h : ∀ a ∈ xs, ∀ m1 m2 : γ → β, m1 x = m2 x → f m1 a x = g m2 a x) :
     ∀ m1 m2 : γ → β, m1 x = m2 x → xs.foldl f m1 x = xs.foldl g m2 x := by
@@ -430,6 +446,7 @@ theorem foldl_pt {α β γ : Type} (xs : List α) (f g : (γ → β) → α → 
       exact ih (fun a' ha' => h a' (List.mem_cons_of_mem a ha')) _ _
         (h a (List.mem_cons.mpr (Or.inl rfl)) m1 m2 hm)
 
+omit [OpLean.Lang.HwFp] in
 theorem foldl_congr_mem {α β : Type} (xs : List α) (f g : β → α → β)
     (h : ∀ a ∈ xs, ∀ b, f b a = g b a) (init : β) : xs.foldl f init = xs.foldl g init := by
   induction xs generalizing init with
@@ -439,6 +456,7 @@ theorem foldl_congr_mem {α β : Type} (xs : List α) (f g : β → α → β)
       rw [h a (List.mem_cons.mpr (Or.inl rfl)) init]
       exact ih (fun a' ha' => h a' (List.mem_cons_of_mem a ha')) _
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteLanesNat_pt {W : Nat} {m1 m2 : Nat → BitVec 32} (addr : Fin W → Nat)
     {v1 v2 : Fin W → BitVec 32} (hv : ∀ l, v1 l = v2 l) {x : Nat} (h : m1 x = m2 x) :
     bvWriteLanesNat m1 addr v1 x = bvWriteLanesNat m2 addr v2 x := by
@@ -449,6 +467,7 @@ theorem bvWriteLanesNat_pt {W : Nat} {m1 m2 : Nat → BitVec 32} (addr : Fin W �
   | none => exact h
   | some l => rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem stageToSmemWgLds_pt (NW : Nat) {lds1 lds2 : Nat → BitVec 32} (off : Nat)
     {f1 f2 : Fin NW → Fin 32 → Nat → BitVec 32} (hf : ∀ w l d, d < 4 → f1 w l d = f2 w l d)
     {x : Nat} (hx : lds1 x = lds2 x) :
@@ -464,6 +483,7 @@ theorem stageToSmemWgLds_pt (NW : Nat) {lds1 lds2 : Nat → BitVec 32} (off : Na
     simpa [GWidth.dwords] using this
   exact bvWriteLanesNat_pt _ (fun l => hf w l d hd4) hn
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreWgHbm_congr (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld : Nat) (lay : MatrixTileSpec) {f1 f2 : Fin NW → Fin 32 → Nat → BitVec 32}
     (hf : ∀ w l e, e < 8 → f1 w l e = f2 w l e) :
@@ -478,6 +498,7 @@ theorem matStoreWgHbm_congr (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : Bi
   funext l
   exact hf w l e he8
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreWgRowHbm_congr (NW : Nat) (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (rowBase colBase ld : Nat) (lay : MatrixTileSpec) {f1 f2 : Fin NW → Fin 32 → Nat → BitVec 32}
     (hf : ∀ w l e, e < 8 → f1 w l e = f2 w l e) :
@@ -517,6 +538,7 @@ theorem wmmaTileStep_congr {v1 v2 : Fin 32 → Nat → BitVec 32} {A B C : TileR
   · funext k
     exact hx _ hB _ k
 
+omit [OpLean.Lang.HwFp] in
 theorem fragOff_lt (hb : Nat) (l : Fin 32) : matSmemFragOff hb l + 16 ≤ 512 := by
   have key : ∀ h : Fin 2, ∀ l : Fin 32, matSmemFragOff h.val l + 16 ≤ 512 := by decide
   have := key ⟨hb % 2, Nat.mod_lt _ (by decide)⟩ l
@@ -526,6 +548,7 @@ theorem fragOff_lt (hb : Nat) (l : Fin 32) : matSmemFragOff hb l + 16 ≤ 512 :=
 -- Per-atom facts
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 theorem atomG_congr (s : HStmt) {st1 st2 : HWgMatrixState NW} (hc : CtrlEq st1 st2) :
     atomG NW s st1 = atomG NW s st2 := by
   rcases st1 with ⟨h1, l1, x1, y1, p1, u1, i1, m1, v1⟩
@@ -795,6 +818,7 @@ theorem SR.assoc_r (a b c : HStmt) : SR hk NW (.seq a (.seq b c)) (.seq (.seq a 
   obtain ⟨P1, h3, h4⟩ := seq_inv (h2 s1 hp) rfl
   exact .mono h3 h4
 
+omit [OpLean.Lang.HwFp] in
 theorem collect_atom {s : HStmt} (ha : isAtom s = true) (us : List String) (u32s lims) :
     collectPipelinedLoopLims us u32s s lims = lims := by
   cases s <;> simp only [isAtom, Bool.false_eq_true] at ha <;> rfl
@@ -903,6 +927,7 @@ theorem SR.flat (s : HStmt) :
   | skip => exact ⟨SR.refl _, SR.refl _⟩
   | _ => exact ⟨SR.to_seq_skip _, SR.seq_skip _⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem extract_spec {c : HStmt} {l rest : List HStmt}
     (h : extract hk.smemTiles NW c l = some rest) :
     ∃ pre suf, l = pre ++ c :: suf ∧ rest = pre ++ suf ∧
@@ -1071,6 +1096,7 @@ theorem execWP_init_of_schedEquivK {ref cand : HKernel} (hK : schedEquivK NW ref
   rw [collectPipelinedLoopLims_of_schedEquiv hE, hU]
   exact execWP_of_schedEquiv hS hU hE h
 
+omit [OpLean.Lang.HwFp] in
 theorem storeSites_of_schedEquivK {ref cand : HKernel} (hK : schedEquivK NW ref cand = true) :
     cand.body.storeSites = ref.body.storeSites := by
   simp only [schedEquivK, Bool.and_eq_true, decide_eq_true_eq] at hK

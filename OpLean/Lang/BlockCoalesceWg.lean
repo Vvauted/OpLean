@@ -23,6 +23,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ---------------------------------------------------------------------------
 -- Multi-Wave Fallthrough Workgroup Operational Semantics
 -- ---------------------------------------------------------------------------

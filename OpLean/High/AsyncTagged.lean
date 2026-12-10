@@ -29,6 +29,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 variable {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)}
   {env : HMatUnrollEnv NW sites}
 
@@ -36,18 +38,22 @@ variable {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)}
 -- 1. `TraceTagged` Basics
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem MTag.fpOk_default_of_empty (o : WaveOp 32) (S : BvWorkgroupState NW 32)
     (h : ∀ w : Fin NW, o.fp (S.waves w) = MemFp.empty) : ({} : MTag).FpOk hk NW env o S := by
   simp [MTag.FpOk, TagFpOk, MTag.tagged, fpOpAt, h, MemFp.empty]
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTagged.single {o : WaveOp 32} {τ : MTag} {st : BvWorkgroupState NW 32}
     (h : τ.FpOk hk NW env o st) : TraceTagged hk NW env [MItem.op o] st [MTagItem.op τ] :=
   .op h .nil
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTagged.barrier_single {st : BvWorkgroupState NW 32} :
     TraceTagged hk NW env [MItem.barrier] st [MTagItem.barrier] :=
   .barrier .nil
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTagged.append {tr₁ tr₂ : MProg 32} {st : BvWorkgroupState NW 32}
     {tags₁ tags₂ : List MTagItem}
     (h₁ : TraceTagged hk NW env tr₁ st tags₁)
@@ -62,6 +68,7 @@ theorem TraceTagged.append {tr₁ tr₂ : MProg 32} {st : BvWorkgroupState NW 32
       rw [MProg.lockRun_cons] at h₂
       exact .op hok (ih h₂)
 
+omit [OpLean.Lang.HwFp] in
 /-- A trace of operations with empty footprints is tagged by default tags. -/
 theorem TraceTagged.of_emptyFp (tr : MProg 32) (st : BvWorkgroupState NW 32)
     (h : ∀ o : WaveOp 32, MItem.op o ∈ tr → ∀ p, o.fp p = MemFp.empty) :
@@ -76,6 +83,7 @@ theorem TraceTagged.of_emptyFp (tr : MProg 32) (st : BvWorkgroupState NW 32)
           exact .op (MTag.fpOk_default_of_empty o st (fun w => h o List.mem_cons_self _))
             (ih _ (fun o' ho p => h o' (List.mem_cons_of_mem _ ho) p))
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTagged.length_eq {tr : MProg 32} {st : BvWorkgroupState NW 32}
     {tags : List MTagItem} (h : TraceTagged hk NW env tr st tags) : tags.length = tr.length := by
   induction h with
@@ -83,6 +91,7 @@ theorem TraceTagged.length_eq {tr : MProg 32} {st : BvWorkgroupState NW 32}
   | barrier _ ih => simp [ih]
   | op _ _ ih => simp [ih]
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTagged.getElem?_op {tr : MProg 32} {st : BvWorkgroupState NW 32}
     {tags : List MTagItem} (h : TraceTagged hk NW env tr st tags) {k : Nat} {o : WaveOp 32}
     (hk' : tr[k]? = some (MItem.op o)) :
@@ -108,6 +117,7 @@ theorem TraceTagged.getElem?_op {tr : MProg 32} {st : BvWorkgroupState NW 32}
           rw [List.take_succ_cons, MProg.lockRun_cons]
           exact h2
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTagged.getElem?_barrier_iff {tr : MProg 32} {st : BvWorkgroupState NW 32}
     {tags : List MTagItem} (h : TraceTagged hk NW env tr st tags) (k : Nat) :
     tr[k]? = some MItem.barrier ↔ tags[k]? = some MTagItem.barrier := by
@@ -128,10 +138,12 @@ theorem TraceTagged.getElem?_barrier_iff {tr : MProg 32} {st : BvWorkgroupState 
 
 /-! ### Generic facts about the linear checkers -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemTagIn_iff {t : Nat × Nat} {xs : List (Nat × Nat)} :
     smemTagIn t xs = true ↔ t ∈ xs := by
   unfold smemTagIn; simp
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmTidIn_iff {t : Nat} {xs : List Nat} : hbmTidIn t xs = true ↔ t ∈ xs := by
   unfold hbmTidIn; simp
 
@@ -142,14 +154,17 @@ private def SmemStepIn {NW : Nat} (stF : SmemEpochState) (x : TaggedProgItem NW)
 private def HbmStepIn {NW : Nat} (stF : HbmEpochState) (x : TaggedProgItem NW) : Prop :=
   ∀ st, PairSub st stF → ∃ st', stepTaggedHbm st x = some st' ∧ PairSub st' stF
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemStepIn_of_id {NW : Nat} {stF : SmemEpochState} {x : TaggedProgItem NW}
     (h : ∀ st, stepTaggedSmem st x = some st) : SmemStepIn stF x :=
   fun st hs => ⟨st, h st, hs⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmStepIn_of_id {NW : Nat} {stF : HbmEpochState} {x : TaggedProgItem NW}
     (h : ∀ st, stepTaggedHbm st x = some st) : HbmStepIn stF x :=
   fun st hs => ⟨st, h st, hs⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemStepIn_write {NW : Nat} {t : TaggedWaveOp NW} {id s : Nat} {p : Bool}
     {stF : SmemEpochState} (hw : t.smemWrite? = some (id, s, p)) (hr : t.smemRead? = none)
     (hIn : (id, s) ∈ stF.1) (hOut : (id, s) ∉ stF.2) : SmemStepIn stF (.atomic t) := by
@@ -164,6 +179,7 @@ private theorem smemStepIn_write {NW : Nat} {t : TaggedWaveOp NW} {id s : Nat} {
   · exact hIn
   · exact hst.1 x hx
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemStepIn_read {NW : Nat} {t : TaggedWaveOp NW} {id s : Nat}
     {stF : SmemEpochState} (hw : t.smemWrite? = none) (hr : t.smemRead? = some (id, s))
     (hIn : (id, s) ∈ stF.2) (hOut : (id, s) ∉ stF.1) : SmemStepIn stF (.atomic t) := by
@@ -178,6 +194,7 @@ private theorem smemStepIn_read {NW : Nat} {t : TaggedWaveOp NW} {id s : Nat}
   · exact hIn
   · exact hst.2 x hx
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmStepIn_write {NW : Nat} {t : TaggedWaveOp NW} {tid ld : Nat}
     {lay : MatrixTileSpec} {stF : HbmEpochState}
     (hw : t.hbmWrite? = some (tid, ld, lay)) (hr : t.hbmReadTid? = none)
@@ -203,6 +220,7 @@ private theorem hbmStepIn_write {NW : Nat} {t : TaggedWaveOp NW} {tid ld : Nat}
     · exact hIn
     · exact hst.1 x hx
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledSmem_of_stepIn {NW : Nat} {stF : SmemEpochState}
     {xs : List (TaggedProgItem NW)} (hx : ∀ x ∈ xs, SmemStepIn stF x) :
     ∀ stA, PairSub stA stF → ∃ stA', checkUnrolledSmem stA xs = some stA' ∧ PairSub stA' stF := by
@@ -214,6 +232,7 @@ private theorem checkUnrolledSmem_of_stepIn {NW : Nat} {stF : SmemEpochState}
       obtain ⟨s2, e2, p2⟩ := ih (fun y hy => hx y (List.mem_cons_of_mem _ hy)) s1 p1
       exact ⟨s2, by simp [checkUnrolledSmem, Option.bind, e1, e2], p2⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledHbm_of_stepIn {NW : Nat} {stF : HbmEpochState}
     {xs : List (TaggedProgItem NW)} (hx : ∀ x ∈ xs, HbmStepIn stF x) :
     ∀ stA, PairSub stA stF → ∃ stA', checkUnrolledHbm stA xs = some stA' ∧ PairSub stA' stF := by
@@ -225,18 +244,21 @@ private theorem checkUnrolledHbm_of_stepIn {NW : Nat} {stF : HbmEpochState}
       obtain ⟨s2, e2, p2⟩ := ih (fun y hy => hx y (List.mem_cons_of_mem _ hy)) s1 p1
       exact ⟨s2, by simp [checkUnrolledHbm, Option.bind, e1, e2], p2⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledSmem_cons_nop {NW : Nat} {x : TaggedProgItem NW}
     (h : ∀ st, stepTaggedSmem st x = some st) {st : SmemEpochState}
     {xs : List (TaggedProgItem NW)} :
     checkUnrolledSmem st (x :: xs) = checkUnrolledSmem st xs := by
   simp [checkUnrolledSmem, Option.bind, h]
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledHbm_cons_nop {NW : Nat} {x : TaggedProgItem NW}
     (h : ∀ st, stepTaggedHbm st x = some st) {st : HbmEpochState}
     {xs : List (TaggedProgItem NW)} :
     checkUnrolledHbm st (x :: xs) = checkUnrolledHbm st xs := by
   simp [checkUnrolledHbm, Option.bind, h]
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledSmem_nop_prefix {NW : Nat} {ys zs : List (TaggedProgItem NW)}
     (h : ∀ x ∈ ys, ∀ st, stepTaggedSmem st x = some st) {st : SmemEpochState} :
     checkUnrolledSmem st (ys ++ zs) = checkUnrolledSmem st zs := by
@@ -246,6 +268,7 @@ private theorem checkUnrolledSmem_nop_prefix {NW : Nat} {ys zs : List (TaggedPro
       rw [List.cons_append, checkUnrolledSmem_cons_nop (h y List.mem_cons_self),
         ih (fun x hx => h x (List.mem_cons_of_mem _ hx))]
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledHbm_nop_prefix {NW : Nat} {ys zs : List (TaggedProgItem NW)}
     (h : ∀ x ∈ ys, ∀ st, stepTaggedHbm st x = some st) {st : HbmEpochState} :
     checkUnrolledHbm st (ys ++ zs) = checkUnrolledHbm st zs := by
@@ -263,30 +286,36 @@ private def shadowOp (NW : Nat) (τ : MTag) : TaggedWaveOp NW :=
     smemWrite? := if τ.hbmWrite?.isSome then some (0, 0, false) else none
     smemRead? := if τ.gload then some (0, 0) else none }
 
+omit [OpLean.Lang.HwFp] in
 private theorem tile_smem_nop {NW : Nat} {τ : MTag} (hw : τ.smemWrite? = none)
     (hr : τ.smemRead? = none) : ∀ st, stepTaggedSmem st (MTagItem.tile NW (.op τ)) = some st := by
   intro st; simp [MTagItem.tile, MTag.tagged, stepTaggedSmem, hw, hr]
 
+omit [OpLean.Lang.HwFp] in
 private theorem tile_hbm_nop {NW : Nat} {τ : MTag} (hw : τ.hbmWrite? = none) :
     ∀ st, stepTaggedHbm st (MTagItem.tile NW (.op τ)) = some st := by
   intro st; simp [MTagItem.tile, MTag.tagged, stepTaggedHbm, hw]
 
+omit [OpLean.Lang.HwFp] in
 private theorem shadow_nop {NW : Nat} {τ : MTag} (hw : τ.hbmWrite? = none)
     (hg : τ.gload = false) : ∀ st, stepTaggedSmem st (MTagItem.shadow NW (.op τ)) = some st := by
   intro st; simp [MTagItem.shadow, stepTaggedSmem, hw, hg]
 
+omit [OpLean.Lang.HwFp] in
 private theorem tile_smemStepIn_write {NW : Nat} {τ : MTag} {id s : Nat} {p : Bool}
     {stF : SmemEpochState} (hw : τ.smemWrite? = some (id, s, p)) (hr : τ.smemRead? = none)
     (hIn : (id, s) ∈ stF.1) (hOut : (id, s) ∉ stF.2) :
     SmemStepIn stF (MTagItem.tile NW (.op τ)) :=
   smemStepIn_write (t := τ.tagged (idWaveOp NW)) hw hr hIn hOut
 
+omit [OpLean.Lang.HwFp] in
 private theorem tile_smemStepIn_read {NW : Nat} {τ : MTag} {id s : Nat}
     {stF : SmemEpochState} (hw : τ.smemWrite? = none) (hr : τ.smemRead? = some (id, s))
     (hIn : (id, s) ∈ stF.2) (hOut : (id, s) ∉ stF.1) :
     SmemStepIn stF (MTagItem.tile NW (.op τ)) :=
   smemStepIn_read (t := τ.tagged (idWaveOp NW)) hw hr hIn hOut
 
+omit [OpLean.Lang.HwFp] in
 private theorem tile_hbmStepIn_write {NW : Nat} {τ : MTag} {tid ld : Nat}
     {lay : MatrixTileSpec} {stF : HbmEpochState}
     (hw : τ.hbmWrite? = some (tid, ld, lay)) (hLay : storeLayoutCanonical lay = true)
@@ -295,6 +324,7 @@ private theorem tile_hbmStepIn_write {NW : Nat} {τ : MTag} {tid ld : Nat}
     HbmStepIn stF (MTagItem.tile NW (.op τ)) :=
   hbmStepIn_write (t := τ.tagged (idWaveOp NW)) hw rfl hLay hIn hAll hOut
 
+omit [OpLean.Lang.HwFp] in
 private theorem shadow_smemStepIn_write {NW : Nat} {τ : MTag} {stF : SmemEpochState}
     (hw : τ.hbmWrite?.isSome = true) (hg : τ.gload = false)
     (hIn : ((0 : Nat), (0 : Nat)) ∈ stF.1) (hOut : ((0 : Nat), (0 : Nat)) ∉ stF.2) :
@@ -302,6 +332,7 @@ private theorem shadow_smemStepIn_write {NW : Nat} {τ : MTag} {stF : SmemEpochS
   smemStepIn_write (t := shadowOp NW τ) (id := 0) (s := 0) (p := false)
     (by simp [shadowOp, hw]) (by simp [shadowOp, hg]) hIn hOut
 
+omit [OpLean.Lang.HwFp] in
 private theorem shadow_smemStepIn_read {NW : Nat} {τ : MTag} {stF : SmemEpochState}
     (hw : τ.hbmWrite? = none) (hg : τ.gload = true)
     (hIn : ((0 : Nat), (0 : Nat)) ∈ stF.2) (hOut : ((0 : Nat), (0 : Nat)) ∉ stF.1) :
@@ -311,6 +342,7 @@ private theorem shadow_smemStepIn_read {NW : Nat} {τ : MTag} {stF : SmemEpochSt
 
 /-! ### Structured checks of leaves -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem chk_stage {stB stF : SmemEpochState} {id : Nat} {src : TileReg} {st : Nat}
     {w : GWidth} (h : HStmt.checkBarrierEpoch stB (.stageToSmem id src st w) = some stF) :
     (id, st) ∈ stF.1 ∧ (id, st) ∉ stF.2 ∧ PairSub stB stF := by
@@ -323,6 +355,7 @@ private theorem chk_stage {stB stF : SmemEpochState} {id : Nat} {src : TileReg} 
     exact ⟨(mem_smemAddTag _ _ _).2 (Or.inl rfl), fun hm => hn (smemTagIn_iff.2 hm),
       fun x hx => (mem_smemAddTag _ _ _).2 (Or.inr hx), fun y hy => hy⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem chk_load {stB stF : SmemEpochState} {dst : TileReg} {id st : Nat} {w : GWidth}
     {sel : SmemWaveSel}
     (h : HStmt.checkBarrierEpoch stB (.loadFromSmem dst id st w sel) = some stF) :
@@ -336,6 +369,7 @@ private theorem chk_load {stB stF : SmemEpochState} {dst : TileReg} {id st : Nat
     exact ⟨(mem_smemAddTag _ _ _).2 (Or.inl rfl), fun hm => hn (smemTagIn_iff.2 hm),
       fun x hx => hx, fun y hy => (mem_smemAddTag _ _ _).2 (Or.inr hy)⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem hchk_loadM {stB stF : HbmEpochState} {dst : TileReg}
     {tid ld i sc b : Nat} {r : Bool} {el tx : Nat} {w : GWidth} {lay : MatrixTileSpec}
     (h : HStmt.checkSameEpochHbm stB (.loadMatrixTile dst tid ld i sc b r el tx w lay) = some stF) :
@@ -347,6 +381,7 @@ private theorem hchk_loadM {stB stF : HbmEpochState} {dst : TileReg}
   · cases h
     exact ⟨fun x hx => hx, fun y hy => (mem_hbmAddTid _ _ _).2 (Or.inr hy)⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem hchk_store {stB stF : HbmEpochState} {src : TileReg} {tid ld pe pt : Nat}
     {w : GWidth} {lay : MatrixTileSpec}
     (h : HStmt.checkSameEpochHbm stB (.storeMatrixTile src tid ld pe pt w lay) = some stF) :
@@ -375,6 +410,7 @@ private theorem hchk_store {stB stF : HbmEpochState} {src : TileReg} {tid ld pe 
 
 /-! ### Generic `SmemSpecFor` / `HbmSpecFor` lemmas -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemSpec_leaf {NW : Nat} {s : HStmt} {xs : List (TaggedProgItem NW)}
     (h : ∀ stB stF, HStmt.checkBarrierEpoch stB s = some stF →
       PairSub stB stF ∧ ∀ x ∈ xs, SmemStepIn stF x) : SmemSpecFor s xs := by
@@ -382,6 +418,7 @@ private theorem smemSpec_leaf {NW : Nat} {s : HStmt} {xs : List (TaggedProgItem 
   obtain ⟨h1, h2⟩ := h stB stF hc
   exact checkUnrolledSmem_of_stepIn h2 stA (pairSub_trans hSub h1)
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmSpec_leaf {NW : Nat} {s : HStmt} {xs : List (TaggedProgItem NW)}
     (h : ∀ stB stF, HStmt.checkSameEpochHbm stB s = some stF →
       PairSub stB stF ∧ ∀ x ∈ xs, HbmStepIn stF x) : HbmSpecFor s xs := by
@@ -389,6 +426,7 @@ private theorem hbmSpec_leaf {NW : Nat} {s : HStmt} {xs : List (TaggedProgItem N
   obtain ⟨h1, h2⟩ := h stB stF hc
   exact checkUnrolledHbm_of_stepIn h2 stA (pairSub_trans hSub h1)
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemSpec_seq {NW : Nat} {a b : HStmt} {xa xb : List (TaggedProgItem NW)}
     (ha : SmemSpecFor a xa) (hb : SmemSpecFor b xb) : SmemSpecFor (.seq a b) (xa ++ xb) := by
   intro stA stB stF hSub h
@@ -400,6 +438,7 @@ private theorem smemSpec_seq {NW : Nat} {a b : HStmt} {xa xb : List (TaggedProgI
   obtain ⟨s2, e2, p2⟩ := hb s1 stM stF p1 h
   exact ⟨s2, by simp [checkUnrolledSmem_append, e1, e2], p2⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmSpec_seq {NW : Nat} {a b : HStmt} {xa xb : List (TaggedProgItem NW)}
     (ha : HbmSpecFor a xa) (hb : HbmSpecFor b xb) : HbmSpecFor (.seq a b) (xa ++ xb) := by
   intro stA stB stF hSub h
@@ -411,18 +450,21 @@ private theorem hbmSpec_seq {NW : Nat} {a b : HStmt} {xa xb : List (TaggedProgIt
   obtain ⟨s2, e2, p2⟩ := hb s1 stM stF p1 h
   exact ⟨s2, by simp [checkUnrolledHbm_append, e1, e2], p2⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemSpec_parGrid {NW : Nat} {tag : String} {dims : List GDimExpr} {waves : Nat}
     {b : HStmt} {xs : List (TaggedProgItem NW)} (h : SmemSpecFor b xs) :
     SmemSpecFor (.parGrid tag dims waves b) xs := by
   intro stA stB stF hSub hc
   exact h stA stB stF hSub hc
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmSpec_parGrid {NW : Nat} {tag : String} {dims : List GDimExpr} {waves : Nat}
     {b : HStmt} {xs : List (TaggedProgItem NW)} (h : HbmSpecFor b xs) :
     HbmSpecFor (.parGrid tag dims waves b) xs := by
   intro stA stB stF hSub hc
   exact h stA stB stF hSub hc
 
+omit [OpLean.Lang.HwFp] in
 /-- One pass over a `LoopTags` list, for the staging checker: started below the post-prologue
 state or below the fixed-point state, it ends below the merged epilogue state. -/
 private theorem smemLoop {NW : Nat} {s0 s1 e a0 a1 ae : HStmt} {g : MTagItem → TaggedProgItem NW}
@@ -471,6 +513,7 @@ private theorem smemLoop {NW : Nat} {s0 s1 e a0 a1 ae : HStmt} {g : MTagItem →
       rw [hm, checkUnrolledSmem_cons_nop hnop, checkUnrolledSmem_append, e1]
       exact (checkUnrolledSmem_cons_nop hnop).trans er
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmLoop {NW : Nat} {s0 s1 e a0 a1 ae : HStmt} {g : MTagItem → TaggedProgItem NW}
     (hg0 : ∀ t, TagSpec NW s0 t → HbmSpecFor a0 (t.map g))
     (hg1 : ∀ t, TagSpec NW s1 t → HbmSpecFor a1 (t.map g))
@@ -517,6 +560,7 @@ private theorem hbmLoop {NW : Nat} {s0 s1 e a0 a1 ae : HStmt} {g : MTagItem → 
       rw [hm, checkUnrolledHbm_cons_nop hnop, checkUnrolledHbm_append, e1]
       exact (checkUnrolledHbm_cons_nop hnop).trans er
 
+omit [OpLean.Lang.HwFp] in
 private theorem smemSpec_pipelined {NW : Nat} {tag : String} {id : Nat} {ht : GDimExpr}
     {s0 s1 e ap a0 a1 ae : HStmt} {g : MTagItem → TaggedProgItem NW} {tp tl : List MTagItem}
     (hp : SmemSpecFor ap (tp.map g))
@@ -568,6 +612,7 @@ private theorem smemSpec_pipelined {NW : Nat} {tag : String} {id : Nat} {ht : GD
     stPA (Or.inl sPA)
   exact ⟨r, by rw [List.map_append, checkUnrolledSmem_append, ePA]; exact er, sr⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem hbmSpec_pipelined {NW : Nat} {tag : String} {id : Nat} {ht : GDimExpr}
     {s0 s1 e ap a0 a1 ae : HStmt} {g : MTagItem → TaggedProgItem NW} {tp tl : List MTagItem}
     (hp : HbmSpecFor ap (tp.map g))
@@ -621,13 +666,16 @@ private theorem hbmSpec_pipelined {NW : Nat} {tag : String} {id : Nat} {ht : GDi
 
 /-! ### The `TagSpec` lemmas -/
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.skip : TagSpec NW .skip [] := by
   refine ⟨?_, ?_, ?_⟩ <;> intro stA stB stF hSub hc <;> cases hc <;> exact ⟨stA, rfl, hSub⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.syncThreads : TagSpec NW .syncThreads [MTagItem.barrier] := by
   refine ⟨?_, ?_, ?_⟩ <;> intro stA stB stF hSub hc <;> cases hc <;>
     exact ⟨([], []), rfl, pairSub_refl _⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.seq {a b : HStmt} {ta tb : List MTagItem}
     (ha : TagSpec NW a ta) (hb : TagSpec NW b tb) : TagSpec NW (.seq a b) (ta ++ tb) := by
   refine ⟨?_, ?_, ?_⟩ <;> simp only [List.map_append]
@@ -635,10 +683,12 @@ theorem TagSpec.seq {a b : HStmt} {ta tb : List MTagItem}
   · exact hbmSpec_seq ha.hbm hb.hbm
   · exact smemSpec_seq ha.shadow hb.shadow
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.parGrid {tag dims waves} {b : HStmt} {t : List MTagItem}
     (h : TagSpec NW b t) : TagSpec NW (.parGrid tag dims waves b) t :=
   ⟨smemSpec_parGrid h.smem, hbmSpec_parGrid h.hbm, smemSpec_parGrid h.shadow⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Untagged operations may be put in front of a covered tag list. -/
 theorem TagSpec.prepend_untagged {s : HStmt} {pre tags : List MTagItem}
     (hpre : ∀ x ∈ pre, x = MTagItem.op {}) (h : TagSpec NW s tags) :
@@ -660,6 +710,7 @@ theorem TagSpec.prepend_untagged {s : HStmt} {pre tags : List MTagItem}
   · rw [checkUnrolledHbm_nop_prefix n2]; exact h.hbm stA stB stF hSub hc
   · rw [checkUnrolledSmem_nop_prefix n3]; exact h.shadow stA stB stF hSub hc
 
+omit [OpLean.Lang.HwFp] in
 private theorem privLeaf_props {s : HStmt} (hs : s.isPrivLeaf = true) :
     (∀ st, HStmt.checkBarrierEpoch st s = some st) ∧
     (∀ st, HStmt.checkSameEpochHbm st s = some st) ∧ s.loadStoreShadow = .skip := by
@@ -667,6 +718,7 @@ private theorem privLeaf_props {s : HStmt} (hs : s.isPrivLeaf = true) :
     | (cases hs; done)
     | exact ⟨fun _ => rfl, fun _ => rfl, rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.privLeaf {s : HStmt} (hs : s.isPrivLeaf = true) {tags : List MTagItem}
     (h : ∀ x ∈ tags, x = MTagItem.op {}) : TagSpec NW s tags := by
   obtain ⟨h1, h2, h3⟩ := privLeaf_props hs
@@ -678,6 +730,7 @@ theorem TagSpec.privLeaf {s : HStmt} (hs : s.isPrivLeaf = true) {tags : List MTa
   have := TagSpec.prepend_untagged h base
   rwa [List.append_nil] at this
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.stageToSmem {id : Nat} {src : TileReg} {st : Nat} {width : GWidth}
     {tags : List MTagItem}
     (h : ∀ x ∈ tags, ∃ τ : MTag, x = MTagItem.op τ ∧ τ.smemRead? = none ∧ τ.hbmWrite? = none ∧
@@ -703,6 +756,7 @@ theorem TagSpec.stageToSmem {id : Nat} {src : TileReg} {st : Nat} {width : GWidt
     obtain ⟨τ, rfl, -, hh, hg, -⟩ := h y hy
     exact smemStepIn_of_id (shadow_nop hh hg)
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.loadFromSmem {dst : TileReg} {id st : Nat} {width : GWidth} {sel : SmemWaveSel}
     {tags : List MTagItem}
     (h : ∀ x ∈ tags, ∃ τ : MTag, x = MTagItem.op τ ∧ τ.smemWrite? = none ∧ τ.hbmWrite? = none ∧
@@ -728,6 +782,7 @@ theorem TagSpec.loadFromSmem {dst : TileReg} {id st : Nat} {width : GWidth} {sel
     obtain ⟨τ, rfl, -, hh, hg, -⟩ := h y hy
     exact smemStepIn_of_id (shadow_nop hh hg)
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.loadMatrixTile {dst tid ldParamId iterId iterScale iterBias isRowByWgY elems tx
     width layout} {tags : List MTagItem}
     (h : ∀ x ∈ tags, ∃ τ : MTag, x = MTagItem.op τ ∧ τ.smemWrite? = none ∧ τ.smemRead? = none ∧
@@ -753,6 +808,7 @@ theorem TagSpec.loadMatrixTile {dst tid ldParamId iterId iterScale iterBias isRo
     · exact smemStepIn_of_id (shadow_nop hh hg)
     · exact shadow_smemStepIn_read hh hg hIn hOut
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.storeMatrixTile {srcAcc tid ldParamId perStoreElems perStoreTx width lay}
     {tags : List MTagItem}
     (h : ∀ x ∈ tags, ∃ τ : MTag, x = MTagItem.op τ ∧ τ.smemWrite? = none ∧ τ.smemRead? = none ∧
@@ -780,6 +836,7 @@ theorem TagSpec.storeMatrixTile {srcAcc tid ldParamId perStoreElems perStoreTx w
     · exact smemStepIn_of_id (shadow_nop hh hg)
     · exact shadow_smemStepIn_write (by simp [hh]) hg hIn hOut
 
+omit [OpLean.Lang.HwFp] in
 theorem TagSpec.pipelinedLoop {tag id ht} {p s0 s1 e : HStmt} {tp tl : List MTagItem}
     (hp : TagSpec NW p tp) (hl : LoopTags NW s0 s1 e tl) :
     TagSpec NW (.pipelinedLoop tag id ht p s0 s1 e) (tp ++ tl) :=
@@ -794,17 +851,20 @@ theorem TagSpec.pipelinedLoop {tag id ht} {p s0 s1 e : HStmt} {tp tl : List MTag
 -- 3. Data-Race Freedom of Covered Tagged Traces
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem epochOf_le_succ {W : Nat} (p : MProg W) (k : Nat) :
     MProg.epochOf p k ≤ MProg.epochOf p (k + 1) := by
   simp only [MProg.epochOf, List.take_add_one, List.filter_append, List.length_append]
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem epochOf_mono {W : Nat} (p : MProg W) {a b : Nat} (h : a ≤ b) :
     MProg.epochOf p a ≤ MProg.epochOf p b := by
   induction h with
   | refl => exact Nat.le_refl _
   | step _ ih => exact Nat.le_trans ih (epochOf_le_succ p _)
 
+omit [OpLean.Lang.HwFp] in
 /-- Two positions in the same segment have no barrier between them. -/
 private theorem epochOf_noBarrier {W : Nat} (p : MProg W) {k₁ k₂ j : Nat}
     (hE : MProg.epochOf p k₁ = MProg.epochOf p k₂) (h1 : k₁ ≤ j) (h2 : j < k₂) :
@@ -815,16 +875,19 @@ private theorem epochOf_noBarrier {W : Nat} (p : MProg W) {k₁ k₂ j : Nat}
   have e3 := epochOf_mono p (show j + 1 ≤ k₂ from h2)
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem tile_eq_barrier {NW : Nat} :
     ∀ x : MTagItem, MTagItem.tile NW x = .barrier → x = .barrier
   | .barrier, _ => rfl
   | .op _, h => by cases h
 
+omit [OpLean.Lang.HwFp] in
 private theorem shadow_eq_barrier {NW : Nat} :
     ∀ x : MTagItem, MTagItem.shadow NW x = .barrier → x = .barrier
   | .barrier, _ => rfl
   | .op _, h => by cases h
 
+omit [OpLean.Lang.HwFp] in
 private theorem slice_noBarrier {NW : Nat} {g : MTagItem → TaggedProgItem NW}
     (hg : ∀ x, g x = .barrier → x = .barrier) {tags : List MTagItem} {lo hi : Nat}
     (h : ∀ j, lo ≤ j → j < hi → tags[j]? ≠ some .barrier) :
@@ -843,6 +906,7 @@ private theorem slice_noBarrier {NW : Nat} {g : MTagItem → TaggedProgItem NW}
         exact h (lo + i) (Nat.le_add_right _ _) hlt (by rw [ht, hg y (Option.some.inj hi')])
   · cases hi'
 
+omit [OpLean.Lang.HwFp] in
 private theorem slice_map_get {NW : Nat} (g : MTagItem → TaggedProgItem NW)
     (tags : List MTagItem) {lo hi k : Nat} (h1 : lo ≤ k) (h2 : k < hi) {x : MTagItem}
     (hx : tags[k]? = some x) : (((tags.map g).take hi).drop lo)[k - lo]? = some (g x) := by
@@ -859,10 +923,12 @@ private def MTagCompat (τ₁ τ₂ : MTag) : Prop :=
   ¬ (τ₁.hbmWrite?.isSome = true ∧ τ₂.gload = true) ∧
   ¬ (τ₂.hbmWrite?.isSome = true ∧ τ₁.gload = true)
 
+omit [OpLean.Lang.HwFp] in
 private theorem MTagCompat.symm {τ₁ τ₂ : MTag} (h : MTagCompat τ₁ τ₂) : MTagCompat τ₂ τ₁ :=
   ⟨h.2.1, h.1, fun tid l1 y1 l2 y2 a b => (h.2.2.1 tid l2 y2 l1 y1 b a).symm, h.2.2.2.2,
     h.2.2.2.1⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem sameEpoch_compat {tr : MProg 32} {st : BvWorkgroupState NW 32}
     {tags : List MTagItem} (hT : TraceTagged hk NW env tr st tags)
     {smU shU : SmemEpochState} {hbU : HbmEpochState}
@@ -904,6 +970,7 @@ private theorem sameEpoch_compat {tr : MProg 32} {st : BvWorkgroupState NW 32}
   · rintro ⟨h1, h2⟩
     exact hSh.2 0 0 false (by simp [shadowOp, h1]) (by simp [shadowOp, h2])
 
+omit [OpLean.Lang.HwFp] in
 /-- A tagged trace covered by the three checks is data-race free along its lock-step run. -/
 theorem TraceTagged.drf
     (hSafe : SmemLayoutSafe hk.smemTiles NW hk.body = true)

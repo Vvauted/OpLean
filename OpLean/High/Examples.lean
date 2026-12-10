@@ -48,6 +48,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- Evolution 1: Unfused 3-Stage vs Fused ResidualAdd + RMSNorm + Scale
 -- ===========================================================================
@@ -125,6 +127,7 @@ def fusedResidualRmsNormHK : HKernel :=
 def rmsnormEnv (N D : Nat) (p : String) : Nat :=
   if p == "N" then N else if p == "D" then D else 1
 
+omit [OpLean.Lang.HwFp] in
 /-- High-level functional, HBM bandwidth (`7 → 3`), `O(N)` complexity, and Roofline speed-up
 proof transferred automatically to the lowered physical GPU kernel via `lowerHKernel_ai_eq`. -/
 theorem fusedResidualRmsNorm_high_spec {n : ℕ} (x r w : Fin n → ℝ) (eps : ℝ)
@@ -329,6 +332,7 @@ def doubleBufSwizzledGemmHK : HKernel :=
 def gemmEnv (mt nt kh : Nat) (p : String) : Nat :=
   if p == "MT" then mt else if p == "NT" then nt else if p == "KH" then kh else 1
 
+omit [OpLean.Lang.HwFp] in
 /-- Asymptotic `IsBigO3` FLOP complexity `O(MT * NT * KH)`, zero SMEM bank conflicts,
 `IsLittleO_nat` HBM vs quadratic FLOP separation, and vertical Roofline `HIsComputeBound` ->
 `IsComputeBound` transfer on the lowered GPU kernel `lowerHKernel doubleBufSwizzledGemmHK`. -/
@@ -426,11 +430,13 @@ def linearConflictGemmHK : HKernel :=
       ]
   }
 
+omit [OpLean.Lang.HwFp] in
 theorem oversizedLdsGemm_diagnosed :
     (diagnoseKernel (lowerHKernel oversizedLdsGemmHK) oversizedLdsGemmHK.minWaves).any
       (·.code == "LDS_OVERFLOW") = true := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 theorem linearConflictGemm_diagnosed :
     (diagnoseKernel (lowerHKernel linearConflictGemmHK) linearConflictGemmHK.minWaves).any
       (·.code == "LAYOUT_BANK_CONFLICT") = true := by
@@ -476,6 +482,7 @@ def dualPathReduceRdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost dualPathReduceRdna3HK (dualPathEnv m)).hbmTotalElems) (fun m => m) ∧
   (∀ m : Nat, (hKernelCost dualPathReduceRdna3HK (dualPathEnv m)).hbmTotalElems = 96 * m)
 
+omit [OpLean.Lang.HwFp] in
 theorem dualPathReduceRdna3_complexity_spec : dualPathReduceRdna3Prop := by
   refine ⟨⟨96, 0, by omega, fun m _ => ?_⟩, fun m => ?_⟩
   · simp [hKernelCost, dualPathReduceRdna3HK, dualPathEnv, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -495,9 +502,11 @@ def dualPathReduceRdna3Verified : VerifiedKernel :=
     (by decide) (by decide) (by decide) (by decide)
     dualPathReduceRdna3Prop dualPathReduceRdna3_complexity_spec
 
+omit [OpLean.Lang.HwFp] in
 theorem dualPathReduceRdna3_wf : dualPathReduceRdna3HK.wfForRefinement 1 32 = true := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 private lemma butterflyTree_congr_lt (kind : HReduceKind) (f g : Nat → BitVec 32) (totalStages : Nat)
     (hfg : ∀ j < 2 ^ totalStages, f j = g j) :
     ∀ k ≤ totalStages, ∀ t < 2 ^ totalStages,
@@ -511,6 +520,7 @@ private lemma butterflyTree_congr_lt (kind : HReduceKind) (f g : Nat → BitVec 
       have hxor : t ^^^ 2 ^ k < 2 ^ totalStages := Nat.xor_lt_two_pow ht hlt
       simp only [butterflyTree, ih (by omega) (t ^^^ 2 ^ k) hxor, ih (by omega) t ht]
 
+omit [OpLean.Lang.HwFp] in
 private lemma butterflyU32_eq_ofNat_bSumNat (valNat : Nat → Nat) :
     ∀ k t : Nat,
       butterflyTree .sumU32 (fun i => BitVec.ofNat 32 (valNat i)) k t =
@@ -524,6 +534,7 @@ private lemma butterflyU32_eq_ofNat_bSumNat (valNat : Nat → Nat) :
       apply BitVec.eq_of_toNat_eq
       simp [BitVec.toNat_add, Nat.add_mod]
 
+omit [OpLean.Lang.HwFp] in
 private lemma hElemAddr64_inj {W : Nat} (p : BitVec 64) (wgX ctaThreads loopOff : Nat)
     (hBound : 4 * (wgX * ctaThreads + loopOff + W) < 2 ^ 32) :
     ∀ l₁ l₂ : Fin W,
@@ -541,6 +552,7 @@ private lemma hElemAddr64_inj {W : Nat} (p : BitVec 64) (wgX ctaThreads loopOff 
   simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt1, Nat.mod_eq_of_lt hlt2] at hNat
   exact Fin.ext (by omega)
 
+omit [OpLean.Lang.HwFp] in
 /-- **Automated Machine-HBM Refinement for Evolution 4A (`dualPathReduceRdna3HK`)**:
 Proven purely from high-level `HExec` + `lowerHKernel_refines_bvCfgExec` + `bSumNat_eq_range_sum`
 (zero manual waitcnt, register, or ELF64 proofs!). -/
@@ -549,16 +561,19 @@ private lemma hSetReg_apply_same {W : Nat} {t : Fin W → Nat → BitVec 32}
     hSetReg t r f l r = f l := by
   simp [hSetReg]
 
+omit [OpLean.Lang.HwFp] in
 private lemma hSetReg_apply_ne {W : Nat} {t : Fin W → Nat → BitVec 32}
     {r r' : Nat} {f : Fin W → BitVec 32} {l : Fin W} (hne : r' ≠ r) :
     hSetReg t r f l r' = t l r' := by
   simp [hSetReg, hne]
 
+omit [OpLean.Lang.HwFp] in
 private lemma hSetWgReg_apply_same {NW W : Nat} {t : Fin NW → Fin W → Nat → BitVec 32}
     {r : Nat} {f : Fin NW → Fin W → BitVec 32} {w : Fin NW} {l : Fin W} :
     hSetWgReg t r f w l r = f w l := by
   simp [hSetWgReg]
 
+omit [OpLean.Lang.HwFp] in
 private lemma hSetWgReg_apply_ne {NW W : Nat} {t : Fin NW → Fin W → Nat → BitVec 32}
     {r r' : Nat} {f : Fin NW → Fin W → BitVec 32} {w : Fin NW} {l : Fin W} (hne : r' ≠ r) :
     hSetWgReg t r f w l r' = t w l r' := by
@@ -677,6 +692,7 @@ def multiWaveFmaReduceRdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost multiWaveFmaReduceRdna3HK (multiWaveEnv m)).hbmTotalElems) (fun m => m) ∧
   IsBigO_nat (fun m => (hKernelCost multiWaveFmaReduceRdna3HK (multiWaveEnv m)).flops) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveFmaReduceRdna3_complexity_spec : multiWaveFmaReduceRdna3Prop := by
   refine ⟨⟨2048, 0, by omega, fun m _ => ?_⟩, ⟨4608, 0, by omega, fun m _ => ?_⟩⟩ <;>
   · simp [hKernelCost, multiWaveFmaReduceRdna3HK, multiWaveEnv, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -692,9 +708,11 @@ def multiWaveFmaReduceRdna3Verified : VerifiedKernel :=
     (by decide) (by decide) (by decide) (by decide)
     multiWaveFmaReduceRdna3Prop multiWaveFmaReduceRdna3_complexity_spec
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveFmaReduceRdna3_wf : multiWaveFmaReduceRdna3HK.wfForRefinement 4 32 = true := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 private lemma range_foldl_nonneg_le {n i : Nat} (f : Nat → Nat) (hi : i < n) :
     f i ≤ (List.range n).foldl (fun s j => s + f j) 0 := by
   induction n with
@@ -868,14 +886,17 @@ def doubleBufWmmaGemmRdna3HK : HKernel where
           (.tileContract acc fragA0 fragB0 acc (.wmmaBf16 16 16 16))))) <|
       .storeMatrixTile acc 2 1 32 32 .b32
 
+omit [OpLean.Lang.HwFp] in
 theorem doubleBufWmmaGemmRdna3_wf :
     HKernel.wfForMatrixRefinement doubleBufWmmaGemmRdna3HK = true := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 theorem doubleBufWmmaGemmRdna3_hopper_safe :
     OpLean.Sync.HopperCfgSafe (lowerHKernelToHopperCfg doubleBufWmmaGemmRdna3HK) :=
   lowerHKernelToHopper_safe doubleBufWmmaGemmRdna3HK (by decide)
 
+omit [OpLean.Lang.HwFp] in
 private lemma doubleBufWmma_smemExtraReplays (env : String → Nat) :
     (hKernelCost doubleBufWmmaGemmRdna3HK env).smemExtraReplays = 0 := by
   have hRep0 : (lookupSmemTile wmmaSmemTiles 0).bankReplays = 0 := by decide
@@ -885,6 +906,7 @@ private lemma doubleBufWmma_smemExtraReplays (env : String → Nat) :
     Nat.add_zero, Nat.mul_zero, beq_self_eq_true, Bool.and_self, ↓reduceIte]
   split_ifs <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma doubleBufWmma_flops (mt nt kh : Nat) :
     (hKernelCost doubleBufWmmaGemmRdna3HK (gemmEnv mt nt kh)).flops =
       mt * nt * (16384 * kh + 8192) := by
@@ -905,6 +927,7 @@ def doubleBufWmmaGemmRdna3Prop : Prop :=
     (fun mt nt kh => mt * nt * kh) ∧
   (hKernelCost doubleBufWmmaGemmRdna3HK (gemmEnv 4 4 8)).smemExtraReplays = 0
 
+omit [OpLean.Lang.HwFp] in
 theorem doubleBufWmmaGemmRdna3_complexity_spec : doubleBufWmmaGemmRdna3Prop := by
   refine ⟨⟨24576, 1, by omega, fun mt nt kh hmt hnt hkh => ?_⟩, doubleBufWmma_smemExtraReplays _⟩
   dsimp only
@@ -915,6 +938,7 @@ theorem doubleBufWmmaGemmRdna3_complexity_spec : doubleBufWmmaGemmRdna3Prop := b
       Nat.mul_le_mul_left _ (Nat.add_le_add_left h8 _)
     _ = 24576 * (mt * nt * kh) := by ring
 
+omit [OpLean.Lang.HwFp] in
 /-- High-level mathematical specification for `doubleBufWmmaGemmRdna3HK`:
 1. `tiledMatmul = matmulSpec` across all tiles and matrix sizes,
 2. Zero SMEM bank-conflict replays (`xorSwizzle 4 4`),
@@ -947,6 +971,7 @@ def doubleBufWmmaGemmRdna3Verified : VerifiedKernel :=
     (by decide) (by decide) (by decide) (by decide)
     doubleBufWmmaGemmRdna3Prop doubleBufWmmaGemmRdna3_complexity_spec
 
+omit [OpLean.Lang.HwFp] in
 /-- Helper: extracting element `k < 16` after `loadFromSmem` + `stageToSmem` equals `natToBf16Bits`
 of the packed HBM matrix entry. -/
 private lemma loadFromSmem_extractBf16
@@ -1026,6 +1051,7 @@ private def tileDotSum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) : Nat :=
       (fun s' k => s' + Amat r (16 * t + k.val) * BmatT c (16 * t + k.val)) 0)
     0
 
+omit [OpLean.Lang.HwFp] in
 private lemma tileDotSum_succ (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
     tileDotSum Amat BmatT (m + 1) r c =
       tileDotSum Amat BmatT m r c +
@@ -1033,6 +1059,7 @@ private lemma tileDotSum_succ (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
           (fun s' k => s' + Amat r (16 * m + k.val) * BmatT c (16 * m + k.val)) 0 := by
   simp [tileDotSum, List.range_succ]
 
+omit [OpLean.Lang.HwFp] in
 private lemma tileDotSum_le_mono (Amat BmatT : Nat → Nat → Nat) (m n r c : Nat)
     (hmn : m ≤ n) :
     tileDotSum Amat BmatT m r c ≤ tileDotSum Amat BmatT n r c := by
@@ -1043,6 +1070,7 @@ private lemma tileDotSum_le_mono (Amat BmatT : Nat → Nat → Nat) (m n r c : N
       rw [← Nat.add_assoc, tileDotSum_succ]
       exact Nat.le_trans (ih (by omega)) (Nat.le_add_right _ _)
 
+omit [OpLean.Lang.HwFp] in
 private lemma list_range_foldl_add (f : Nat → Nat) (xs : List Nat) (a : Nat) :
     xs.foldl (fun s x => s + f x) a = a + xs.foldl (fun s x => s + f x) 0 := by
   induction xs generalizing a with
@@ -1052,6 +1080,7 @@ private lemma list_range_foldl_add (f : Nat → Nat) (xs : List Nat) (a : Nat) :
       rw [ih (a + f x), ih (f x)]
       omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma range_foldl_add_split (f : Nat → Nat) (a b : Nat) :
     (List.range (a + b)).foldl (fun s k => s + f k) 0 =
       (List.range a).foldl (fun s k => s + f k) 0 +
@@ -1062,6 +1091,7 @@ private lemma range_foldl_add_split (f : Nat → Nat) (a b : Nat) :
       rw [← Nat.add_assoc, List.range_succ, List.foldl_concat, List.range_succ, List.foldl_concat, ih]
       omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma range_foldl_eq_sum_fin (f : Nat → Nat) (n : Nat) :
     (List.range n).foldl (fun s k => s + f k) 0 = ∑ k : Fin n, f k.val := by
   induction n with
@@ -1070,6 +1100,7 @@ private lemma range_foldl_eq_sum_fin (f : Nat → Nat) (n : Nat) :
       rw [List.range_succ, List.foldl_concat, ih, Fin.sum_univ_castSucc]
       rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma finRange16_foldl_eq_range (f : Nat → Nat) :
     (List.finRange 16).foldl (fun s k => s + f k.val) 0 =
       (List.range 16).foldl (fun s k => s + f k) 0 := by
@@ -1082,6 +1113,7 @@ private lemma finRange16_foldl_eq_range (f : Nat → Nat) :
     | cons x rest ih => simp [ih]
   rw [h1, hMap]
 
+omit [OpLean.Lang.HwFp] in
 private lemma tileDotSum_eq_sum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
     tileDotSum Amat BmatT m r c =
       ∑ k : Fin (16 * m), Amat r k.val * BmatT c k.val := by
@@ -1121,7 +1153,8 @@ theorem doubleBufWmmaGemmRdna3_bv_refines_hbm
     (hBoundA : 2 * ((16 * wgY + 16) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((16 * wgX + 16) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN16 : 16 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((16 * wgY + 16) * (u32s 1).toNat + (16 * wgX + 16)) < 2 ^ 32) :
+    (hBoundC : 4 * ((16 * wgY + 16) * (u32s 1).toNat + (16 * wgX + 16)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     ∃ stF : BvWaveState 32,
       BvCfgExec doubleBufWmmaGemmRdna3Verified.compiled
         (abiInitBvWaveState 32 doubleBufWmmaGemmRdna3Verified.kernel.abi hbmInit kernarg
@@ -1532,10 +1565,12 @@ def predicatedTailReduceRdna3HK : HKernel where
       .seq (.tileReduce ry rx .sumU32 1 5) <|
       .storeTileTail ry 1 0 32
 
+omit [OpLean.Lang.HwFp] in
 theorem predicatedTailReduceRdna3_wf :
     HKernel.wfForRefinement predicatedTailReduceRdna3HK 1 predicatedTailReduceRdna3HK.ctaThreads = true := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 theorem predicatedTailReduceRdna3_hopper_safe :
     OpLean.Sync.HopperCfgSafe (lowerHKernelToHopperCfg predicatedTailReduceRdna3HK) :=
   lowerHKernelToHopper_safe predicatedTailReduceRdna3HK (by decide)
@@ -1544,6 +1579,7 @@ def predicatedTailReduceRdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost predicatedTailReduceRdna3HK (fun _ => m)).hbmTotalElems)
     (fun _ => 1)
 
+omit [OpLean.Lang.HwFp] in
 theorem predicatedTailReduceRdna3_complexity_spec : predicatedTailReduceRdna3Prop := by
   refine ⟨64, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, predicatedTailReduceRdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,

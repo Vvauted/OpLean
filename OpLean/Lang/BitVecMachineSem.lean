@@ -335,10 +335,18 @@ def f32Add (a b : BitVec 32) : BitVec 32 :=
 @[inline] def f32Sub (a b : BitVec 32) : BitVec 32 :=
   f32Add a (b ^^^ 0x80000000#32)
 
-/-- IEEE-754 binary32 maximum (`v_max_f32`: non-NaN wins over NaN; `+0.0` ≥ `-0.0`). -/
+/-- Signalling NaN: exponent all ones, non-zero fraction, quiet bit (bit 22) clear. -/
+@[inline] def f32IsSNan (w : BitVec 32) : Bool :=
+  f32IsNan w && (w.toNat >>> 22) % 2 == 0
+
+/-- IEEE-754 binary32 maximum under `IEEE_MODE = 1` (`v_max_f32` on RDNA3 with the RSRC1 bits our
+descriptor sets): a signalling NaN operand is returned quieted (`w ||| 0x00400000`); otherwise a
+quiet NaN loses to a number; `+0.0` ≥ `-0.0`. -/
 def f32Max (a b : BitVec 32) : BitVec 32 :=
-  if f32IsNan a then
-    if f32IsNan b then 0x7FC00000#32 else b
+  if f32IsSNan a then a ||| 0x00400000#32
+  else if f32IsSNan b then b ||| 0x00400000#32
+  else if f32IsNan a then
+    if f32IsNan b then a else b
   else if f32IsNan b then
     a
   else
@@ -744,14 +752,135 @@ theorem f32Add_nat (a b : Nat) (ha : a < 2 ^ 24) (hb : b < 2 ^ 24) (hab : a + b 
       rw [hshA, hshB, hmin, hadd_shift]
       exact f32FromDyadic_nat_shift hab
 
-/-- Exact IEEE-754 FP32 FMA (`f32Add (f32Mul a b) c`) on integers `< 2 ^ 24`. -/
-theorem f32Fma_nat (a b c : Nat)
+/-- Exact doubly-rounded `f32Add (f32Mul a b) c` (the `v_mul_f32` + `v_add_f32` pair) on integers
+`< 2 ^ 24`. -/
+theorem f32AddMul_nat (a b c : Nat)
     (ha : a < 2 ^ 24) (hb : b < 2 ^ 24) (habc : a * b + c < 2 ^ 24) :
     f32Add (f32Mul (natToF32Bits a) (natToF32Bits b)) (natToF32Bits c) =
       natToF32Bits (a * b + c) := by
   have hab : a * b < 2 ^ 24 := by omega
   have hc : c < 2 ^ 24 := by omega
   rw [f32Mul_nat a b ha hb hab, f32Add_nat (a * b) c hab hc habc]
+
+-- ---------------------------------------------------------------------------
+-- Single-Rounding IEEE-754 Fused Multiply-Add (`v_fma_f32`)
+-- ---------------------------------------------------------------------------
+
+/-- Exact signed dyadic sum `(-1)^sa siga 2^ea + (-1)^sb sigb 2^eb`, rounded ONCE to binary32
+(round-to-nearest-even; an exact zero of two non-zero operands is `+0`, two zero operands give `-0`
+only if both are `-0`). -/
+def f32DyadicSum (sa : Bool) (siga : Nat) (ea : Int) (sb : Bool) (sigb : Nat) (eb : Int) :
+    BitVec 32 :=
+  if siga == 0 && sigb == 0 then
+    if sa && sb then 0x80000000#32 else 0#32
+  else if siga == 0 then
+    f32FromDyadic sb sigb eb
+  else if sigb == 0 then
+    f32FromDyadic sa siga ea
+  else
+    let minE := min ea eb
+    let aa := siga <<< (ea - minE).toNat
+    let bb := sigb <<< (eb - minE).toNat
+    if sa == sb then
+      f32FromDyadic sa (aa + bb) minE
+    else if aa == bb then
+      0#32
+    else if aa > bb then
+      f32FromDyadic sa (aa - bb) minE
+    else
+      f32FromDyadic sb (bb - aa) minE
+
+/-- IEEE-754 binary32 fused multiply-add `a * b + c` with a SINGLE rounding of the exact value
+(`v_fma_f32`, round-to-nearest-even, denormals preserved). The product significand (at most 48
+bits) is kept exact before the aligned addition. -/
+def f32Fma (a b c : BitVec 32) : BitVec 32 :=
+  if f32IsNan a || f32IsNan b || f32IsNan c then 0x7FC00000#32
+  else
+    let da := f32ToDyadic a
+    let db := f32ToDyadic b
+    let dc := f32ToDyadic c
+    let sp := xor da.1 db.1
+    if (f32IsInf a && (db.2.1 == 0 && !f32IsInf b)) ||
+        (f32IsInf b && (da.2.1 == 0 && !f32IsInf a)) then 0x7FC00000#32
+    else if f32IsInf a || f32IsInf b then
+      if f32IsInf c && (f32Sign c != sp) then 0x7FC00000#32
+      else if sp then 0xFF800000#32 else 0x7F800000#32
+    else if f32IsInf c then c
+    else f32DyadicSum sp (da.2.1 * db.2.1) (da.2.2 + db.2.2) dc.1 dc.2.1 dc.2.2
+
+private theorem f32ToDyadic_natToF32Bits_shift (n : Nat) (hn : n < 2 ^ 24) :
+    ∃ s : Nat, f32ToDyadic (natToF32Bits n) = (false, n <<< s, -(s : Int)) := by
+  by_cases h0 : n = 0
+  · subst h0
+    exact ⟨149, by rw [natToF32Bits_zero, f32ToDyadic_zero, Nat.zero_shiftLeft]; rfl⟩
+  · exact ⟨_, f32ToDyadic_natToF32Bits (Nat.pos_of_ne_zero h0) hn⟩
+
+private theorem f32DyadicSum_nat (x y s t : Nat) (hxy : x + y < 2 ^ 24) :
+    f32DyadicSum false (x <<< s) (-(s : Int)) false (y <<< t) (-(t : Int)) =
+      natToF32Bits (x + y) := by
+  by_cases hx0 : x = 0
+  · subst hx0
+    by_cases hy0 : y = 0
+    · subst hy0
+      simp [f32DyadicSum, Nat.zero_shiftLeft, natToF32Bits_zero]
+    · have hyt : 0 < y <<< t := by
+        rw [Nat.shiftLeft_eq]; exact Nat.mul_pos (Nat.pos_of_ne_zero hy0) (Nat.pow_pos (by omega))
+      have hyNe : (y <<< t == 0) = false := beq_false_of_ne (Nat.ne_of_gt hyt)
+      unfold f32DyadicSum
+      simp only [Nat.zero_shiftLeft, beq_self_eq_true, hyNe, Bool.true_and, Bool.false_eq_true,
+        ite_false, ite_true, Nat.zero_add]
+      exact f32FromDyadic_nat_shift (by omega)
+  · have hxs : 0 < x <<< s := by
+      rw [Nat.shiftLeft_eq]; exact Nat.mul_pos (Nat.pos_of_ne_zero hx0) (Nat.pow_pos (by omega))
+    have hxNe : (x <<< s == 0) = false := beq_false_of_ne (Nat.ne_of_gt hxs)
+    by_cases hy0 : y = 0
+    · subst hy0
+      unfold f32DyadicSum
+      simp only [Nat.zero_shiftLeft, beq_self_eq_true, hxNe, Bool.false_and, Bool.false_eq_true,
+        ite_false, ite_true, Nat.add_zero]
+      exact f32FromDyadic_nat_shift (by omega)
+    · have hyt : 0 < y <<< t := by
+        rw [Nat.shiftLeft_eq]; exact Nat.mul_pos (Nat.pos_of_ne_zero hy0) (Nat.pow_pos (by omega))
+      have hyNe : (y <<< t == 0) = false := beq_false_of_ne (Nat.ne_of_gt hyt)
+      unfold f32DyadicSum
+      simp only [hxNe, hyNe, Bool.and_self, Bool.false_eq_true, ite_false, beq_self_eq_true,
+        ite_true]
+      have hmin : min (-(s : Int)) (-(t : Int)) = -((max s t : Nat) : Int) := by omega
+      have hda : (-(s : Int) - min (-(s : Int)) (-(t : Int))).toNat = max s t - s := by omega
+      have hdb : (-(t : Int) - min (-(s : Int)) (-(t : Int))).toNat = max s t - t := by omega
+      have hshA : (x <<< s) <<< (-(s : Int) - min (-(s : Int)) (-(t : Int))).toNat =
+          x <<< max s t := by
+        rw [hda, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.mul_assoc, ← Nat.pow_add,
+          Nat.add_sub_of_le (Nat.le_max_left s t)]
+      have hshB : (y <<< t) <<< (-(t : Int) - min (-(s : Int)) (-(t : Int))).toNat =
+          y <<< max s t := by
+        rw [hdb, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.mul_assoc, ← Nat.pow_add,
+          Nat.add_sub_of_le (Nat.le_max_right s t)]
+      have hadd : x <<< max s t + y <<< max s t = (x + y) <<< max s t := by
+        rw [Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.add_mul]
+      rw [hshA, hshB, hmin, hadd]
+      exact f32FromDyadic_nat_shift hxy
+
+/-- Exact single-rounding IEEE-754 FP32 FMA (`f32Fma`, `v_fma_f32`) on integers `< 2 ^ 24`. -/
+theorem f32Fma_nat (a b c : Nat)
+    (ha : a < 2 ^ 24) (hb : b < 2 ^ 24) (habc : a * b + c < 2 ^ 24) :
+    f32Fma (natToF32Bits a) (natToF32Bits b) (natToF32Bits c) = natToF32Bits (a * b + c) := by
+  have hc : c < 2 ^ 24 := by omega
+  rcases natToF32Bits_not_nan_not_inf ha with ⟨hnA, hiA⟩
+  rcases natToF32Bits_not_nan_not_inf hb with ⟨hnB, hiB⟩
+  rcases natToF32Bits_not_nan_not_inf hc with ⟨hnC, hiC⟩
+  obtain ⟨sa, hA⟩ := f32ToDyadic_natToF32Bits_shift a ha
+  obtain ⟨sb, hB⟩ := f32ToDyadic_natToF32Bits_shift b hb
+  obtain ⟨sc, hC⟩ := f32ToDyadic_natToF32Bits_shift c hc
+  unfold f32Fma
+  simp only [hnA, hnB, hnC, hiA, hiB, hiC, Bool.or_false, Bool.false_and,
+    Bool.false_eq_true, ite_false, hA, hB, hC, Bool.xor_false]
+  have hprod : (a <<< sa) * (b <<< sb) = (a * b) <<< (sa + sb) := by
+    rw [Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.shiftLeft_eq, Nat.pow_add]
+    exact Nat.mul_mul_mul_comm _ _ _ _
+  have hexp : -(sa : Int) + -(sb : Int) = -((sa + sb : Nat) : Int) := by omega
+  rw [hprod, hexp]
+  exact f32DyadicSum_nat (a * b) c (sa + sb) sc habc
 
 -- ---------------------------------------------------------------------------
 -- Hardware-Faithful RDNA3 Wave32 `v_wmma_f32_16x16x16_bf16` Semantics
@@ -809,6 +938,46 @@ theorem wmmaDot16Bf16F32_nat (A B : Fin 16 → Nat) (c0 : Nat)
       (natToF32Bits c0) =
       natToF32Bits (c0 + (List.finRange 16).foldl (fun s k => s + A k * B k) 0) :=
   foldl_wmma_nat A B hA hB (List.finRange 16) c0 htot
+
+-- ---------------------------------------------------------------------------
+-- Hardware Floating-Point Oracles (`v_rcp_f32`, `v_exp_f32`, `v_wmma_f32_16x16x16_bf16`)
+-- ---------------------------------------------------------------------------
+
+/-- The single law ever placed on the matrix-instruction dot product: a 16-term BF16 dot product
+of non-negative integers below `256` accumulated onto an integer `c0` with total below `2^24` is
+exact. It holds for ANY summation order or tree, any rounding mode and any accumulator of at least
+24 significand bits (bf16 × bf16 products of such integers are exact and every partial sum of
+non-negative terms is at most the total). -/
+def WmmaIntExact (dot : (Fin 16 → BitVec 16) → (Fin 16 → BitVec 16) → BitVec 32 → BitVec 32) :
+    Prop :=
+  ∀ (A B : Fin 16 → Nat) (c0 : Nat), (∀ k, A k < 256) → (∀ k, B k < 256) →
+    c0 + (List.finRange 16).foldl (fun s k => s + A k * B k) 0 < 2 ^ 24 →
+    dot (fun k => natToBf16Bits (A k)) (fun k => natToBf16Bits (B k)) (natToF32Bits c0) =
+      natToF32Bits (c0 + (List.finRange 16).foldl (fun s k => s + A k * B k) 0)
+
+/-- Hardware floating-point behaviour left uninterpreted by the semantics: the vendor documents
+`v_rcp_f32` and `v_exp_f32` only to about 1 ulp (with denormal flushing for `v_exp_f32`) and leaves
+the summation order and internal precision of `v_wmma_f32_16x16x16_bf16` unspecified. One output
+element `(i, j)` of the matrix instruction depends only on row `i` of `A`, column `j` of `B` and
+`C(i, j)`, and is deterministic. Integer exactness (`WmmaIntExact`) is kept as a separate explicit
+law rather than baked into the class, so non-integer theorems make zero assumptions on `HwFp`. -/
+class HwFp where
+  rcp : BitVec 32 → BitVec 32
+  exp2 : BitVec 32 → BitVec 32
+  wmmaDot : (Fin 16 → BitVec 16) → (Fin 16 → BitVec 16) → BitVec 32 → BitVec 32
+
+/-- The executable reference model (correctly rounded reciprocal and `exp2`, sequential FP32
+WMMA accumulation). It satisfies `WmmaIntExact`, witnessing consistency of the law. -/
+@[instance_reducible] def refFp : HwFp where
+  rcp := f32Rcp
+  exp2 := f32Exp2
+  wmmaDot := wmmaDot16Bf16F32
+
+instance : Inhabited HwFp := ⟨refFp⟩
+
+/-- Consistency witness: the executable reference model `refFp` satisfies `WmmaIntExact`. -/
+theorem refFp_wmmaIntExact : WmmaIntExact refFp.wmmaDot :=
+  fun A B c0 hA hB htot => wmmaDot16Bf16F32_nat A B c0 hA hB htot
 
 /-- Row coordinate of element `ele < 8` in lane `l : Fin 32` for Wave32 `v_wmma_f32_16x16x16_bf16`. -/
 @[inline] def wmmaRowOf (l : Fin 32) (ele : Nat) : Nat :=
@@ -1083,13 +1252,15 @@ def bvWriteSpanDwords {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (count : Na
   | .reg r => bvReadSpanDword st r l 0
   | .imm k => BitVec.ofNat 32 k
 
+variable [HwFp]
+
 @[inline] def bvEvalValuOp (op : GValuOp) (s0 s1 s2 : BitVec 32) : BitVec 32 :=
   match op with
   | .mov => s0
   | .add => s0 + s1
   | .xor => s0 ^^^ s1
-  | .fma => f32Add (f32Mul s0 s1) s2
-  | .exp => f32Exp2 s0
+  | .fma => f32Fma s0 s1 s2
+  | .exp => HwFp.exp2 s0
   | .perm => vPermB32 s0 s1 s2
   | .and_ => s0 &&& s1
   | .shr => s1 >>> (s0.toNat &&& 31)
@@ -1101,7 +1272,7 @@ def bvWriteSpanDwords {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (count : Na
   | .fsub => f32Sub s0 s1
   | .fmul => f32Mul s0 s1
   | .fmax => f32Max s0 s1
-  | .frcp => f32Rcp s0
+  | .frcp => HwFp.rcp s0
 
 /-- Read `count` scalar dwords from `kernarg`. -/
 def bvLoadKernargs {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
@@ -1123,7 +1294,7 @@ def execWmma16x16x16Bf16 {W : Nat} (st : BvWaveState W) (vdst srcA srcB accSrc :
       let aRow : Fin 16 → BitVec 16 := fun k => wmmaExtractBf16 vg32 row srcA.base k.val
       let bCol : Fin 16 → BitVec 16 := fun k => wmmaExtractBf16 vg32 col srcB.base k.val
       let acc := bvReadSpanDword st accSrc l ele
-      wmmaDot16Bf16F32 aRow bCol acc)
+      HwFp.wmmaDot aRow bCol acc)
   else st
 
 /-- Single-instruction functional `BitVec 32/64` semantics for non-branch `Cdna3Instr`. -/
@@ -1310,11 +1481,13 @@ structure BvProgBlocksMatch (prog : Cdna3Program) (base : Nat) (blks : List Cdna
 
 namespace BvProgBlocksMatch
 
+omit [HwFp] in
 theorem head {prog : Cdna3Program} {base : Nat} {b : Cdna3Block} {bs : List Cdna3Block}
     (hm : BvProgBlocksMatch prog base (b :: bs)) :
     prog.blocks[base]? = some b :=
   hm.get 0 (by simp)
 
+omit [HwFp] in
 theorem tail {prog : Cdna3Program} {base : Nat} {b : Cdna3Block} {bs : List Cdna3Block}
     (hm : BvProgBlocksMatch prog base (b :: bs)) :
     BvProgBlocksMatch prog (base + 1) bs := by
@@ -1324,6 +1497,7 @@ theorem tail {prog : Cdna3Program} {base : Nat} {b : Cdna3Block} {bs : List Cdna
   rw [heq]
   simpa using h
 
+omit [HwFp] in
 theorem append_left {prog : Cdna3Program} {base : Nat} {bs₁ bs₂ : List Cdna3Block}
     (hm : BvProgBlocksMatch prog base (bs₁ ++ bs₂)) :
     BvProgBlocksMatch prog base bs₁ := by
@@ -1333,6 +1507,7 @@ theorem append_left {prog : Cdna3Program} {base : Nat} {bs₁ bs₂ : List Cdna3
   have happ : (bs₁ ++ bs₂)[i]'hlt = bs₁[i]'hi := List.getElem_append_left hi
   rwa [happ] at hget
 
+omit [HwFp] in
 theorem append_right {prog : Cdna3Program} {base : Nat} {bs₁ bs₂ : List Cdna3Block}
     (hm : BvProgBlocksMatch prog base (bs₁ ++ bs₂)) :
     BvProgBlocksMatch prog (base + bs₁.length) bs₂ := by
@@ -1349,6 +1524,7 @@ theorem append_right {prog : Cdna3Program} {base : Nat} {bs₁ bs₂ : List Cdna
 
 end BvProgBlocksMatch
 
+omit [HwFp] in
 theorem bvProgBlocksMatch_compileKernel (k : GKernel) :
     BvProgBlocksMatch (compileKernel k) 0 (compileStmtAux 0 (compileStmtLen k.body) k.body) := by
   refine ⟨fun i hi => ?_⟩

@@ -23,6 +23,8 @@ namespace OpLean.High.Auto.Sched
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+variable [OpLean.Lang.HwFp]
+
 /-- schedule 0: order [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] -/
 def lnSched0Body : HStmt :=
     .parGrid "cta" [.param "N"] 2 <|
@@ -42,6 +44,7 @@ def lnSched0Body : HStmt :=
 def lnSched0HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched0", body := lnSched0Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched0_wf : lnSched0HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched0Verified : VerifiedKernel :=
@@ -89,6 +92,7 @@ def lnSched1Body : HStmt :=
 def lnSched1HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched1", body := lnSched1Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched1_wf : lnSched1HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched1Verified : VerifiedKernel :=
@@ -136,6 +140,7 @@ def lnSched2Body : HStmt :=
 def lnSched2HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched2", body := lnSched2Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched2_wf : lnSched2HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched2Verified : VerifiedKernel :=
@@ -183,6 +188,7 @@ def lnSched3Body : HStmt :=
 def lnSched3HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched3", body := lnSched3Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched3_wf : lnSched3HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched3Verified : VerifiedKernel :=
@@ -230,6 +236,7 @@ def lnSched4Body : HStmt :=
 def lnSched4HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched4", body := lnSched4Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched4_wf : lnSched4HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched4Verified : VerifiedKernel :=
@@ -277,6 +284,7 @@ def lnSched5Body : HStmt :=
 def lnSched5HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched5", body := lnSched5Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched5_wf : lnSched5HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched5Verified : VerifiedKernel :=
@@ -324,6 +332,7 @@ def lnSched6Body : HStmt :=
 def lnSched6HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched6", body := lnSched6Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched6_wf : lnSched6HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched6Verified : VerifiedKernel :=
@@ -371,6 +380,7 @@ def lnSched7Body : HStmt :=
 def lnSched7HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched7", body := lnSched7Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched7_wf : lnSched7HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched7Verified : VerifiedKernel :=
@@ -418,6 +428,7 @@ def lnSched8Body : HStmt :=
 def lnSched8HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched8", body := lnSched8Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched8_wf : lnSched8HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched8Verified : VerifiedKernel :=
@@ -465,6 +476,7 @@ def lnSched9Body : HStmt :=
 def lnSched9HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched9", body := lnSched9Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched9_wf : lnSched9HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched9Verified : VerifiedKernel :=
@@ -512,6 +524,7 @@ def lnSched10Body : HStmt :=
 def lnSched10HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched10", body := lnSched10Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched10_wf : lnSched10HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched10Verified : VerifiedKernel :=
@@ -559,6 +572,7 @@ def lnSched11Body : HStmt :=
 def lnSched11HK : HKernel :=
   { layerNormCore64Wg2Fp32Rdna3HK with name := "layer_norm_sched11", body := lnSched11Body }
 
+omit [OpLean.Lang.HwFp] in
 theorem lnSched11_wf : lnSched11HK.wfForRefinement 2 32 = true := by decide
 
 def lnSched11Verified : VerifiedKernel :=

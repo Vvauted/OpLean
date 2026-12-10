@@ -34,6 +34,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 /-- Scoreboard safety of the compiled program from the `Bool` form of the `checkSyncAuto`
 check (`decide +kernel`-friendly). -/
 theorem cfgSafe_of_checkSyncAuto_isSome {hk : HKernel}

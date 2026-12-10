@@ -28,6 +28,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 -- ---------------------------------------------------------------------------
 -- 1. BiasAdd: C = dot(A, BT) + beta
 -- ---------------------------------------------------------------------------

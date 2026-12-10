@@ -26,6 +26,8 @@ together, following the (uniform) condition flag; its instruction list, read as 
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 /-- A position in the CFG: block id and index of the next instruction in that block. -/
 abbrev CfgPos := Nat × Nat
 

@@ -28,6 +28,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. `TagSpec` Extensions: `tilePackBf16ToSmem` and `forLoop`
 -- ===========================================================================
@@ -39,6 +41,7 @@ private def unPackItem : MTagItem → MTagItem
   | .barrier => .barrier
   | .op τ => .op (unPackTag τ)
 
+omit [OpLean.Lang.HwFp] in
 private theorem stepTaggedSmem_tile_unPack {NW : Nat} (st : SmemEpochState) (x : MTagItem) :
     stepTaggedSmem st (MTagItem.tile NW (unPackItem x)) =
       stepTaggedSmem st (MTagItem.tile NW x) := by
@@ -48,6 +51,7 @@ private theorem stepTaggedSmem_tile_unPack {NW : Nat} (st : SmemEpochState) (x :
       cases hsw : τ.smemWrite? <;> cases hsr : τ.smemRead? <;>
         simp [unPackItem, unPackTag, MTagItem.tile, MTag.tagged, stepTaggedSmem, hsw, hsr]
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledSmem_tile_unPack {NW : Nat} :
     ∀ (tags : List MTagItem) (st : SmemEpochState),
       checkUnrolledSmem st ((tags.map unPackItem).map (MTagItem.tile NW)) =
@@ -59,11 +63,13 @@ private theorem checkUnrolledSmem_tile_unPack {NW : Nat} :
       | none => rfl
       | some st' => exact checkUnrolledSmem_tile_unPack xs st'
 
+omit [OpLean.Lang.HwFp] in
 private theorem stepTaggedHbm_tile_unPack {NW : Nat} (st : HbmEpochState) (x : MTagItem) :
     stepTaggedHbm st (MTagItem.tile NW (unPackItem x)) =
       stepTaggedHbm st (MTagItem.tile NW x) := by
   cases x <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkUnrolledHbm_tile_unPack {NW : Nat} :
     ∀ (tags : List MTagItem) (st : HbmEpochState),
       checkUnrolledHbm st ((tags.map unPackItem).map (MTagItem.tile NW)) =
@@ -75,10 +81,12 @@ private theorem checkUnrolledHbm_tile_unPack {NW : Nat} :
       | none => rfl
       | some st' => exact checkUnrolledHbm_tile_unPack xs st'
 
+omit [OpLean.Lang.HwFp] in
 private theorem shadow_unPack {NW : Nat} (x : MTagItem) :
     MTagItem.shadow NW (unPackItem x) = MTagItem.shadow NW x := by
   cases x <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- `TagSpec` for `tilePackBf16ToSmem`: reduces directly to `TagSpec.stageToSmem` because
 `stepTaggedSmem` and `HStmt.checkBarrierEpoch` depend only on `(smemId, stageIdx)`. -/
 theorem TagSpec.tilePackBf16ToSmem {NW id : Nat} {src : TileReg} {st : Nat}
@@ -113,18 +121,21 @@ theorem TagSpec.tilePackBf16ToSmem {NW id : Nat} {src : TileReg} {st : Nat}
     rw [hMapEq] at hCk
     exact ⟨stA', hCk, hSub'⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkBarrierEpoch_forLoop_eq_pipelined (tag : String) (id : Nat) (trips : GDimExpr)
     (b : HStmt) (st : SmemEpochState) :
     (HStmt.forLoop tag id trips b).checkBarrierEpoch st =
       (HStmt.pipelinedLoop tag id trips .skip b .skip .skip).checkBarrierEpoch st := by
   simp only [HStmt.checkBarrierEpoch]
 
+omit [OpLean.Lang.HwFp] in
 private theorem checkSameEpochHbm_forLoop_eq_pipelined (tag : String) (id : Nat) (trips : GDimExpr)
     (b : HStmt) (st : HbmEpochState) :
     (HStmt.forLoop tag id trips b).checkSameEpochHbm st =
       (HStmt.pipelinedLoop tag id trips .skip b .skip .skip).checkSameEpochHbm st := by
   simp only [HStmt.checkSameEpochHbm]
 
+omit [OpLean.Lang.HwFp] in
 /-- `TagSpec` for `forLoop`: reduces directly to `TagSpec.pipelinedLoop TagSpec.skip` with empty
 second stage and epilogue. -/
 theorem TagSpec.forLoop {NW : Nat} {tag : String} {id : Nat} {trips : GDimExpr} {b : HStmt}
@@ -159,6 +170,7 @@ structure AsyncCtxG (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec) : Prop 
   nwGt : 1 < NW
   nwLe : NW ≤ 16
 
+omit [OpLean.Lang.HwFp] in
 private theorem uFpOk_empty {hk : HKernel} {NW : Nat}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
     (o : WaveOp 32) (S : BvWorkgroupState NW 32) (h : ∀ w : Fin NW, o.fp (S.waves w) = MemFp.empty) :
@@ -251,6 +263,7 @@ private theorem uStraight {NW : Nat} :
         uStraight_atom rfl (fun h => by cases h) rfl (fun _ => rfl) hck st tr h
   | _ => intro hro; simp [IsStraightRO] at hro
 
+omit [OpLean.Lang.HwFp] in
 private theorem uMInv_of_eq {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat} {live : Bool}
     {S S' : BvWorkgroupState NW 32} (hM : MInv hk NW hs ptrs u32s wgX wgY live S)
@@ -272,6 +285,7 @@ private theorem uMInv_of_eq {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
 -- 3. Unhoisted `stageToSmem` and `loadFromSmem`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem matSmemWriteOff_lt512' (l : Fin 32) (d : Nat) (hd : d < 4) :
     matSmemWriteOff l + 4 * d < 512 := by
   have := l.isLt
@@ -520,6 +534,7 @@ private theorem uLoadFromSmem_traced {hk : HKernel} {NW : Nat} {hs : MatrixAddrH
 def packLeafOk (hk : HKernel) (NW id : Nat) (live : Bool) : Bool :=
   !live && (lookupSmemTile hk.smemTiles id).waveSlices == NW
 
+omit [OpLean.Lang.HwFp] in
 private theorem packBf16LaneOff_bound {NW : Nat} (hNW : NW ≤ 16) (w : Fin NW) (l : Fin 32) :
     packBf16LaneOff NW w.val l + 448 < 1024 * NW + 64 ∧
       packBf16LaneOff NW w.val l < 2 ^ 32 := by
@@ -672,9 +687,11 @@ private def packSetupStmt (shadowOff : Nat) : GStmt :=
     (.seq (.valuOp (GRegSpan.v 6 1) .mulLo [.reg (GRegSpan.s 39 1), .reg (GRegSpan.v 6 1)] 0)
           (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.v 6 1), .reg (GRegSpan.v 4 1)] 0))))))))))))))))
 
+omit [OpLean.Lang.HwFp] in
 private theorem packSetupStmt_ro (shadowOff : Nat) :
     IsStraightRO (packSetupStmt shadowOff) = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem packSetupStmt_noMem (shadowOff : Nat) :
     (packSetupStmt shadowOff).checkAll (fun ins => !instrTouchesMem ins) loopCtrOk = true := by
   have hAtom : ∀ (s : GStmt) (ins : Cdna3Instr),
@@ -947,6 +964,7 @@ theorem asyncLeafG_traced {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
         · rcases htags x hx with h | ⟨_, _, h⟩ <;> exact h
         · rw [hNS, Bool.not_false, Bool.and_true]; exact hmF
 
+omit [OpLean.Lang.HwFp] in
 private theorem traceTagged_of_hoist_override {hk : HKernel} {NW : Nat}
     {hoist? : Option MatrixAddrHoistSpec}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}

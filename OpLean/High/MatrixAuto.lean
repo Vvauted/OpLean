@@ -30,6 +30,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Unrestricted `BitVec 16` BF16→FP32 WMMA Spec & Numerical Bridge
 -- ===========================================================================
@@ -39,7 +41,7 @@ arbitrary `BitVec 16` input matrices `Amat` (row-major) and `BmatT` (transposed 
 def wmmaBlockDotBv (Amat BmatT : Nat → Nat → BitVec 16) (m r c : Nat) : BitVec 32 :=
   (List.range m).foldl
     (fun acc t =>
-      wmmaDot16Bf16F32
+      HwFp.wmmaDot
         (fun k => Amat r (16 * t + k.val))
         (fun k => BmatT c (16 * t + k.val))
         acc)
@@ -50,7 +52,7 @@ def wmmaBlockDotBv (Amat BmatT : Nat → Nat → BitVec 16) (m r c : Nat) : BitV
 
 theorem wmmaBlockDotBv_succ (Amat BmatT : Nat → Nat → BitVec 16) (m r c : Nat) :
     wmmaBlockDotBv Amat BmatT (m + 1) r c =
-      wmmaDot16Bf16F32
+      HwFp.wmmaDot
         (fun k => Amat r (16 * m + k.val))
         (fun k => BmatT c (16 * m + k.val))
         (wmmaBlockDotBv Amat BmatT m r c) := by
@@ -63,9 +65,11 @@ def matNatDotSum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) : Nat :=
       (fun s' k => s' + Amat r (16 * t + k.val) * BmatT c (16 * t + k.val)) 0)
     0
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem matNatDotSum_zero (Amat BmatT : Nat → Nat → Nat) (r c : Nat) :
     matNatDotSum Amat BmatT 0 r c = 0 := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem matNatDotSum_succ (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
     matNatDotSum Amat BmatT (m + 1) r c =
       matNatDotSum Amat BmatT m r c +
@@ -73,6 +77,7 @@ theorem matNatDotSum_succ (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
           (fun s' k => s' + Amat r (16 * m + k.val) * BmatT c (16 * m + k.val)) 0 := by
   simp [matNatDotSum, List.range_succ]
 
+omit [OpLean.Lang.HwFp] in
 theorem matNatDotSum_le_mono (Amat BmatT : Nat → Nat → Nat) (m n r c : Nat) (hmn : m ≤ n) :
     matNatDotSum Amat BmatT m r c ≤ matNatDotSum Amat BmatT n r c := by
   obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hmn
@@ -82,6 +87,7 @@ theorem matNatDotSum_le_mono (Amat BmatT : Nat → Nat → Nat) (m n r c : Nat) 
       rw [← Nat.add_assoc, matNatDotSum_succ]
       exact Nat.le_trans (ih (by omega)) (Nat.le_add_right _ _)
 
+omit [OpLean.Lang.HwFp] in
 private lemma matRange_foldl_add_split (f : Nat → Nat) (a b : Nat) :
     (List.range (a + b)).foldl (fun s k => s + f k) 0 =
       (List.range a).foldl (fun s k => s + f k) 0 +
@@ -92,6 +98,7 @@ private lemma matRange_foldl_add_split (f : Nat → Nat) (a b : Nat) :
       rw [← Nat.add_assoc, List.range_succ, List.foldl_concat, List.range_succ, List.foldl_concat, ih]
       omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma matRange_foldl_eq_sum_fin (f : Nat → Nat) (n : Nat) :
     (List.range n).foldl (fun s k => s + f k) 0 = ∑ k : Fin n, f k.val := by
   induction n with
@@ -100,6 +107,7 @@ private lemma matRange_foldl_eq_sum_fin (f : Nat → Nat) (n : Nat) :
       rw [List.range_succ, List.foldl_concat, ih, Fin.sum_univ_castSucc]
       rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma matFinRange16_foldl_eq_range (f : Nat → Nat) :
     (List.finRange 16).foldl (fun s k => s + f k.val) 0 =
       (List.range 16).foldl (fun s k => s + f k) 0 := by
@@ -112,6 +120,7 @@ private lemma matFinRange16_foldl_eq_range (f : Nat → Nat) :
     | cons x rest ih => simp [ih]
   rw [h1, hMap]
 
+omit [OpLean.Lang.HwFp] in
 theorem matNatDotSum_eq_sum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
     matNatDotSum Amat BmatT m r c = ∑ k : Fin (16 * m), Amat r k.val * BmatT c k.val := by
   rw [← matRange_foldl_eq_sum_fin (fun k => Amat r k * BmatT c k) (16 * m)]
@@ -125,7 +134,8 @@ theorem matNatDotSum_eq_sum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
 /-- Exact integer-product corollary of `wmmaBlockDotBv` whenever factors `< 256` and sum `< 2 ^ 24`. -/
 theorem wmmaBlockDotBv_nat (Anat BnatT : Nat → Nat → Nat) (m r c : Nat)
     (hA : ∀ k < 16 * m, Anat r k < 256) (hB : ∀ k < 16 * m, BnatT c k < 256)
-    (hTot : matNatDotSum Anat BnatT m r c < 2 ^ 24) :
+    (hTot : matNatDotSum Anat BnatT m r c < 2 ^ 24)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     wmmaBlockDotBv (fun r' k => natToBf16Bits (Anat r' k))
       (fun c' k => natToBf16Bits (BnatT c' k)) m r c =
       natToF32Bits (matNatDotSum Anat BnatT m r c) := by
@@ -136,7 +146,7 @@ theorem wmmaBlockDotBv_nat (Anat BnatT : Nat → Nat → Nat) (m r c : Nat)
         lt_of_le_of_lt (matNatDotSum_le_mono Anat BnatT m (m + 1) r c (by omega)) hTot
       have ihM := ih (fun k hk => hA k (by omega)) (fun k hk => hB k (by omega)) hTotPrev
       rw [wmmaBlockDotBv_succ, ihM, matNatDotSum_succ]
-      exact wmmaDot16Bf16F32_nat
+      exact hW
         (fun k => Anat r (16 * m + k.val))
         (fun k => BnatT c (16 * m + k.val))
         (matNatDotSum Anat BnatT m r c)
@@ -144,6 +154,7 @@ theorem wmmaBlockDotBv_nat (Anat BnatT : Nat → Nat → Nat) (m r c : Nat)
         (fun k => hB (16 * m + k.val) (by omega))
         (by simpa [matNatDotSum_succ] using hTot)
 
+omit [OpLean.Lang.HwFp] in
 /-- Exact BF16 extraction from XOR-swizzled LDS for arbitrary `BitVec 16` HBM data. -/
 theorem loadFromSmem_wg_extractBf16_bv
     (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
@@ -281,9 +292,13 @@ theorem wmma_frag_step_bv
 -- 2. Bundled Metadata & Frame Predicates + Pure Geometry Helpers
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 lemma tileRegBase_vec (id dw : Nat) : tileRegBase (TileReg.vec id dw) = 8 + 4 * (id % 40) := rfl
+omit [OpLean.Lang.HwFp] in
 lemma tileRegBase_acc (id dw : Nat) : tileRegBase (TileReg.acc id dw) = 16 + 8 * (id % 28) := rfl
+omit [OpLean.Lang.HwFp] in
 lemma tileRegDwords_vec (id dw : Nat) : (TileReg.vec id dw).dwords = dw := rfl
+omit [OpLean.Lang.HwFp] in
 lemma tileRegDwords_acc (id dw : Nat) : (TileReg.acc id dw).dwords = dw := rfl
 
 /-- Bundled preservation of all non-register / non-LDS fields of `HWgMatrixState NW`. -/
@@ -298,20 +313,24 @@ structure WgStateMetaEq {NW : Nat} (s1 s0 : HWgMatrixState NW) : Prop where
 
 namespace WgStateMetaEq
 
+omit [OpLean.Lang.HwFp] in
 theorem refl {NW : Nat} (s : HWgMatrixState NW) : WgStateMetaEq s s :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem trans {NW : Nat} {s2 s1 s0 : HWgMatrixState NW}
     (h21 : WgStateMetaEq s2 s1) (h10 : WgStateMetaEq s1 s0) : WgStateMetaEq s2 s0 :=
   ⟨h21.hbm.trans h10.hbm, h21.wgX.trans h10.wgX, h21.wgY.trans h10.wgY,
    h21.ptrs.trans h10.ptrs, h21.u32s.trans h10.u32s,
    h21.loopIters.trans h10.loopIters, h21.loopLims.trans h10.loopLims⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem symm {NW : Nat} {s1 s0 : HWgMatrixState NW}
     (h10 : WgStateMetaEq s1 s0) : WgStateMetaEq s0 s1 :=
   ⟨h10.hbm.symm, h10.wgX.symm, h10.wgY.symm, h10.ptrs.symm,
    h10.u32s.symm, h10.loopIters.symm, h10.loopLims.symm⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem of_eq {NW : Nat} {s1 s0 : HWgMatrixState NW} (h : s1 = s0) : WgStateMetaEq s1 s0 :=
   h ▸ refl s0
 
@@ -323,14 +342,17 @@ def VRegFrame {NW : Nat} (s1 s0 : HWgMatrixState NW) (lo hi : Nat) : Prop :=
 
 namespace VRegFrame
 
+omit [OpLean.Lang.HwFp] in
 theorem of_eq {NW : Nat} {s1 s0 : HWgMatrixState NW} (h : s1.vregs = s0.vregs) (lo hi : Nat) :
     VRegFrame s1 s0 lo hi := fun w l r _ => by rw [h]
 
+omit [OpLean.Lang.HwFp] in
 theorem weaken {NW : Nat} {s1 s0 : HWgMatrixState NW} {lo hi lo' hi' : Nat}
     (h : VRegFrame s1 s0 lo hi) (hlo : lo' ≤ lo) (hhi : hi ≤ hi') :
     VRegFrame s1 s0 lo' hi' := fun w l r hr =>
   h w l r (by rcases hr with hr | hr <;> omega)
 
+omit [OpLean.Lang.HwFp] in
 theorem trans {NW : Nat} {s2 s1 s0 : HWgMatrixState NW} {lo1 hi1 lo2 hi2 : Nat}
     (h21 : VRegFrame s2 s1 lo1 hi1) (h10 : VRegFrame s1 s0 lo2 hi2) :
     VRegFrame s2 s0 (min lo1 lo2) (max hi1 hi2) := fun w l r hr => by
@@ -341,6 +363,7 @@ theorem trans {NW : Nat} {s2 s1 s0 : HWgMatrixState NW} {lo1 hi1 lo2 hi2 : Nat}
   exact (h21 w l r (by rcases hr with hr | hr <;> omega)).trans
     (h10 w l r (by rcases hr with hr | hr <;> omega))
 
+omit [OpLean.Lang.HwFp] in
 theorem vregs_eq {NW : Nat} {s1 s0 : HWgMatrixState NW} {lo hi : Nat}
     (h : VRegFrame s1 s0 lo hi) (w : Fin NW) (l : Fin 32) (r : Nat) (hr : r < lo ∨ hi ≤ r) :
     s1.vregs w l r = s0.vregs w l r := h w l r hr
@@ -353,14 +376,17 @@ def LdsFrame {NW : Nat} (s1 s0 : HWgMatrixState NW) (lo hi : Nat) : Prop :=
 
 namespace LdsFrame
 
+omit [OpLean.Lang.HwFp] in
 theorem of_eq {NW : Nat} {s1 s0 : HWgMatrixState NW} (h : s1.lds = s0.lds) (lo hi : Nat) :
     LdsFrame s1 s0 lo hi := fun a _ => by rw [h]
 
+omit [OpLean.Lang.HwFp] in
 theorem weaken {NW : Nat} {s1 s0 : HWgMatrixState NW} {lo hi lo' hi' : Nat}
     (h : LdsFrame s1 s0 lo hi) (hlo : lo' ≤ lo) (hhi : hi ≤ hi') :
     LdsFrame s1 s0 lo' hi' := fun a ha =>
   h a (by rcases ha with ha | ha <;> omega)
 
+omit [OpLean.Lang.HwFp] in
 theorem trans {NW : Nat} {s2 s1 s0 : HWgMatrixState NW} {lo1 hi1 lo2 hi2 : Nat}
     (h21 : LdsFrame s2 s1 lo1 hi1) (h10 : LdsFrame s1 s0 lo2 hi2) :
     LdsFrame s2 s0 (min lo1 lo2) (max hi1 hi2) := fun a ha => by
@@ -371,12 +397,14 @@ theorem trans {NW : Nat} {s2 s1 s0 : HWgMatrixState NW} {lo1 hi1 lo2 hi2 : Nat}
   exact (h21 a (by rcases ha with ha | ha <;> omega)).trans
     (h10 a (by rcases ha with ha | ha <;> omega))
 
+omit [OpLean.Lang.HwFp] in
 theorem lds_eq {NW : Nat} {s1 s0 : HWgMatrixState NW} {lo hi : Nat}
     (h : LdsFrame s1 s0 lo hi) (a : Nat) (ha : a < lo ∨ hi ≤ a) :
     s1.lds a = s0.lds a := h a ha
 
 end LdsFrame
 
+omit [OpLean.Lang.HwFp] in
 /-- Shared bound on `matSmemFragOff hb l + 4 * d < 512` for all `hb : Nat`, `l : Fin 32`, `d < 4`. -/
 lemma fragOff_lt512 (hb : Nat) (l : Fin 32) {d : Nat} (hd : d < 4) :
     matSmemFragOff hb l + 4 * d < 512 := by
@@ -389,6 +417,7 @@ lemma fragOff_lt512 (hb : Nat) (l : Fin 32) {d : Nat} (hd : d < 4) :
   simp only [matSmemFragOff]
   omega
 
+omit [OpLean.Lang.HwFp] in
 /-- Injectivity of `base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b` for `a, b < 2 ^ 64`. -/
 lemma bv64_add_ofNat_inj_mat {base : BitVec 64} {a b : Nat}
     (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
@@ -400,6 +429,7 @@ lemma bv64_add_ofNat_inj_mat {base : BitVec 64} {a b : Nat}
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
   exact hto
 
+omit [OpLean.Lang.HwFp] in
 /-- Injectivity of row-major 2D indexing `a * n + b = c * n + d` when `b, d < n`. -/
 lemma mul_add_eq_inj {a b c d n : Nat} (hb : b < n) (hd : d < n)
     (h : a * n + b = c * n + d) : a = c ∧ b = d := by
@@ -411,6 +441,7 @@ lemma mul_add_eq_inj {a b c d n : Nat} (hb : b < n) (hd : d < n)
          Nat.mul_add_div hn, Nat.div_eq_of_lt hd, Nat.add_zero] at hdiv
   exact ⟨hq, by subst hq; omega⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Two distinct `(subTileRow, subTileCol)` sub-tiles within the same CTA output tile always map to
 disjoint HBM byte addresses across all waves `w` and tile coordinates `(r, c)`. -/
 lemma subtile_disj_addr {NW : Nat} (ptrC : BitVec 64) (wgX wgY N : Nat)
@@ -937,6 +968,7 @@ abbrev WgFragSliceOk (NW off : Nat) (sliceFn : Fin NW → Nat) (lds0 : Nat → B
       if d < 4 then lds0 (off + 512 * sliceFn w + matSmemFragOff 0 l + 4 * d)
       else lds0 (off + 512 * sliceFn w + matSmemFragOff 1 l + 4 * (d - 4))
 
+omit [OpLean.Lang.HwFp] in
 /-- Rewrites the LDS snapshot in `WgFragSliceOk` (`hLd` first so `stPre` is inferred cleanly). -/
 lemma wgFrag_norm {NW off : Nat} {sliceFn : Fin NW → Nat} {lds0 : Nat → BitVec 32}
     {frag : TileReg} {stLoad stPre : HWgMatrixState NW}
@@ -945,6 +977,7 @@ lemma wgFrag_norm {NW off : Nat} {sliceFn : Fin NW → Nat} {lds0 : Nat → BitV
     WgFragSliceOk NW off sliceFn lds0 frag stLoad := fun w l d hd => by
   rw [hLd w l d hd, hLds]
 
+omit [OpLean.Lang.HwFp] in
 /-- Dual `stageToSmem` LDS verification lemma preserving disjoint `offA` across `offB` write. -/
 lemma wgStage_lds_ok {NW : Nat} (hbmInit : BitVec 64 → BitVec 32) (ptrA ptrB : BitVec 64)
     (wgX wgY K kStage : Nat) (gA gB : TileReg) (offA offB : Nat)
@@ -989,6 +1022,7 @@ abbrev WgGridTilePrefix (NW scN : Nat) (layFn : Nat → Nat → MatrixTileSpec)
     (wgX wgY idx R C : Nat) : Prop :=
   ∃ k < idx, WgGridSubTile NW layFn wgX wgY (k / scN) (k % scN) R C
 
+omit [OpLean.Lang.HwFp] in
 /-- Bounds and disjointness obligations for writing sub-tile `idx` of a `(srN × scN)` CTA tile grid. -/
 lemma wgStore_gridHyp {NW srN scN : Nat} (layFn : Nat → Nat → MatrixTileSpec)
     (ptrC : BitVec 64) (wgX wgY N rowLim colLim idx : Nat)
@@ -1303,6 +1337,7 @@ theorem wgMat_seq_forLoop {hk : HKernel} {NW : Nat}
     (HWgMatrixExecWP.forLoop Inv n hLim hLt hInit hIter hStep (fun stN hInv => ⟨(hPost stN hInv).1, hInv, (hPost stN hInv).1⟩))
     (fun stN ⟨hInv, _⟩ => (hPost stN hInv).2)
 
+omit [OpLean.Lang.HwFp] in
 private lemma dsSwizzleBitMode_half_pres (x : Nat) (hx : x < 32) :
     dsSwizzleBitMode 0x041F x / 16 = x / 16 ∧
     dsSwizzleBitMode 0x081F x / 16 = x / 16 ∧
@@ -1342,6 +1377,7 @@ theorem rowReduce16Op_half_congr (op : GValuOp) (f g : Fin 32 → BitVec 32) (l 
   refine rowReduce16Step_half_congr op 0x041F hm1 _ _ l1 fun l0 hl0 => ?_
   exact h l0 (hl0.trans (hl1.trans (hl2.trans hl3)))
 
+omit [OpLean.Lang.HwFp] in
 /-- Extract-BF16 theorem for a fragment loaded from packed BF16 SMEM written by `tilePackBf16ToSmem`. -/
 theorem loadFromSmem_packBf16_extractBf16_bv
     (lds : Nat → BitVec 32) (off sliceIdx : Nat)
@@ -1399,6 +1435,7 @@ theorem loadFromSmem_packBf16_extractBf16_bv
     simp only [hbeq, Bool.false_eq_true, ↓reduceIte, unpackBf16Hi_packBf16Pair]
     congr 2; exact Fin.ext (by dsimp only; omega)
 
+omit [OpLean.Lang.HwFp] in
 /-- Core generalized row-batched `storeMatrixTile` verification step parameterized by arbitrary
 output function `valFn : Nat → Nat → BitVec 32` and `rowBase : Nat`. -/
 private theorem wgMat_rowStoreSubTile_core_bv {NW : Nat}

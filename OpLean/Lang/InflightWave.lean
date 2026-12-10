@@ -69,6 +69,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 0. Nonempty `s_load` -/
 
 /-- An `s_load` loads at least one dword. -/
@@ -76,6 +78,7 @@ def instrSLoadWf : Cdna3Instr → Bool
   | .sLoad count .. => decide (0 < count)
   | _ => true
 
+omit [OpLean.Lang.HwFp] in
 /-- `instrInflightWf` implies `instrSLoadWf` (an `s_load` loads 1, 2 or 4 dwords). -/
 theorem instrSLoadWf_of_wf {arch : String} {ins : Cdna3Instr}
     (h : instrInflightWf arch ins = true) : instrSLoadWf ins = true := by
@@ -99,31 +102,40 @@ structure EntryOk (arch : String) (e : InflightOp W) : Prop where
 /-- Disjointness of two scoreboard register lists. -/
 def RegDisj (l₁ l₂ : List Nat) : Prop := ∀ n ∈ l₁, n ∉ l₂
 
+omit [OpLean.Lang.HwFp] in
 theorem RegDisj.symm {l₁ l₂ : List Nat} (h : RegDisj l₁ l₂) : RegDisj l₂ l₁ :=
   fun n h2 h1 => h n h1 h2
 
+omit [OpLean.Lang.HwFp] in
 theorem ite_pos' {α : Sort _} {c : Prop} [Decidable c] {a b : α} (h : c) :
     (if c then a else b) = a := by simp [h]
 
+omit [OpLean.Lang.HwFp] in
 theorem ite_neg' {α : Sort _} {c : Prop} [Decidable c] {a b : α} (h : ¬ c) :
     (if c then a else b) = b := by simp [h]
 
+omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.symm' {regs : List Nat} {p q : BvWavePriv W} (h : RegsAgree regs p q) :
     RegsAgree regs q p := fun n hn => (h n hn).symm
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem updWave_self {α : Type} (f : Fin NW → α) (w : Fin NW) (a : α) :
     updWave f w a w = a := by simp [updWave]
 
+omit [OpLean.Lang.HwFp] in
 theorem updWave_ne {α : Type} (f : Fin NW → α) {w u : Fin NW} (a : α) (h : u ≠ w) :
     updWave f w a u = f u := by simp [updWave, h]
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem privOfWaveState_wgViewWith (st : BvWorkgroupState NW W) (p : BvWavePriv W) :
     privOfWaveState (wgViewWith st p) = p := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem retireRegs_of_readsRegsAtPerform {ins : Cdna3Instr} (h : readsRegsAtPerform ins = true)
     (cur : BvWavePriv W) (v : BvWaveState W) : retireRegs ins cur v = cur := by
   cases ins <;> simp_all [readsRegsAtPerform, retireRegs]
 
+omit [OpLean.Lang.HwFp] in
 /-- Retirement only uses the written registers of the result. -/
 theorem retireRegs_congr {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true)
@@ -150,6 +162,7 @@ theorem retireRegs_congr {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     · rfl
   · rw [retireRegs_scc, retireRegs_scc]
 
+omit [OpLean.Lang.HwFp] in
 /-- Two retirements with disjoint write lists commute. -/
 theorem retireRegs_comm {arch : String} {e₁ e₂ : Cdna3Instr} {q₁ q₂ : MemQueue}
     (hq₁ : hwQueue? arch e₁ = some q₁) (hwf₁ : instrInflightWf arch e₁ = true)
@@ -181,6 +194,7 @@ theorem retireRegs_comm {arch : String} {e₁ e₂ : Cdna3Instr} {q₁ q₂ : Me
     · simp [h₁]
   · simp only [retireRegs_scc]
 
+omit [OpLean.Lang.HwFp] in
 theorem InflightOp.operandRegs_agree {arch : String} (e : InflightOp W) {c₁ c₂ : BvWavePriv W}
     (h : readsRegsAtPerform e.ins = true → RegsAgree (instrReadRegs arch e.ins) c₁ c₂) :
     RegsAgree (instrReadRegs arch e.ins) (e.operandRegs c₁) (e.operandRegs c₂) := by
@@ -189,6 +203,7 @@ theorem InflightOp.operandRegs_agree {arch : String} (e : InflightOp W) {c₁ c�
   · next hr => exact h hr
   · exact fun n _ => SbRegEq.refl _ n
 
+omit [OpLean.Lang.HwFp] in
 theorem InflightOp.operandRegs_scc (e : InflightOp W) {c₁ c₂ : BvWavePriv W}
     (h : readsRegsAtPerform e.ins = true → c₁.scc = c₂.scc) :
     (e.operandRegs c₁).scc = (e.operandRegs c₂).scc := by
@@ -197,6 +212,7 @@ theorem InflightOp.operandRegs_scc (e : InflightOp W) {c₁ c₂ : BvWavePriv W}
   · next hr => exact h hr
   · rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- The footprint of an entry depends only on the registers of its read list. -/
 theorem InflightOp.fp_congr {arch : String} {e : InflightOp W} (he : EntryOk arch e)
     {c₁ c₂ : BvWavePriv W}
@@ -769,6 +785,7 @@ def queueOf (q : MemQueue) (Q : ScoreboardState) : List PendingOp :=
   | .lgkm => Q.lgkmQueue
   | .vs => Q.vsQueue
 
+omit [OpLean.Lang.HwFp] in
 /-- Memory instructions are scoreboard issue events of the matching queue. -/
 theorem sbOp_of_hwQueue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true) :
@@ -781,21 +798,25 @@ theorem sbOp_of_hwQueue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (try split at hq) <;> (try split) <;>
     simp_all
 
+omit [OpLean.Lang.HwFp] in
 /-- Non-memory, non-synchronisation instructions are `valuOrMfma` events. -/
 theorem sbOp_of_nonMem {arch : String} {ins : Cdna3Instr} (hq : hwQueue? arch ins = none)
     (hs : isSyncInstr ins = false) : ∃ r wr, ins.toSbOpFor arch = .valuOrMfma r wr := by
   cases ins <;> simp_all [hwQueue?, isSyncInstr, Cdna3Instr.toSbOpFor] <;> (try split at hq) <;>
     simp_all
 
+omit [OpLean.Lang.HwFp] in
 theorem stepNext_nonMem {arch : String} {ins : Cdna3Instr} (hq : hwQueue? arch ins = none)
     (hs : isSyncInstr ins = false) (Q : ScoreboardState) : stepNext Q (ins.toSbOpFor arch) = Q := by
   obtain ⟨r, wr, h⟩ := sbOp_of_nonMem hq hs
   rw [h]; rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem hwQueue_of_ctrl {arch : String} {ins : Cdna3Instr} (h : isCtrlInstr ins = true) :
     hwQueue? arch ins = none ∧ isSyncInstr ins = false := by
   cases ins <;> simp_all [isCtrlInstr, hwQueue?, isSyncInstr]
 
+omit [OpLean.Lang.HwFp] in
 theorem stepNext_issue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true) (Q : ScoreboardState) :
     stepNext Q (ins.toSbOpFor arch) = pushQ q Q (pendOpOf arch ins) := by
@@ -803,6 +824,7 @@ theorem stepNext_issue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
       ⟨rfl, r, wr, rl, wl, hop⟩ <;>
     simp [stepNext, pushQ, pendOpOf, hop]
 
+omit [OpLean.Lang.HwFp] in
 theorem pendOpOf_writtenRegs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true) :
     (pendOpOf arch ins).writtenRegs = instrWriteRegs arch ins := by
@@ -810,26 +832,31 @@ theorem pendOpOf_writtenRegs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
       ⟨rfl, r, wr, rl, wl, hop⟩ <;>
     simp [pendOpOf, instrWriteRegs, sbWriteRegs, hop]
 
+omit [OpLean.Lang.HwFp] in
 theorem pendOpOf_ldsReadRegs {arch : String} {ins : Cdna3Instr}
     (h : readsRegsAtPerform ins = true) :
     (pendOpOf arch ins).ldsReadRegs = instrReadRegs arch ins := by
   cases ins <;> simp_all [readsRegsAtPerform, pendOpOf, Cdna3Instr.toSbOpFor, instrReadRegs,
     sbReadRegs]
 
+omit [OpLean.Lang.HwFp] in
 theorem hwQueue_of_readsRegsAtPerform {arch : String} {ins : Cdna3Instr}
     (h : readsRegsAtPerform ins = true) : hwQueue? arch ins = some .lgkm := by
   cases ins <;> simp_all [readsRegsAtPerform, hwQueue?]
 
+omit [OpLean.Lang.HwFp] in
 theorem hwQueue_of_smem {arch : String} {ins : Cdna3Instr}
     (h : isSmemInstr ins = true) : hwQueue? arch ins = some .lgkm := by
   cases ins <;> simp_all [isSmemInstr, hwQueue?]
 
+omit [OpLean.Lang.HwFp] in
 theorem pendOpOf_smem {arch : String} {ins : Cdna3Instr} (h : isSmemInstr ins = true)
     (hs : instrSLoadWf ins = true) : pendingHasSmem (pendOpOf arch ins) = true := by
   cases ins <;> simp_all [isSmemInstr, instrSLoadWf, pendOpOf, Cdna3Instr.toSbOpFor,
     pendingHasSmem]
   exact ⟨0, hs, by omega⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- The registers a `ds_write` reads at perform are VGPR/AGPR encodings (below `2000`). -/
 theorem readRegs_lt_of_readsRegsAtPerform {arch : String} {ins : Cdna3Instr}
     (h : readsRegsAtPerform ins = true) (hwf : instrInflightWf arch ins = true) :
@@ -850,10 +877,12 @@ theorem readRegs_lt_of_readsRegsAtPerform {arch : String} {ins : Cdna3Instr}
 def pendKeys (arch : String) (q : MemQueue) (pend : List (InflightOp W)) : List PendingOp :=
   (pend.filter (fun e => e.queue == q)).map (fun e => pendOpOf arch e.ins)
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_pendKeys {arch : String} {q : MemQueue} {pend : List (InflightOp W)} {x : PendingOp} :
     x ∈ pendKeys arch q pend ↔ ∃ e ∈ pend, e.queue = q ∧ pendOpOf arch e.ins = x := by
   simp [pendKeys, and_assoc]
 
+omit [OpLean.Lang.HwFp] in
 theorem queueCount_eq (arch : String) (q : MemQueue) (pend : List (InflightOp W)) :
     queueCount q pend = (pendKeys arch q pend).length := by
   simp [queueCount, pendKeys]
@@ -867,9 +896,11 @@ structure Embed (arch : String) (Q : ScoreboardState) (pend : List (InflightOp W
   lgkm : queueHasSmem Q.lgkmQueue = false → ∃ pre, Q.lgkmQueue = pre ++ pendKeys arch .lgkm pend
   lgkmMem : ∀ x ∈ pendKeys arch .lgkm pend, x ∈ Q.lgkmQueue
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.empty (arch : String) : Embed (W := W) arch ⟨[], [], []⟩ [] :=
   ⟨⟨[], rfl⟩, ⟨[], rfl⟩, fun _ => ⟨[], rfl⟩, fun _ h => by simp [pendKeys] at h⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.mem_queue {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (h : Embed arch Q pend) {e : InflightOp W} (he : e ∈ pend) :
     pendOpOf arch e.ins ∈ queueOf e.queue Q := by
@@ -884,6 +915,7 @@ theorem Embed.mem_queue {arch : String} {Q : ScoreboardState} {pend : List (Infl
     simp only [queueOf, hp]
     exact List.mem_append_right _ (hk _ hq)
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.hasSmem {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (h : Embed arch Q pend) {e : InflightOp W} (he : e ∈ pend) (hok : EntryOk arch e)
     (hs : isSmemInstr e.ins = true) : queueHasSmem Q.lgkmQueue = true := by
@@ -893,6 +925,7 @@ theorem Embed.hasSmem {arch : String} {Q : ScoreboardState} {pend : List (Inflig
   rw [hq] at hm
   exact List.any_eq_true.2 ⟨_, hm, pendOpOf_smem hs hok.sload⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem not_mem_of_regPendingIn {r : Nat} {q : List PendingOp} (h : regPendingIn r q = false)
     {op : PendingOp} (hop : op ∈ q) : r ∉ op.writtenRegs := by
   intro hr
@@ -901,6 +934,7 @@ theorem not_mem_of_regPendingIn {r : Nat} {q : List PendingOp} (h : regPendingIn
   rw [h] at this
   exact Bool.false_ne_true this
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.disj_any {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (hE : Embed arch Q pend) (hok : ∀ e ∈ pend, EntryOk arch e) {regs : List Nat}
     (h : anyRegPending regs Q = false) :
@@ -915,6 +949,7 @@ theorem Embed.disj_any {arch : String} {Q : ScoreboardState} {pend : List (Infli
   · exact not_mem_of_regPendingIn hx.1.2 hmq hnW
   · exact not_mem_of_regPendingIn hx.2 hmq hnW
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.disj_nonVm {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (hE : Embed arch Q pend) (hok : ∀ e ∈ pend, EntryOk arch e) {regs : List Nat}
     (h : nonVmRegPending regs Q = false) :
@@ -929,6 +964,7 @@ theorem Embed.disj_nonVm {arch : String} {Q : ScoreboardState} {pend : List (Inf
   · exact not_mem_of_regPendingIn hx.1 hmq hnW
   · exact not_mem_of_regPendingIn hx.2 hmq hnW
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.disj_lds {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (hE : Embed arch Q pend) (hok : ∀ e ∈ pend, EntryOk arch e) {regs : List Nat}
     (h : ldsReadRegPending regs Q = false) :
@@ -959,10 +995,13 @@ structure PairOk (arch : String) (a b : InflightOp W) : Prop where
   rw : readsRegsAtPerform a.ins = true →
     RegDisj (instrWriteRegs arch b.ins) (instrReadRegs arch a.ins)
 
+omit [OpLean.Lang.HwFp] in
 theorem regDisj_nil (l : List Nat) : RegDisj [] l := fun _ h => by simp at h
 
+omit [OpLean.Lang.HwFp] in
 theorem regDisj_nil_right (l : List Nat) : RegDisj l [] := fun _ _ h => by simp at h
 
+omit [OpLean.Lang.HwFp] in
 /-- `stepSafe` at the issue of a memory instruction gives the pairwise conditions with every
 entry still in flight. -/
 theorem pairOk_new {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
@@ -1047,6 +1086,7 @@ theorem pairOk_new {arch : String} {Q : ScoreboardState} {pend : List (InflightO
       by rw [eR]; exact hE.disj_any hok hR e he,
       fun hr => by rw [eW]; exact hE.disj_lds hok hL e he hr⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- `stepSafe` at a non-memory instruction: it neither reads nor writes a register pending in
 flight, nor overwrites a register a pending `ds_write` still reads. -/
 theorem nonMem_disj {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
@@ -1069,16 +1109,19 @@ theorem nonMem_disj {arch : String} {Q : ScoreboardState} {pend : List (Inflight
 
 /-! ### Embedding along the events -/
 
+omit [OpLean.Lang.HwFp] in
 theorem pendKeys_append_same {arch : String} {q : MemQueue} (pend : List (InflightOp W))
     {x : InflightOp W} (hx : x.queue = q) :
     pendKeys arch q (pend ++ [x]) = pendKeys arch q pend ++ [pendOpOf arch x.ins] := by
   simp [pendKeys, List.filter_append, hx]
 
+omit [OpLean.Lang.HwFp] in
 theorem pendKeys_append_other {arch : String} {q : MemQueue} (pend : List (InflightOp W))
     {x : InflightOp W} (hx : x.queue ≠ q) :
     pendKeys arch q (pend ++ [x]) = pendKeys arch q pend := by
   simp [pendKeys, List.filter_append, hx]
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.issue {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (hE : Embed arch Q pend) (x : InflightOp W) :
     Embed arch (pushQ x.queue Q (pendOpOf arch x.ins)) (pend ++ [x]) := by
@@ -1108,12 +1151,14 @@ theorem Embed.issue {arch : String} {Q : ScoreboardState} {pend : List (Inflight
     · simpa [pushQ, pendKeys_append_other pend (x := x) (q := .lgkm) (by simp [hq])] using hl
     · simpa [pushQ, pendKeys_append_other pend (x := x) (q := .lgkm) (by simp [hq])] using hm
 
+omit [OpLean.Lang.HwFp] in
 theorem pendKeys_mid {arch : String} {q : MemQueue} (pre post : List (InflightOp W))
     {e e' : InflightOp W} (hi : e'.ins = e.ins) (hq : e'.queue = e.queue) :
     pendKeys arch q (pre ++ e' :: post) = pendKeys arch q (pre ++ e :: post) := by
   simp only [pendKeys, List.filter_append, List.filter_cons, hq, List.map_append]
   split <;> simp [hi]
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.congr {arch : String} {Q : ScoreboardState} {p₁ p₂ : List (InflightOp W)}
     (h : ∀ q, pendKeys arch q p₁ = pendKeys arch q p₂) (hE : Embed arch Q p₁) :
     Embed arch Q p₂ := by
@@ -1121,11 +1166,13 @@ theorem Embed.congr {arch : String} {Q : ScoreboardState} {p₁ p₂ : List (Inf
   exact ⟨by rw [← h]; exact hv, by rw [← h]; exact hs, by rw [← h]; exact hl,
     by rw [← h]; exact hm⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem pendKeys_erase_other {arch : String} {q : MemQueue} (pre post : List (InflightOp W))
     {e : InflightOp W} (hq : e.queue ≠ q) :
     pendKeys arch q (pre ++ post) = pendKeys arch q (pre ++ e :: post) := by
   simp [pendKeys, List.filter_append, hq]
 
+omit [OpLean.Lang.HwFp] in
 theorem pendKeys_erase_first {arch : String} {q : MemQueue} (pre post : List (InflightOp W))
     {e : InflightOp W} (hq : e.queue = q) (hpre : ∀ x ∈ pre, x.queue ≠ q) :
     pendKeys arch q (pre ++ e :: post) = pendOpOf arch e.ins :: pendKeys arch q (pre ++ post) := by
@@ -1133,6 +1180,7 @@ theorem pendKeys_erase_first {arch : String} {q : MemQueue} (pre post : List (In
     List.filter_eq_nil_iff.2 (fun x hx => by simpa using hpre x hx)
   simp [pendKeys, List.filter_append, hq, this]
 
+omit [OpLean.Lang.HwFp] in
 /-- Retiring an entry allowed by the retirement order keeps the embedding. -/
 theorem Embed.erase {arch : String} {Q : ScoreboardState} (pre post : List (InflightOp W))
     {e : InflightOp W} (hE : Embed arch Q (pre ++ e :: post))
@@ -1183,11 +1231,13 @@ theorem Embed.erase {arch : String} {Q : ScoreboardState} (pre post : List (Infl
       exact shift _ hq hpre _ (hE.lgkm hsm)
     · rw [keep _ hq]; exact hE.lgkm hsm
 
+omit [OpLean.Lang.HwFp] in
 theorem drop_suffix {α : Type _} (pre K : List α) (k : Nat) (hk : K.length ≤ k) :
     ∃ p, (pre ++ K).drop ((pre ++ K).length - k) = p ++ K :=
   ⟨pre.drop ((pre ++ K).length - k),
     List.drop_append_of_le_length (by simp only [List.length_append]; omega)⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.waitcnt {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (hE : Embed arch Q pend) {vm lgkm : Nat} (hvm : queueCount .vm pend ≤ vm)
     (hlg : queueCount .lgkm pend ≤ lgkm) : Embed arch (stepNext Q (.waitcnt vm lgkm)) pend := by
@@ -1228,6 +1278,7 @@ theorem Embed.waitcnt {arch : String} {Q : ScoreboardState} {pend : List (Inflig
         rw [hp]
         exact fun y hy => List.mem_append_right _ hy
 
+omit [OpLean.Lang.HwFp] in
 theorem Embed.waitVs {arch : String} {Q : ScoreboardState} {pend : List (InflightOp W)}
     (hE : Embed arch Q pend) {k : Nat} (hvs : queueCount .vs pend ≤ k) :
     Embed arch (stepNext Q (.waitVscnt k)) pend := by
@@ -1254,10 +1305,12 @@ entry state of block `p.1`, followed by the block's first `p.2` events. -/
 def SbAt (prog : Cdna3Program) (p : CfgPos) (Q : ScoreboardState) : Prop :=
   ∃ st₀, CfgReachable prog.toSbCfg p.1 st₀ ∧ Q = ((blockOps prog p.1).take p.2).foldl stepNext st₀
 
+omit [OpLean.Lang.HwFp] in
 theorem toSbCfg_getElem? (prog : Cdna3Program) (b : Nat) :
     prog.toSbCfg[b]? = prog.blocks[b]?.map (Cdna3Block.toBasicBlockFor prog.arch) := by
   simp [Cdna3Program.toSbCfg]
 
+omit [OpLean.Lang.HwFp] in
 theorem cfgInstrAt_some {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr}
     (h : cfgInstrAt prog p = some ins) :
     ∃ blk, prog.blocks[p.1]? = some blk ∧ blk.instrs[p.2]? = some ins := by
@@ -1266,11 +1319,13 @@ theorem cfgInstrAt_some {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr}
   · next blk hb => exact ⟨blk, hb, h⟩
   · exact absurd h (by simp)
 
+omit [OpLean.Lang.HwFp] in
 theorem blockOps_of {prog : Cdna3Program} {b : Nat} {blk : Cdna3Block}
     (hb : prog.blocks[b]? = some blk) :
     blockOps prog b = blk.instrs.map (Cdna3Instr.toSbOpFor prog.arch) := by
   simp [blockOps, toSbCfg_getElem?, hb, Cdna3Block.toBasicBlockFor]
 
+omit [OpLean.Lang.HwFp] in
 theorem instr_wf_of_cfgInstrAt {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr}
     (hwf : progInflightWf prog = true)
     (h : cfgInstrAt prog p = some ins) :
@@ -1282,6 +1337,7 @@ theorem instr_wf_of_cfgInstrAt {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3In
   have hi := (Bool.and_eq_true_iff.1 (List.all_eq_true.1 h1.2 ins (List.mem_of_getElem? hk))).1
   exact ⟨hi, instrSLoadWf_of_wf hi⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem sbAt_next {prog : Cdna3Program} {p : CfgPos} {Q : ScoreboardState} {ins : Cdna3Instr}
     (h : SbAt prog p Q) (hi : cfgInstrAt prog p = some ins) :
     SbAt prog (p.1, p.2 + 1) (stepNext Q (ins.toSbOpFor prog.arch)) := by
@@ -1294,6 +1350,7 @@ theorem sbAt_next {prog : Cdna3Program} {p : CfgPos} {Q : ScoreboardState} {ins 
   rw [List.take_add_one, hk', List.foldl_append]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem sbTraceSafe_at : ∀ {st : ScoreboardState} {ops : List SbOp} {st' : ScoreboardState},
     SbTraceSafe st ops st' → ∀ {k : Nat} {op : SbOp}, ops[k]? = some op →
       stepSafe ((ops.take k).foldl stepNext st) op = true
@@ -1305,6 +1362,7 @@ theorem sbTraceSafe_at : ∀ {st : ScoreboardState} {ops : List SbOp} {st' : Sco
       simp only [List.getElem?_cons_succ] at h
       simpa using sbTraceSafe_at hrest h
 
+omit [OpLean.Lang.HwFp] in
 theorem sbAt_safe {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg) {p : CfgPos}
     {Q : ScoreboardState} {ins : Cdna3Instr} (h : SbAt prog p Q)
     (hi : cfgInstrAt prog p = some ins) : stepSafe Q (ins.toSbOpFor prog.arch) = true := by
@@ -1314,6 +1372,7 @@ theorem sbAt_safe {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg) {p : CfgP
   rw [blockOps_of hb]
   exact sbTraceSafe_at htr (by simp [Cdna3Block.toBasicBlockFor, hk])
 
+omit [OpLean.Lang.HwFp] in
 /-- From a control instruction on, a well-formed block holds only control instructions. -/
 theorem ctrl_suffix : ∀ {l : List Cdna3Instr},
     (l.dropWhile (fun i => !isCtrlInstr i)).all isCtrlInstr = true →
@@ -1338,10 +1397,12 @@ theorem ctrl_suffix : ∀ {l : List Cdna3Instr},
           simp only [List.getElem?_cons_succ] at hk
           simpa using ctrl_suffix hl hk hc
 
+omit [OpLean.Lang.HwFp] in
 theorem stepNext_ctrl {arch : String} {ins : Cdna3Instr} (h : isCtrlInstr ins = true)
     (Q : ScoreboardState) : stepNext Q (ins.toSbOpFor arch) = Q :=
   stepNext_nonMem (hwQueue_of_ctrl (arch := arch) h).1 (hwQueue_of_ctrl (arch := arch) h).2 Q
 
+omit [OpLean.Lang.HwFp] in
 theorem foldl_ctrl {arch : String} : ∀ (L : List Cdna3Instr) (Q : ScoreboardState),
     (∀ i ∈ L, isCtrlInstr i = true) → (L.map (Cdna3Instr.toSbOpFor arch)).foldl stepNext Q = Q
   | [], _, _ => rfl
@@ -1350,6 +1411,7 @@ theorem foldl_ctrl {arch : String} : ∀ (L : List Cdna3Instr) (Q : ScoreboardSt
       rw [stepNext_ctrl (h i List.mem_cons_self)]
       exact foldl_ctrl L Q (fun j hj => h j (List.mem_cons_of_mem _ hj))
 
+omit [OpLean.Lang.HwFp] in
 /-- A branch leaves the block with the scoreboard state of the whole block (the rest of the
 block is control instructions), and its target is a listed successor. -/
 theorem sbAt_branch {prog : Cdna3Program} (hwf : progInflightWf prog = true) {p : CfgPos}
@@ -1378,6 +1440,7 @@ theorem sbAt_branch {prog : Cdna3Program} (hwf : progInflightWf prog = true) {p 
     rw [← List.foldl_append, List.take_append_drop]
   rw [key, ← List.map_drop, foldl_ctrl _ _ hsuf]
 
+omit [OpLean.Lang.HwFp] in
 /-- The scoreboard state at the control successor. -/
 theorem sbAt_succ {prog : Cdna3Program} (hwf : progInflightWf prog = true) {p : CfgPos}
     {Q : ScoreboardState} {ins : Cdna3Instr} (h : SbAt prog p Q)
@@ -1412,6 +1475,7 @@ section FlushEvents
 
 variable {NW W : Nat}
 
+omit [OpLean.Lang.HwFp] in
 theorem split_of_getElem? {α : Type _} {l : List α} {i : Nat} {x : α} (h : l[i]? = some x) :
     ∃ pre post, l = pre ++ x :: post ∧ pre.length = i := by
   have hi : i < l.length := by
@@ -1424,23 +1488,27 @@ theorem split_of_getElem? {α : Type _} {l : List α} {i : Nat} {x : α} (h : l[
   rw [List.drop_eq_getElem_cons hi, hx] at h2
   exact h2
 
+omit [OpLean.Lang.HwFp] in
 theorem set_mid {α : Type _} (pre post : List α) (x y : α) :
     (pre ++ x :: post).set pre.length y = pre ++ y :: post := by
   induction pre with
   | nil => rfl
   | cons a pre ih => simp [ih]
 
+omit [OpLean.Lang.HwFp] in
 theorem eraseIdx_mid {α : Type _} (pre post : List α) (x : α) :
     (pre ++ x :: post).eraseIdx pre.length = pre ++ post := by
   induction pre with
   | nil => rfl
   | cons a pre ih => simp [ih]
 
+omit [OpLean.Lang.HwFp] in
 theorem index_of_mem_pre {α : Type _} {pre L : List α} {x : α} (hx : x ∈ pre) :
     ∃ j < pre.length, (pre ++ L)[j]? = some x := by
   obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
   exact ⟨j, hj, by rw [List.getElem?_append_left hj, List.getElem?_eq_getElem hj]⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem pw_before {α : Type _} {R : α → α → Prop} {l pre post : List α} {x : α}
     (h : l.Pairwise R) (hl : l = pre ++ x :: post) : ∀ y ∈ pre, R y x := by
   subst hl
@@ -1648,12 +1716,15 @@ structure WaveInv (prog : Cdna3Program) (s : InflightState 1 W) : Prop where
   pw : (s.pend 0).Pairwise (PairOk prog.arch)
   sb : ∀ p, s.pos 0 = some p → ∃ Q, SbAt prog p Q ∧ Embed prog.arch Q (s.pend 0)
 
+omit [OpLean.Lang.HwFp] in
 theorem fin1_eq (u : Fin 1) : u = 0 := Subsingleton.elim _ _
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem updWave_fin1 {α : Type} (f : Fin 1 → α) (w : Fin 1) (a : α) (u : Fin 1) :
     updWave f w a u = a := by
   rw [fin1_eq u, fin1_eq w]; exact updWave_self f 0 a
 
+omit [OpLean.Lang.HwFp] in
 theorem applyWaveResult_waveView' {NW : Nat} (X : BvWorkgroupState NW W) (w : Fin NW) :
     applyWaveResult X w (waveView X w) = X := by
   refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
@@ -1662,6 +1733,7 @@ theorem applyWaveResult_waveView' {NW : Nat} (X : BvWorkgroupState NW W) (w : Fi
   · subst hu; simp
   · exact applyWaveResult_waves_ne X _ hu
 
+omit [OpLean.Lang.HwFp] in
 theorem waveInv_init (prog : Cdna3Program) (st₀ : BvWorkgroupState 1 W) :
     WaveInv prog ⟨st₀, fun _ => some (0, 0), fun _ => []⟩ where
   ok := by simp

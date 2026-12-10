@@ -33,6 +33,8 @@ namespace OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.Lang.SymbolicExec.BitVec
 
+variable [OpLean.Lang.HwFp]
+
 -- ---------------------------------------------------------------------------
 -- Multi-Wave Workgroup Machine State & Wave Projection
 -- ---------------------------------------------------------------------------
@@ -51,11 +53,13 @@ structure BvWorkgroupState (NW W : Nat) where
   kernarg : Nat → BitVec 32
   waves : Fin NW → BvWavePriv W
 
+omit [OpLean.Lang.HwFp] in
 theorem BvWavePriv.ext_fields {W : Nat} {a b : BvWavePriv W}
     (hs : a.sgprs = b.sgprs) (hv : a.vgprs = b.vgprs)
     (ha : a.agprs = b.agprs) (hc : a.scc = b.scc) : a = b := by
   cases a; cases b; simp only at hs hv ha hc; subst hs hv ha hc; rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem BvWorkgroupState.ext_fields {NW W : Nat} {a b : BvWorkgroupState NW W}
     (hh : a.hbm = b.hbm) (hl : a.lds = b.lds)
     (hk : a.kernarg = b.kernarg) (hw : a.waves = b.waves) : a = b := by
@@ -87,57 +91,74 @@ into the shared workgroup state, leaving all other waves' private registers unto
   kernarg := st.kernarg
   waves := fun w' => if w' = w then privOfWaveState ws else st.waves w'
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).hbm = st.hbm := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_lds {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).lds = st.lds := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_kernarg {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).kernarg = st.kernarg := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_sgprs {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).sgprs = (st.waves w).sgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_vgprs {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).vgprs = (st.waves w).vgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_agprs {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).agprs = (st.waves w).agprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_scc {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     (waveView st w).scc = (st.waves w).scc := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem applyWaveResult_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW)
     (ws : BvWaveState W) : (applyWaveResult st w ws).hbm = ws.hbm := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem applyWaveResult_lds {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW)
     (ws : BvWaveState W) : (applyWaveResult st w ws).lds = ws.lds := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem applyWaveResult_kernarg {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW)
     (ws : BvWaveState W) : (applyWaveResult st w ws).kernarg = st.kernarg := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem applyWaveResult_waves_same {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW)
     (ws : BvWaveState W) : (applyWaveResult st w ws).waves w = privOfWaveState ws := by
   simp [applyWaveResult]
 
+omit [OpLean.Lang.HwFp] in
 theorem applyWaveResult_waves_ne {NW W : Nat} (st : BvWorkgroupState NW W) {w w' : Fin NW}
     (ws : BvWaveState W) (hne : w' ≠ w) :
     (applyWaveResult st w ws).waves w' = st.waves w' := by
   simp [applyWaveResult, hne]
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem privOfWaveState_sgprs {W : Nat} (ws : BvWaveState W) :
     (privOfWaveState ws).sgprs = ws.sgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem privOfWaveState_vgprs {W : Nat} (ws : BvWaveState W) :
     (privOfWaveState ws).vgprs = ws.vgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem privOfWaveState_agprs {W : Nat} (ws : BvWaveState W) :
     (privOfWaveState ws).agprs = ws.agprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem privOfWaveState_scc {W : Nat} (ws : BvWaveState W) :
     (privOfWaveState ws).scc = ws.scc := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem privOfWaveState_waveView {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     privOfWaveState (waveView st w) = st.waves w := rfl
 
@@ -156,40 +177,48 @@ def abiInitBvWorkgroupState (NW W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 →
       agprs := fun _ _ => 0#32
       scc := false }
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_hbm {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     (abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).hbm = hbm := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_lds {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     (abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).lds = fun _ => 0#32 := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_kernarg {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     (abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).kernarg = kernarg := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_waves_sgprs {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
     (w : Fin NW) :
     ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).sgprs =
       (abiInitBvWaveState W abi hbm kernarg wgX wgY wgZ).sgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_waves_vgprs {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
     (w : Fin NW) (l : Fin W) (r : Nat) :
     ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).vgprs l r =
       if r == 0 then BitVec.ofNat 32 (w.val * W + l.val) else 0#32 := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_waves_agprs {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
     (w : Fin NW) (l : Fin W) (r : Nat) :
     ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).agprs l r = 0#32 := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem abiInitBvWorkgroupState_waves_scc {NW W : Nat} (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
     (w : Fin NW) :
     ((abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ).waves w).scc = false := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem waveView_abiInit {NW W : Nat} (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) (w : Fin NW) :
     waveView (abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ) w =
@@ -214,6 +243,7 @@ def listRemoveFirst {α : Type} [DecidableEq α] (x : α) : List α → List α
   | [] => []
   | y :: ys => if y = x then ys else y :: listRemoveFirst x ys
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_listRemoveFirst_iff {α : Type} [DecidableEq α] {x y : α} {l : List α}
     (hnd : l.Nodup) :
     y ∈ listRemoveFirst x l ↔ y ≠ x ∧ y ∈ l := by
@@ -241,6 +271,7 @@ theorem mem_listRemoveFirst_iff {α : Type} [DecidableEq α] {x y : α} {l : Lis
           · exact Or.inl rfl
           · exact Or.inr ⟨hne, hy⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem listRemoveFirst_nodup {α : Type} [DecidableEq α] (x : α) {l : List α}
     (hnd : l.Nodup) : (listRemoveFirst x l).Nodup := by
   induction l with
@@ -255,6 +286,7 @@ theorem listRemoveFirst_nodup {α : Type} [DecidableEq α] (x : α) {l : List α
         intro hmem
         exact hz ((mem_listRemoveFirst_iff hzs).mp hmem).2
 
+omit [OpLean.Lang.HwFp] in
 theorem listRemoveFirst_length {α : Type} [DecidableEq α] {x : α} {l : List α}
     (hx : x ∈ l) : (listRemoveFirst x l).length + 1 = l.length := by
   induction l with
@@ -269,6 +301,7 @@ theorem listRemoveFirst_length {α : Type} [DecidableEq α] {x : α} {l : List �
           have := ih hmem
           omega
 
+omit [OpLean.Lang.HwFp] in
 /-- Pulling a unique element `x ∈ l` to the front of a `foldl` when updates commute on distinct items. -/
 theorem foldl_removeFirst_eq {α σ : Type} [DecidableEq α]
     (f : σ → α → σ)
@@ -288,6 +321,7 @@ theorem foldl_removeFirst_eq {α σ : Type} [DecidableEq α]
         · simp only [listRemoveFirst, hyx, ↓reduceIte, List.foldl_cons]
           rw [ih hmem hys (f s y), hcomm y x s hyx]
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_perm_eq_aux {α σ : Type} [DecidableEq α]
     (f : σ → α → σ)
     (hcomm : ∀ a b s, a ≠ b → f (f s a) b = f (f s b) a) :
@@ -331,6 +365,7 @@ private theorem foldl_perm_eq_aux {α σ : Type} [DecidableEq α]
             · exact False.elim (hne rfl)
             · exact hax
 
+omit [OpLean.Lang.HwFp] in
 /-- Any two `Nodup` lists with identical membership produce the exact same `foldl` result under a
 pairwise-commuting update function. -/
 theorem foldl_perm_eq {α σ : Type} [DecidableEq α]
@@ -341,6 +376,7 @@ theorem foldl_perm_eq {α σ : Type} [DecidableEq α]
     l₁.foldl f s = l₂.foldl f s :=
   foldl_perm_eq_aux f hcomm l₁.length l₁ l₂ rfl hnd₁ hnd₂ hmem s
 
+omit [OpLean.Lang.HwFp] in
 /-- Any two valid wave schedules yield identical workgroup states once the per-wave epoch transition
 commutes on distinct wavefronts. -/
 theorem execWgEpoch_perm_eq {NW W : Nat}
@@ -360,6 +396,7 @@ theorem execWgEpoch_perm_eq {NW W : Nat}
 -- Three Barrier-Epoch Confluence + Closed-Form Theorems
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 private theorem wgEpoch_readOnly_prefix {NW W : Nat}
     (stepWave : Fin NW → BvWaveState W → BvWaveState W)
     (hHbm : ∀ w ws, (stepWave w ws).hbm = ws.hbm)
@@ -408,6 +445,7 @@ private theorem wgEpoch_readOnly_prefix {NW W : Nat}
             · exact Or.inl hru
           · exact Or.inr heq
 
+omit [OpLean.Lang.HwFp] in
 /-- **Read-only / Register-only / HBM+LDS-preserving epoch confluence**:
 If every wave preserves `hbm` and `lds`, any valid wave schedule computes the exact same final
 workgroup state. -/
@@ -430,6 +468,7 @@ private noncomputable def mergeOwnedNat {α β γ : Type} (dom : α → γ → P
       let _ := Classical.propDecidable (dom x a)
       if dom x a then f x a else mergeOwnedNat dom f fallback rest a
 
+omit [OpLean.Lang.HwFp] in
 private theorem wgEpoch_ldsWrite_prefix {NW W : Nat}
     (stepWave : Fin NW → BvWaveState W → BvWaveState W)
     (OwnedLds : Fin NW → Nat → Prop)
@@ -543,6 +582,7 @@ private theorem wgEpoch_ldsWrite_prefix {NW W : Nat}
         exact hUnowned a (fun u hus => hna u (by simp [hus]))
       exact ih (w :: seen) cur' hSeen'ND hnd_rest hDisj' hCov' hh' hk' hRemW' hSeenW' hSeenL' hUnowned'
 
+omit [OpLean.Lang.HwFp] in
 /-- **Disjoint-write LDS epoch confluence + closed form**:
 When waves write pairwise-disjoint LDS regions (`OwnedLds`), preserve `hbm`, and do not depend on
 other waves' owned LDS locations, every valid schedule produces the exact same final state, updating
@@ -575,6 +615,7 @@ theorem wgEpoch_ldsWrite_confluent {NW W : Nat}
     rfl rfl (fun _ _ => rfl) (fun _ h => by simp at h) (fun _ _ h => by simp at h)
     (fun _ _ => rfl)
 
+omit [OpLean.Lang.HwFp] in
 private theorem wgEpoch_hbmWrite_prefix {NW W : Nat}
     (stepWave : Fin NW → BvWaveState W → BvWaveState W)
     (OwnedHbm : Fin NW → BitVec 64 → Prop)
@@ -688,6 +729,7 @@ private theorem wgEpoch_hbmWrite_prefix {NW W : Nat}
         exact hUnowned a (fun u hus => hna u (by simp [hus]))
       exact ih (w :: seen) cur' hSeen'ND hnd_rest hDisj' hCov' hl' hk' hRemW' hSeenW' hSeenH' hUnowned'
 
+omit [OpLean.Lang.HwFp] in
 /-- **Disjoint-write HBM epoch confluence + closed form**:
 When waves write pairwise-disjoint HBM addresses (`OwnedHbm`), preserve `lds`, and do not depend
 on other waves' owned HBM addresses, every valid schedule produces the exact same final workgroup
@@ -984,6 +1026,7 @@ def hasSeqDepth : Nat → GStmt → Bool
   | n + 1, .seq _ b => hasSeqDepth n b
   | _, _ => false
 
+omit [OpLean.Lang.HwFp] in
 theorem takeSeqWith_dropSeq_eq (n : Nat) (s : GStmt) (h : hasSeqDepth n s = true) :
     takeSeqWith n s (dropSeq n s) = s := by
   induction n generalizing s with
@@ -993,6 +1036,7 @@ theorem takeSeqWith_dropSeq_eq (n : Nat) (s : GStmt) (h : hasSeqDepth n s = true
       | seq a b => exact congrArg (GStmt.seq a) (ih b h)
       | _ => simp [hasSeqDepth] at h
 
+omit [OpLean.Lang.HwFp] in
 theorem compileStmtAux_seq_assoc (base exitId : Nat) (a b c : GStmt) :
     compileStmtAux base exitId (.seq (.seq a b) c) =
       compileStmtAux base exitId (.seq a (.seq b c)) := by
@@ -1006,6 +1050,7 @@ def splitSeqAt : Nat → GStmt → GStmt × GStmt
       (.seq a p, t)
   | _, s => (s, .skip)
 
+omit [OpLean.Lang.HwFp] in
 theorem compileStmtAux_splitSeqAt (n base exitId : Nat) (s : GStmt)
     (hn : 0 < n) (hd : hasSeqDepth n s = true) :
     compileStmtAux base exitId (.seq (splitSeqAt n s).1 (splitSeqAt n s).2) =
@@ -1436,27 +1481,35 @@ theorem roofWgWP_of_hbmWrite {NW W : Nat} {prog : Cdna3Program} {base exitId : N
     BvWorkgroupState NW W :=
   { st with waves := fun w => { st.waves w with scc := b } }
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool) :
     (setAllWavesScc st b).hbm = st.hbm := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_lds {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool) :
     (setAllWavesScc st b).lds = st.lds := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_kernarg {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool) :
     (setAllWavesScc st b).kernarg = st.kernarg := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_waves_sgprs {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
     (w : Fin NW) : ((setAllWavesScc st b).waves w).sgprs = (st.waves w).sgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_waves_vgprs {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
     (w : Fin NW) : ((setAllWavesScc st b).waves w).vgprs = (st.waves w).vgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_waves_agprs {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
     (w : Fin NW) : ((setAllWavesScc st b).waves w).agprs = (st.waves w).agprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem setAllWavesScc_waves_scc {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
     (w : Fin NW) : ((setAllWavesScc st b).waves w).scc = b := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem waveView_setAllWavesScc {NW W : Nat} (st : BvWorkgroupState NW W) (b : Bool)
     (w : Fin NW) : waveView (setAllWavesScc st b) w = { waveView st w with scc := b } := rfl
 
@@ -1469,36 +1522,45 @@ theorem roofWgWP_of_hbmWrite {NW W : Nat} {prog : Cdna3Program} {base exitId : N
         sgprs := bvSetIdx (st.waves w).sgprs iter ((st.waves w).sgprs iter + 1#32)
         scc := decide (2 ^ 32 ≤ ((st.waves w).sgprs iter).toNat + 1) } }
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_hbm {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
     (bumpAllWavesIter st iter).hbm = st.hbm := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_lds {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
     (bumpAllWavesIter st iter).lds = st.lds := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_kernarg {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat) :
     (bumpAllWavesIter st iter).kernarg = st.kernarg := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_waves_sgprs {NW W : Nat} (st : BvWorkgroupState NW W) (iter : Nat)
     (w : Fin NW) :
     ((bumpAllWavesIter st iter).waves w).sgprs =
       bvSetIdx (st.waves w).sgprs iter ((st.waves w).sgprs iter + 1#32) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_waves_sgprs_same {NW W : Nat} (st : BvWorkgroupState NW W)
     (iter : Nat) (w : Fin NW) :
     ((bumpAllWavesIter st iter).waves w).sgprs iter = (st.waves w).sgprs iter + 1#32 := by
   simp [bumpAllWavesIter, bvSetIdx_same]
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_waves_sgprs_ne {NW W : Nat} (st : BvWorkgroupState NW W)
     (iter : Nat) (w : Fin NW) {r : Nat} (hne : r ≠ iter) :
     ((bumpAllWavesIter st iter).waves w).sgprs r = (st.waves w).sgprs r := by
   simp [bumpAllWavesIter, bvSetIdx_of_ne _ _ hne]
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_waves_vgprs {NW W : Nat} (st : BvWorkgroupState NW W)
     (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).vgprs = (st.waves w).vgprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bumpAllWavesIter_waves_agprs {NW W : Nat} (st : BvWorkgroupState NW W)
     (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).agprs = (st.waves w).agprs := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp, roof_simps] theorem bumpAllWavesIter_waves_scc {NW W : Nat} (st : BvWorkgroupState NW W)
     (iter : Nat) (w : Fin NW) : ((bumpAllWavesIter st iter).waves w).scc =
       decide (2 ^ 32 ≤ ((st.waves w).sgprs iter).toNat + 1) := rfl

@@ -34,6 +34,9 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- Static-footprint view of the machine operation `o` at workgroup state `S`: the footprint of
 wave `w` is `o.fp (S.waves w)`. Only the footprint fields are used (`apply` is the identity). -/
 def fpOpAt {NW : Nat} (o : WaveOp 32) (S : BvWorkgroupState NW 32) : BvWgWaveOp NW 32 where

@@ -99,13 +99,13 @@ theorem compiledOptimized_cfgRegSafe (vk : VerifiedKernel) :
   elideFallthrough_preserves_cfgRegSafe vk.compiled_cfgRegSafe
 
 /-- Machine-checked proof that fallthrough elision preserves full bit-exact CFG semantics. -/
-theorem compiledOptimized_bvExec_iff {W : Nat} (vk : VerifiedKernel)
+theorem compiledOptimized_bvExec_iff {W : Nat} [HwFp] (vk : VerifiedKernel)
     (st₀ stF : BvWaveState W) :
     BvCfgExec vk.compiled st₀ stF ↔ BvFallthroughCfgExec vk.compiledOptimized st₀ stF :=
   elideFallthrough_preserves_bvCfgExec vk.kernel st₀ stF
 
 /-- Machine-checked proof that fallthrough elision preserves schedule-universal multi-wave CFG semantics. -/
-theorem compiledOptimized_bvWgExec_iff {NW W : Nat} (vk : VerifiedKernel)
+theorem compiledOptimized_bvWgExec_iff {NW W : Nat} [HwFp] (vk : VerifiedKernel)
     (st₀ stF : BvWorkgroupState NW W) :
     BvWgExec vk.compiled st₀ stF ↔ BvWgFallthroughExec vk.compiledOptimized st₀ stF :=
   elideFallthrough_preserves_bvWgExec vk.kernel st₀ stF
@@ -136,7 +136,7 @@ theorem emitted_gfx11HazardSafe (vk : VerifiedKernel) : Gfx11HazardSafe vk.emitt
 
 /-- The emitted program is free of the gfx11 software hazards along every instruction sequence a
 wave actually executes under the hardware fall-through semantics (not only along `succs` paths). -/
-theorem emitted_execHazardSafe (vk : VerifiedKernel) : Gfx11ExecHazardSafe vk.emitted :=
+theorem emitted_execHazardSafe [HwFp] (vk : VerifiedKernel) : Gfx11ExecHazardSafe vk.emitted :=
   gfx11EmitCheck_execHazardSafe vk.emitProof
 
 /-- The emitted program passes the whole-program encoding check (operands restricted to those whose
@@ -203,7 +203,7 @@ exactly the final states of running `vk.compiled` from `abiInitBvWaveState`.
 SGPRs the CP leaves undefined (here also the reserved user SGPRs `s[2 + #ids … 1 + userSgprPad]`,
 loaded from `COMPUTE_USER_DATA_*`, which the driver does not set for these kernels) as zero; the
 prologue only overwrites `s[2 …]` and zeroes the id registers it moved. -/
-theorem emitted_bvExec_iff {W : Nat} (vk : VerifiedKernel) (hbm : BitVec 64 → BitVec 32)
+theorem emitted_bvExec_iff {W : Nat} [HwFp] (vk : VerifiedKernel) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) (stF : BvWaveState W) :
     BvFallthroughCfgExec vk.emitted
         (abiLaunchBvWaveState vk.emitted.userSgprPad W vk.compiled.abi hbm kernarg wgX wgY wgZ) stF ↔
@@ -213,7 +213,7 @@ theorem emitted_bvExec_iff {W : Nat} (vk : VerifiedKernel) (hbm : BitVec 64 → 
     hbm kernarg wgX wgY wgZ stF
 
 /-- **Emitted-program semantics (workgroup, schedule-universal).** -/
-theorem emitted_bvWgExec_iff {NW W : Nat} (vk : VerifiedKernel) (hbm : BitVec 64 → BitVec 32)
+theorem emitted_bvWgExec_iff {NW W : Nat} [HwFp] (vk : VerifiedKernel) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) (stF : BvWorkgroupState NW W) :
     BvWgFallthroughExec vk.emitted
         (abiLaunchBvWorkgroupState vk.emitted.userSgprPad NW W vk.compiled.abi hbm kernarg wgX wgY wgZ)

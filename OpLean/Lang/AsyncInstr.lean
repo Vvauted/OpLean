@@ -29,10 +29,13 @@ acting wave's registers. This file proves that the footprint is faithful to the 
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 -- ---------------------------------------------------------------------------
 -- Generic `List.foldl` invariants
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_field_eq {α β γ : Type _} (g : α → γ) (f : α → β → α) (l : List β)
     (h : ∀ a, ∀ b ∈ l, g (f a b) = g a) (a : α) : g (l.foldl f a) = g a := by
   induction l generalizing a with
@@ -41,6 +44,7 @@ private theorem foldl_field_eq {α β γ : Type _} (g : α → γ) (f : α → �
       simp only [List.foldl_cons]
       rw [ih (fun a' b' hb' => h a' b' (List.mem_cons_of_mem b hb')), h a b List.mem_cons_self]
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_rel {α β : Type _} (R : α → α → Prop) (f₁ f₂ : α → β → α) (l : List β)
     (h : ∀ a₁ a₂, ∀ b ∈ l, R a₁ a₂ → R (f₁ a₁ b) (f₂ a₂ b)) (a₁ a₂ : α) (h0 : R a₁ a₂) :
     R (l.foldl f₁ a₁) (l.foldl f₂ a₂) := by
@@ -60,10 +64,12 @@ private theorem foldl_rel {α β : Type _} (R : α → α → Prop) (f₁ f₂ :
 def spanWritesReg (k : GRegKind) (sp : GRegSpan) (count r : Nat) : Bool :=
   sp.kind == k && (decide (sp.base ≤ r) && decide (r < sp.base + count))
 
+omit [OpLean.Lang.HwFp] in
 theorem spanWritesReg_eq_true_iff (k : GRegKind) (sp : GRegSpan) (count r : Nat) :
     spanWritesReg k sp count r = true ↔ sp.kind = k ∧ sp.base ≤ r ∧ r < sp.base + count := by
   simp [spanWritesReg]
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_kernarg {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).kernarg = st.kernarg := by
   obtain ⟨kind, base, cnt⟩ := sp
@@ -71,6 +77,7 @@ private theorem bvWriteSpanDwords_kernarg {W : Nat} (st : BvWaveState W) (sp : G
   refine foldl_field_eq (fun c : BvWaveState W => c.kernarg) _ _ (fun cur d _ => ?_) st
   cases kind <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_lds {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).lds = st.lds := by
   obtain ⟨kind, base, cnt⟩ := sp
@@ -78,6 +85,7 @@ private theorem bvWriteSpanDwords_lds {W : Nat} (st : BvWaveState W) (sp : GRegS
   refine foldl_field_eq (fun c : BvWaveState W => c.lds) _ _ (fun cur d _ => ?_) st
   cases kind <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_hbm {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).hbm = st.hbm := by
   obtain ⟨kind, base, cnt⟩ := sp
@@ -85,6 +93,7 @@ private theorem bvWriteSpanDwords_hbm {W : Nat} (st : BvWaveState W) (sp : GRegS
   refine foldl_field_eq (fun c : BvWaveState W => c.hbm) _ _ (fun cur d _ => ?_) st
   cases kind <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_vgprs_frame {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
     (n : Nat) (vals : Fin W → Nat → BitVec 32) (l : Fin W) (r : Nat)
     (h : spanWritesReg .vgpr sp n r = false) :
@@ -102,6 +111,7 @@ private theorem bvWriteSpanDwords_vgprs_frame {W : Nat} (st : BvWaveState W) (sp
   · rfl
   · rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_sgprs_frame {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
     (n : Nat) (vals : Fin W → Nat → BitVec 32) (s : Nat)
     (h : spanWritesReg .sgpr sp n s = false) :
@@ -118,6 +128,7 @@ private theorem bvWriteSpanDwords_sgprs_frame {W : Nat} (st : BvWaveState W) (sp
       omega
     exact bvSetIdx_of_ne cur.sgprs _ hne
 
+omit [OpLean.Lang.HwFp] in
 /-- The new private registers after a span write depend only on the old private registers and on
 the written values. -/
 private theorem bvWriteSpanDwords_priv_congr {W : Nat} {st₁ st₂ : BvWaveState W} {sp : GRegSpan}
@@ -154,6 +165,7 @@ private theorem bvWriteSpanDwords_priv_congr {W : Nat} {st₁ st₂ : BvWaveStat
         bvSetIdx c₂.sgprs (base + d) (if hW : 0 < W then vals₂ ⟨0, hW⟩ d else 0#32) by
         rw [hs, hsv]) hvg hag hsc
 
+omit [OpLean.Lang.HwFp] in
 /-- `bvWriteSpanDwords_priv_congr` for two states that literally share their private registers. -/
 private theorem bvWriteSpanDwords_priv_congr_mk {W : Nat} {H₁ H₂ : BitVec 64 → BitVec 32}
     {L₁ L₂ : Nat → BitVec 32} {k₁ k₂ s : Nat → BitVec 32} {vg ag : Fin W → Nat → BitVec 32}
@@ -167,6 +179,7 @@ private theorem bvWriteSpanDwords_priv_congr_mk {W : Nat} {H₁ H₂ : BitVec 64
 -- Kernel-argument loads (`bvLoadKernargs`)
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 /-- `bvLoadKernargs` preserves every observation that ignores the scalar registers. -/
 private theorem bvLoadKernargs_field {W : Nat} {γ : Type _} (g : BvWaveState W → γ)
     (hg : ∀ (c : BvWaveState W) (f : Nat → BitVec 32), g { c with sgprs := f } = g c)
@@ -175,6 +188,7 @@ private theorem bvLoadKernargs_field {W : Nat} {γ : Type _} (g : BvWaveState W 
   unfold bvLoadKernargs
   exact foldl_field_eq g _ _ (fun c d _ => hg c _) st
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvLoadKernargs_sgprs_frame {W : Nat} (st : BvWaveState W)
     (sdst count sbase offset s : Nat)
     (h : (decide (sdst ≤ s) && decide (s < sdst + count)) = false) :
@@ -187,6 +201,7 @@ private theorem bvLoadKernargs_sgprs_frame {W : Nat} (st : BvWaveState W)
     omega
   exact bvSetIdx_of_ne c.sgprs _ hne
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvLoadKernargs_priv_congr_mk {W : Nat} {H₁ H₂ : BitVec 64 → BitVec 32}
     {L₁ L₂ : Nat → BitVec 32} {k s : Nat → BitVec 32} {vg ag : Fin W → Nat → BitVec 32}
     {c : Bool} {sdst count sbase offset : Nat} :
@@ -236,6 +251,7 @@ private theorem execWmma_priv_congr_mk {W : Nat} {H₁ H₂ : BitVec 64 → BitV
 -- Multi-lane memory writes: agreement at one address
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteLanesNat_congr_at {W : Nat} (m₁ m₂ : Nat → BitVec 32) (addr : Fin W → Nat)
     (val₁ val₂ : Fin W → BitVec 32) (a : Nat) (hval : ∀ l, val₁ l = val₂ l)
     (h : m₁ a = m₂ a ∨ ∃ l, addr l = a) :
@@ -249,6 +265,7 @@ private theorem bvWriteLanesNat_congr_at {W : Nat} (m₁ m₂ : Nat → BitVec 3
       · rw [List.find?_eq_none] at hf
         exact absurd (hf l (List.mem_finRange l)) (by simp [hl])
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_bvWriteLanesNat_congr_at {W : Nat} (addr : Nat → Fin W → Nat)
     (val₁ val₂ : Nat → Fin W → BitVec 32) (a : Nat) (ds : List Nat)
     (hval : ∀ d ∈ ds, ∀ l, val₁ d l = val₂ d l) (m₁ m₂ : Nat → BitVec 32)
@@ -273,6 +290,7 @@ private theorem foldl_bvWriteLanesNat_congr_at {W : Nat} (addr : Nat → Fin W �
             exact Or.inr ⟨l, hl⟩
           · exact absurd ⟨d', hd'', l, hl⟩ hrest
 
+omit [OpLean.Lang.HwFp] in
 /-- Two multi-dword LDS writes with the same addresses and values agree at `a` if the underlying
 memories agree at `a` or `a` is one of the written addresses. -/
 private theorem bvWriteLanesNatWidth_congr_at {W : Nat} (w : GWidth) (m₁ m₂ : Nat → BitVec 32)
@@ -287,6 +305,7 @@ private theorem bvWriteLanesNatWidth_congr_at {W : Nat} (w : GWidth) (m₁ m₂ 
   · exact Or.inl h
   · exact Or.inr ⟨d, List.mem_range.mpr hd, l, hl⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteLanes_congr_at {W : Nat} (m₁ m₂ : BitVec 64 → BitVec 32)
     (addr : Fin W → BitVec 64) (val₁ val₂ : Fin W → BitVec 32) (a : BitVec 64)
     (hval : ∀ l, val₁ l = val₂ l) (h : m₁ a = m₂ a ∨ ∃ l, addr l = a) :
@@ -300,6 +319,7 @@ private theorem bvWriteLanes_congr_at {W : Nat} (m₁ m₂ : BitVec 64 → BitVe
       · rw [List.find?_eq_none] at hf
         exact absurd (hf l (List.mem_finRange l)) (by simp [hl])
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_bvWriteLanes_congr_at {W : Nat} (addr : Nat → Fin W → BitVec 64)
     (val₁ val₂ : Nat → Fin W → BitVec 32) (a : BitVec 64) (ds : List Nat)
     (hval : ∀ d ∈ ds, ∀ l, val₁ d l = val₂ d l) (m₁ m₂ : BitVec 64 → BitVec 32)
@@ -324,6 +344,7 @@ private theorem foldl_bvWriteLanes_congr_at {W : Nat} (addr : Nat → Fin W → 
             exact Or.inr ⟨l, hl⟩
           · exact absurd ⟨d', hd'', l, hl⟩ hrest
 
+omit [OpLean.Lang.HwFp] in
 /-- Two multi-dword global-memory writes with the same addresses and values agree at `a` if the
 underlying memories agree at `a` or `a` is one of the written addresses. -/
 private theorem bvWriteLanesWidth_congr_at {W : Nat} (w : GWidth) (m₁ m₂ : BitVec 64 → BitVec 32)
@@ -350,46 +371,55 @@ variable {W : Nat}
 
 /-! ### `ds_read` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsRead_ldsR (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     (instrFp (.dsRead width vdst addr offset) p).ldsR a ↔
       ∃ l : Fin W, ∃ d, d < width.dwords ∧ a = (p.vgprs l addr).toNat + offset + 4 * d :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsRead_ldsW (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
     (p : BvWavePriv W) (a : Nat) : ¬ (instrFp (.dsRead width vdst addr offset) p).ldsW a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsRead_hbmR (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) : ¬ (instrFp (.dsRead width vdst addr offset) p).hbmR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsRead_hbmW (width : GWidth) (vdst : GRegSpan) (addr offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) : ¬ (instrFp (.dsRead width vdst addr offset) p).hbmW a :=
   fun h => h
 
 /-! ### `ds_write` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsWrite_ldsW (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     (instrFp (.dsWrite width addr src offset) p).ldsW a ↔
       ∃ l : Fin W, ∃ d, d < width.dwords ∧ a = (p.vgprs l addr).toNat + offset + 4 * d :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsWrite_ldsR (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
     (p : BvWavePriv W) (a : Nat) : ¬ (instrFp (.dsWrite width addr src offset) p).ldsR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsWrite_hbmR (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) : ¬ (instrFp (.dsWrite width addr src offset) p).hbmR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_dsWrite_hbmW (width : GWidth) (addr : Nat) (src : GRegSpan) (offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) : ¬ (instrFp (.dsWrite width addr src offset) p).hbmW a :=
   fun h => h
 
 /-! ### `global_load` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalLoad_hbmR (width : GWidth) (vdst : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     (instrFp (.globalLoad width vdst vaddr saddr offset) p).hbmR a ↔
@@ -398,16 +428,19 @@ theorem instrFp_globalLoad_hbmR (width : GWidth) (vdst : GRegSpan) (vaddr saddr 
             (p.vgprs l vaddr).zeroExtend 64 + BitVec.ofNat 64 (4 * d) :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalLoad_hbmW (width : GWidth) (vdst : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     ¬ (instrFp (.globalLoad width vdst vaddr saddr offset) p).hbmW a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalLoad_ldsR (width : GWidth) (vdst : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.globalLoad width vdst vaddr saddr offset) p).ldsR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalLoad_ldsW (width : GWidth) (vdst : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.globalLoad width vdst vaddr saddr offset) p).ldsW a :=
@@ -415,6 +448,7 @@ theorem instrFp_globalLoad_ldsW (width : GWidth) (vdst : GRegSpan) (vaddr saddr 
 
 /-! ### `global_store` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalStore_hbmW (width : GWidth) (vsrc : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     (instrFp (.globalStore width vsrc vaddr saddr offset) p).hbmW a ↔
@@ -423,16 +457,19 @@ theorem instrFp_globalStore_hbmW (width : GWidth) (vsrc : GRegSpan) (vaddr saddr
             (p.vgprs l vaddr).zeroExtend 64 + BitVec.ofNat 64 (4 * d) :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalStore_hbmR (width : GWidth) (vsrc : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     ¬ (instrFp (.globalStore width vsrc vaddr saddr offset) p).hbmR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalStore_ldsR (width : GWidth) (vsrc : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.globalStore width vsrc vaddr saddr offset) p).ldsR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_globalStore_ldsW (width : GWidth) (vsrc : GRegSpan) (vaddr saddr offset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.globalStore width vsrc vaddr saddr offset) p).ldsW a :=
@@ -440,6 +477,7 @@ theorem instrFp_globalStore_ldsW (width : GWidth) (vsrc : GRegSpan) (vaddr saddr
 
 /-! ### `buffer_load` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoad_hbmR (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     (instrFp (.bufferLoad width vdata vaddr srsrc soffset) p).hbmR a ↔
@@ -448,16 +486,19 @@ theorem instrFp_bufferLoad_hbmR (width : GWidth) (vdata : GRegSpan) (vaddr srsrc
             BitVec.ofNat 64 (4 * d) :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoad_hbmW (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     ¬ (instrFp (.bufferLoad width vdata vaddr srsrc soffset) p).hbmW a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoad_ldsR (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.bufferLoad width vdata vaddr srsrc soffset) p).ldsR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoad_ldsW (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.bufferLoad width vdata vaddr srsrc soffset) p).ldsW a :=
@@ -465,6 +506,7 @@ theorem instrFp_bufferLoad_ldsW (width : GWidth) (vdata : GRegSpan) (vaddr srsrc
 
 /-! ### `buffer_store` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferStore_hbmW (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     (instrFp (.bufferStore width vdata vaddr srsrc soffset) p).hbmW a ↔
@@ -473,16 +515,19 @@ theorem instrFp_bufferStore_hbmW (width : GWidth) (vdata : GRegSpan) (vaddr srsr
             BitVec.ofNat 64 (4 * d) :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferStore_hbmR (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     ¬ (instrFp (.bufferStore width vdata vaddr srsrc soffset) p).hbmR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferStore_ldsR (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.bufferStore width vdata vaddr srsrc soffset) p).ldsR a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferStore_ldsW (width : GWidth) (vdata : GRegSpan) (vaddr srsrc soffset : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.bufferStore width vdata vaddr srsrc soffset) p).ldsW a :=
@@ -490,6 +535,7 @@ theorem instrFp_bufferStore_ldsW (width : GWidth) (vdata : GRegSpan) (vaddr srsr
 
 /-! ### `buffer_load` to LDS -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoadLds_hbmR (width : GWidth) (vaddr srsrc soffset ldsOff : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     (instrFp (.bufferLoadLds width vaddr srsrc soffset ldsOff) p).hbmR a ↔
@@ -498,17 +544,20 @@ theorem instrFp_bufferLoadLds_hbmR (width : GWidth) (vaddr srsrc soffset ldsOff 
             BitVec.ofNat 64 (4 * d) :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoadLds_ldsW (width : GWidth) (vaddr srsrc soffset ldsOff : Nat)
     (p : BvWavePriv W) (a : Nat) :
     (instrFp (.bufferLoadLds width vaddr srsrc soffset ldsOff) p).ldsW a ↔
       ∃ l : Fin W, ∃ d, d < width.dwords ∧ a = ldsOff + 4 * l.val + 4 * d :=
   Iff.rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoadLds_hbmW (width : GWidth) (vaddr srsrc soffset ldsOff : Nat)
     (p : BvWavePriv W) (a : BitVec 64) :
     ¬ (instrFp (.bufferLoadLds width vaddr srsrc soffset ldsOff) p).hbmW a :=
   fun h => h
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_bufferLoadLds_ldsR (width : GWidth) (vaddr srsrc soffset ldsOff : Nat)
     (p : BvWavePriv W) (a : Nat) :
     ¬ (instrFp (.bufferLoadLds width vaddr srsrc soffset ldsOff) p).ldsR a :=
@@ -526,6 +575,7 @@ def instrTouchesMem : Cdna3Instr → Bool
   | .dsRead .. | .dsWrite .. => true
   | _ => false
 
+omit [OpLean.Lang.HwFp] in
 /-- An instruction that does not touch memory has the empty footprint. -/
 theorem instrFp_of_not_touchesMem {W : Nat} (ins : Cdna3Instr) (p : BvWavePriv W)
     (h : instrTouchesMem ins = false) : instrFp ins p = MemFp.empty := by
@@ -593,6 +643,7 @@ theorem execBvInstr_priv_of_not_touchesMem {W : Nat} (ins : Cdna3Instr) (v₁ v�
 -- Locality of every real instruction
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 /-- To prove `WaveOp.Local`, the dependency clause may be checked on two states that literally
 share their private registers and kernel arguments and differ only in `hbm` and `lds`. -/
 private theorem WaveOp.Local.of_mk {W : Nat} (op : WaveOp W)
@@ -758,6 +809,7 @@ theorem instrOp_local {W : Nat} (ins : Cdna3Instr) : (instrOp (W := W) ins).Loca
   | dsWrite width addr src offset => exact instrOp_local_dsWrite width addr src offset
   | _ => exact instrOp_local_of_not_touchesMem _ rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- Every wave-private pseudo-operation is local. -/
 theorem privOp_local {W : Nat} (f : BvWavePriv W → BvWavePriv W) : (privOp f).Local where
   kernarg _ := rfl

@@ -32,6 +32,8 @@ We prove:
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. Wave-Local Operations, Independent Footprints & Program Model -/
 
 /-- A single-wave abstract machine operation with explicit shared-memory (`lds`, `hbm`) read and
@@ -68,6 +70,7 @@ def OpsDisjoint {NW W : Nat} (op₁ : BvWgWaveOp NW W) (w₁ : Fin NW)
   (∀ a, ¬ (op₁.writeGmem w₁ a ∧ (op₂.readGmem w₂ a ∨ op₂.writeGmem w₂ a))) ∧
   (∀ a, ¬ (op₂.writeGmem w₂ a ∧ (op₁.readGmem w₁ a ∨ op₁.writeGmem w₁ a)))
 
+omit [OpLean.Lang.HwFp] in
 theorem waveOp_commute {NW W : Nat} {op₁ op₂ : BvWgWaveOp NW W} {w₁ w₂ : Fin NW}
     (hL₁ : WaveLocal op₁) (hL₂ : WaveLocal op₂) (hDisj : OpsDisjoint op₁ w₁ op₂ w₂)
     (st : BvWorkgroupState NW W) :
@@ -124,14 +127,17 @@ structure BvAsyncState (NW W : Nat) where
 def updatePc {NW : Nat} (pcs : Fin NW → Nat) (w : Fin NW) (v : Nat) : Fin NW → Nat :=
   fun u => if u = w then v else pcs u
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem updatePc_self {NW : Nat} (pcs : Fin NW → Nat) (w : Fin NW) (v : Nat) :
     updatePc pcs w v w = v := by
   simp [updatePc]
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem updatePc_ne {NW : Nat} (pcs : Fin NW → Nat) {w u : Fin NW} (v : Nat) (h : u ≠ w) :
     updatePc pcs w v u = pcs u := by
   simp [updatePc, h]
 
+omit [OpLean.Lang.HwFp] in
 theorem updatePc_comm {NW : Nat} (pcs : Fin NW → Nat) {w₁ w₂ : Fin NW} (hne : w₁ ≠ w₂) (v₁ v₂ : Nat) :
     updatePc (updatePc pcs w₁ v₁) w₂ v₂ = updatePc (updatePc pcs w₂ v₂) w₁ v₁ := by
   funext u
@@ -168,6 +174,7 @@ inductive BvWgAsyncExecN {NW W : Nat} (prog : List (BvWgProgramOp NW W)) :
   | succ {n : Nat} {s₁ s₂ s₃ : BvAsyncState NW W} :
       BvWgAsyncStep prog s₁ s₂ → BvWgAsyncExecN prog n s₂ s₃ → BvWgAsyncExecN prog (n + 1) s₁ s₃
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWgAsyncExec_iff_existsN {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     {s₁ s₂ : BvAsyncState NW W} :
     BvWgAsyncExec prog s₁ s₂ ↔ ∃ n, BvWgAsyncExecN prog n s₁ s₂ := by
@@ -183,6 +190,7 @@ theorem bvWgAsyncExec_iff_existsN {NW W : Nat} {prog : List (BvWgProgramOp NW W)
     | zero s => exact BvWgAsyncExec.refl s
     | succ hs _ ih => exact BvWgAsyncExec.step hs ih
 
+omit [OpLean.Lang.HwFp] in
 theorem BvWgAsyncExec.trans {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     {s₁ s₂ s₃ : BvAsyncState NW W}
     (h₁ : BvWgAsyncExec prog s₁ s₂) (h₂ : BvWgAsyncExec prog s₂ s₃) :
@@ -230,6 +238,7 @@ def BarrierDrfProg {NW W : Nat} (prog : List (BvWgProgramOp NW W)) : Prop :=
 
 /-! ## 4. Commutation & Reduction Theorems: Asynchronous Interleaving ⇒ Lockstep -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem asyncStep_pcs_mono {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     {s₁ s₂ : BvAsyncState NW W} (h : BvWgAsyncStep prog s₁ s₂) (w : Fin NW) :
     s₁.pcs w ≤ s₂.pcs w := by
@@ -242,6 +251,7 @@ private theorem asyncStep_pcs_mono {NW W : Nat} {prog : List (BvWgProgramOp NW W
       rw [hall w]
       exact Nat.le_succ pc
 
+omit [OpLean.Lang.HwFp] in
 private theorem asyncExecN_pcs_mono {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     {n : Nat} {s₁ s₂ : BvAsyncState NW W} (h : BvWgAsyncExecN prog n s₁ s₂) (w : Fin NW) :
     s₁.pcs w ≤ s₂.pcs w := by
@@ -249,6 +259,7 @@ private theorem asyncExecN_pcs_mono {NW W : Nat} {prog : List (BvWgProgramOp NW 
   | zero => exact Nat.le_refl _
   | succ hs _ ih => exact Nat.le_trans (asyncStep_pcs_mono hs w) ih
 
+omit [OpLean.Lang.HwFp] in
 private theorem asyncExecN_allAt_eq_zero {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     (hNw : 0 < NW) {hi m : Nat} {st : BvWorkgroupState NW W} {sF : BvAsyncState NW W}
     (hEnd : ∀ u, sF.pcs u = hi)
@@ -275,6 +286,7 @@ private theorem asyncExecN_allAt_eq_zero {NW W : Nat} {prog : List (BvWgProgramO
                 simpa [hpc, hEnd w0] using h1
               omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem pull_waveStep_to_front {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     {lo hi : Nat} (hDrf : EpochDrfSlice prog lo hi)
     (hNoBar : ∀ pc, lo ≤ pc → pc < hi → prog[pc]? ≠ some .barrier)
@@ -373,6 +385,7 @@ private theorem pull_waveStep_to_front {NW W : Nat} {prog : List (BvWgProgramOp 
                       ⟨op₀.apply w s₁.wg, updatePc s₁.pcs w (s₁.pcs w + 1)⟩ w' op' hAtW'
                 exact BvWgAsyncExecN.succ hStepNext (by simpa [hw2Eq] using hRec)
 
+omit [OpLean.Lang.HwFp] in
 private theorem pull_waveList_to_front {NW W : Nat} {prog : List (BvWgProgramOp NW W)}
     {lo hi : Nat} (hDrf : EpochDrfSlice prog lo hi)
     (hNoBar : ∀ pc, lo ≤ pc → pc < hi → prog[pc]? ≠ some .barrier)
@@ -432,6 +445,7 @@ private theorem pull_waveList_to_front {NW W : Nat} {prog : List (BvWgProgramOp 
           rw [hPcEq] at hRec
           exact hRec
 
+omit [OpLean.Lang.HwFp] in
 private theorem drop_take_cons_of_getElem {α : Type} {xs : List α} {lo hi : Nat} {x : α}
     (hlt : lo < hi) (hHiLen : hi ≤ xs.length) (hGet : xs[lo]? = some x) :
     (xs.take hi).drop lo = x :: (xs.take hi).drop (lo + 1) := by
@@ -444,6 +458,7 @@ private theorem drop_take_cons_of_getElem {α : Type} {xs : List α} {lo hi : Na
   have hcons := List.drop_eq_getElem_cons (i := lo) (l := xs.take hi) hloTake
   rwa [hTakeGet] at hcons
 
+omit [OpLean.Lang.HwFp] in
 /-- For any barrier-free epoch `[lo, hi)` satisfying `EpochDrfSlice`, EVERY asynchronous
 interleaving reaching `(pcs = fun _ => hi)` produces the exact same `BvWorkgroupState` as
 `lockstepSlice prog lo hi st₀`. -/
@@ -501,6 +516,7 @@ private def findBarrierIn {NW W : Nat} (prog : List (BvWgProgramOp NW W)) : Nat 
       | some .barrier => some lo
       | _ => findBarrierIn prog (lo + 1) k
 
+omit [OpLean.Lang.HwFp] in
 private theorem findBarrierIn_spec {NW W : Nat} (prog : List (BvWgProgramOp NW W)) :
     ∀ k lo, lo + k ≤ prog.length →
       match findBarrierIn prog lo k with
@@ -557,6 +573,7 @@ private theorem findBarrierIn_spec {NW W : Nat} (prog : List (BvWgProgramOp NW W
               intro pc h1 h2
               omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem split_at_first_barrier {NW W : Nat} (prog : List (BvWgProgramOp NW W))
     (hNw : 0 < NW) {lo b : Nat} (_ : lo ≤ b) (hbHi : b < prog.length)
     (hBar : prog[b]? = some .barrier)
@@ -622,6 +639,7 @@ private theorem split_at_first_barrier {NW W : Nat} (prog : List (BvWgProgramOp 
               refine ⟨stMid, n₁ + 1, n₂, by omega,
                 BvWgAsyncExecN.succ (BvWgAsyncStep.waveStep s₁ w op hAt) hPre, hPost⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem lockstepSlice_split_at_barrier {NW W : Nat} (prog : List (BvWgProgramOp NW W))
     {lo b : Nat} (hle : lo ≤ b) (hbHi : b < prog.length) (hBar : prog[b]? = some .barrier)
     (st : BvWorkgroupState NW W) :
@@ -661,6 +679,7 @@ private theorem lockstepSlice_split_at_barrier {NW W : Nat} (prog : List (BvWgPr
             exact ih (lo' + 1) (applyWaves op (List.finRange NW) st') (by omega)
   exact hAux (b - lo) lo st (by omega)
 
+omit [OpLean.Lang.HwFp] in
 /-- Inductive suffix form of the Barrier-Epoch DRF Reduction Theorem. -/
 private theorem bvWgBarrierDrf_reduces_asyncN_bound {NW W : Nat} (prog : List (BvWgProgramOp NW W))
     (hNw : 0 < NW) (hDrf : BarrierDrfProg prog) :
@@ -709,6 +728,7 @@ private theorem bvWgBarrierDrf_reduces_asyncN_bound {NW W : Nat} (prog : List (B
           have hPostEq := ih rem' (b + 1) n₂ stMid sF hRemLe (by omega) hEnd hPost
           rw [hPostEq, hMidEq, ← lockstepSlice_split_at_barrier prog hbLo hbLen hBar st]
 
+omit [OpLean.Lang.HwFp] in
 /-- **Barrier-Epoch DRF Reduction Theorem**:
 For any workgroup program `prog` (`0 < NW`) whose barrier-free epochs satisfy `BarrierDrfProg`,
 **every** complete fine-grained asynchronous execution `BvWgAsyncExec prog ⟨st₀, fun _ => 0⟩ ⟨stF, fun _ => prog.length⟩`
@@ -769,6 +789,7 @@ def raceInitState : BvWorkgroupState 2 32 where
   kernarg _ := 0#32
   waves _ := raceInitPriv
 
+omit [OpLean.Lang.HwFp] in
 private theorem writeSmem0Wave0_local : WaveLocal writeSmem0Wave0 := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro w st; by_cases hw : w = 0 <;> simp [writeSmem0Wave0, hw]
@@ -790,6 +811,7 @@ private theorem writeSmem0Wave0_local : WaveLocal writeSmem0Wave0 := by
     · refine ⟨by simpa [writeSmem0Wave0, hw0] using hw,
         fun _ h => False.elim (hw0 h.1), fun _ h => False.elim h⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem readSmem0ToV0Wave1_local : WaveLocal readSmem0ToV0Wave1 := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro w st; by_cases hw : w = 1 <;> simp [readSmem0ToV0Wave1, hw]
@@ -809,6 +831,7 @@ private theorem readSmem0ToV0Wave1_local : WaveLocal readSmem0ToV0Wave1 := by
     · refine ⟨by simpa [readSmem0ToV0Wave1, hw1] using hw,
         fun _ h => False.elim h, fun _ h => False.elim h⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem fin2_fun_ext {α : Type} {f g : Fin 2 → α}
     (h0 : f 0 = g 0) (h1 : f 1 = g 1) : f = g := by
   funext u
@@ -816,6 +839,7 @@ private theorem fin2_fun_ext {α : Type} {f g : Fin 2 → α}
   | ⟨0, _⟩ => exact h0
   | ⟨1, _⟩ => exact h1
 
+omit [OpLean.Lang.HwFp] in
 /-- **Negative Missing-Barrier Counterexample**: without `.barrier` between a cross-wave LDS
 write and read, `BvWgAsyncExec` permits two valid asynchronous schedules from the same initial
 state that terminate in **strictly different** workgroup states (`vgprs 0` is `0xDEADBEEF` vs `0`). -/
@@ -862,6 +886,7 @@ theorem missingBarrier_async_race :
     rw [hL, hR] at hVal
     exact absurd hVal (by decide)
 
+omit [OpLean.Lang.HwFp] in
 theorem fixedWithBarrier_drf : BarrierDrfProg fixedWithBarrierProg := by
   intro lo hi hlo hhi hNoBar pc₁ pc₂ hp1l hp1h hp2l hp2h
   have hnot1LoHi : ¬ (lo ≤ 1 ∧ 1 < hi) := by
@@ -893,6 +918,7 @@ theorem fixedWithBarrier_drf : BarrierDrfProg fixedWithBarrierProg := by
     intro w₁ w₂ hne
     exact ⟨hne, fun _ h => h.1.elim, fun _ h => h.1.elim, fun _ h => h.1.elim, fun _ h => h.1.elim⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Restoring `.barrier` between the cross-wave write and read forces **all** asynchronous
 schedules to terminate in the deterministic lockstep state (`vgprs 0 = 0xDEADBEEF#32`). -/
 theorem withBarrier_async_deterministic (stF : BvWorkgroupState 2 32)
@@ -927,12 +953,14 @@ def WaveLocalOn {NW W : Nat} (Inv : BvWorkgroupState NW W → Prop)
     (∀ a, op.writeSmem w a → (op.apply w st₁).lds a = (op.apply w st₂).lds a) ∧
     (∀ a, op.writeGmem w a → (op.apply w st₁).hbm a = (op.apply w st₂).hbm a))
 
+omit [OpLean.Lang.HwFp] in
 theorem waveLocal_to_on {NW W : Nat} {op : BvWgWaveOp NW W} (h : WaveLocal op) :
     WaveLocalOn (fun _ => True) op :=
   ⟨fun _ _ _ => trivial, fun w st _ => h.1 w st, fun w w' st _ hne => h.2.1 w w' st hne,
    fun w st a _ hnw => h.2.2.1 w st a hnw, fun w st a _ hnw => h.2.2.2.1 w st a hnw,
    fun w st₁ st₂ _ _ => h.2.2.2.2 w st₁ st₂⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem waveOp_commute_on {NW W : Nat} {Inv : BvWorkgroupState NW W → Prop}
     {op₁ op₂ : BvWgWaveOp NW W} {w₁ w₂ : Fin NW}
     (hL₁ : WaveLocalOn Inv op₁) (hL₂ : WaveLocalOn Inv op₂) (hDisj : OpsDisjoint op₁ w₁ op₂ w₂)
@@ -996,12 +1024,14 @@ def BarrierDrfProgOn {NW W : Nat} (Inv : BvWorkgroupState NW W → Prop)
     (∀ pc, lo ≤ pc → pc < hi → prog[pc]? ≠ some .barrier) →
     EpochDrfSliceOn Inv prog lo hi
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaves_inv {NW W : Nat} {Inv : BvWorkgroupState NW W → Prop}
     {op : BvWgWaveOp NW W} (hLoc : WaveLocalOn Inv op) :
     ∀ (ws : List (Fin NW)) {st : BvWorkgroupState NW W}, Inv st → Inv (applyWaves op ws st)
   | [], _, hInv => hInv
   | w :: rest, st, hInv => applyWaves_inv hLoc rest (hLoc.1 w st hInv)
 
+omit [OpLean.Lang.HwFp] in
 private theorem pull_waveStep_to_front_on {NW W : Nat} {Inv : BvWorkgroupState NW W → Prop}
     {prog : List (BvWgProgramOp NW W)} {lo hi : Nat} (hDrf : EpochDrfSliceOn Inv prog lo hi)
     (hNoBar : ∀ pc, lo ≤ pc → pc < hi → prog[pc]? ≠ some .barrier)
@@ -1101,6 +1131,7 @@ private theorem pull_waveStep_to_front_on {NW W : Nat} {Inv : BvWorkgroupState N
                       ⟨op₀.apply w s₁.wg, updatePc s₁.pcs w (s₁.pcs w + 1)⟩ w' op' hAtW'
                 exact BvWgAsyncExecN.succ hStepNext (by simpa [hw2Eq] using hRec)
 
+omit [OpLean.Lang.HwFp] in
 private theorem pull_waveList_to_front_on {NW W : Nat} {Inv : BvWorkgroupState NW W → Prop}
     {prog : List (BvWgProgramOp NW W)} {lo hi : Nat} (hDrf : EpochDrfSliceOn Inv prog lo hi)
     (hNoBar : ∀ pc, lo ≤ pc → pc < hi → prog[pc]? ≠ some .barrier)
@@ -1164,6 +1195,7 @@ private theorem pull_waveList_to_front_on {NW W : Nat} {Inv : BvWorkgroupState N
           rw [hPcEq] at hRec
           exact hRec
 
+omit [OpLean.Lang.HwFp] in
 /-- Invariant-relative epoch reduction: for any barrier-free epoch `[lo, hi)` satisfying
 `EpochDrfSliceOn Inv`, every asynchronous execution from an `Inv`-valid state equals canonical
 lockstep execution AND preserves `Inv`. -/
@@ -1218,6 +1250,7 @@ theorem asyncEpochOn_eq_lockstep {NW W : Nat} {Inv : BvWorkgroupState NW W → P
         rfl
   exact hAux (hi - lo) lo (Nat.le_refl lo) (by omega) n st₀ hInv₀ hExec
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWgBarrierDrfOn_reduces_asyncN_bound {NW W : Nat}
     {Inv : BvWorkgroupState NW W → Prop} (prog : List (BvWgProgramOp NW W))
     (hNw : 0 < NW) (hDrf : BarrierDrfProgOn Inv prog) :
@@ -1269,6 +1302,7 @@ private theorem bvWgBarrierDrfOn_reduces_asyncN_bound {NW W : Nat}
           refine ⟨?_, hInvF⟩
           rw [hPostEq, hMidEq, ← lockstepSlice_split_at_barrier prog hbLo hbLen hBar st]
 
+omit [OpLean.Lang.HwFp] in
 /-- **Invariant-Relative Barrier-Epoch DRF Reduction Theorem**:
 If `Inv st₀` and every barrier-free epoch of `prog` satisfies `BarrierDrfProgOn Inv prog`,
 then **every** complete asynchronous execution `BvWgAsyncExec prog ⟨st₀, 0⟩ ⟨stF, prog.length⟩`
@@ -1287,6 +1321,7 @@ theorem bvWgBarrierDrfOn_reduces_async_to_lockstep {NW W : Nat}
 
 /-! ## 8. Concrete Physical RDNA3 `ds_store_b128` / `ds_load_b128` Invariant-Relative Instantiation -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_vgpr_reg_eq {W : Nat} (base n : Nat)
     (st : BvWaveState W) (vals : Fin W → Nat → BitVec 32) (l : Fin W) {r : Nat}
     (hNe : ∀ d < n, base + d ≠ r) :
@@ -1306,6 +1341,7 @@ private theorem bvWriteSpanDwords_vgpr_reg_eq {W : Nat} (base n : Nat)
   simpa [bvWriteSpanDwords, GRegSpan.v] using
     hAux (List.range n) st (fun d hd => hNe d (List.mem_range.mp hd))
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_vgpr_congr {W : Nat} (base n : Nat)
     (st₁ st₂ : BvWaveState W) (vals₁ vals₂ : Fin W → Nat → BitVec 32)
     (hSg : st₁.sgprs = st₂.sgprs) (hVg : st₁.vgprs = st₂.vgprs)

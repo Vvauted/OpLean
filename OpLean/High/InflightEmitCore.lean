@@ -50,10 +50,14 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 private theorem InflightState.ext_fields {NW W : Nat} {a b : InflightState NW W}
     (hwg : a.wg = b.wg) (hpos : a.pos = b.pos) (hpend : a.pend = b.pend) : a = b := by
   cases a; cases b; simp only at hwg hpos hpend; subst hwg hpos hpend; rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaveResult_waveView_id {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     applyWaveResult st w (waveView st w) = st := by
   refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
@@ -88,6 +92,7 @@ def gfx11OrigIdx : Gfx11HzState → List Cdna3Instr → Nat → Nat
           | 0 | 1 | 2 => 0
           | k' + 3 => 1 + gfx11OrigIdx (gfx11StepNext s2 op) rest k'
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11OrigIdx_zero (s : Gfx11HzState) (l : List Cdna3Instr) :
     gfx11OrigIdx s l 0 = 0 := by
   cases l with
@@ -98,6 +103,7 @@ theorem gfx11OrigIdx_zero (s : Gfx11HzState) (l : List Cdna3Instr) :
       · rfl
       · split <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11FixInstrs_getElem?_none :
     ∀ (s : Gfx11HzState) (l : List Cdna3Instr) (k : Nat),
       (gfx11FixInstrs s l)[k]? = none → l[gfx11OrigIdx s l k]? = none
@@ -141,6 +147,7 @@ theorem gfx11FixInstrs_getElem?_none :
                     (gfx11StepNext (gfx11StepNext s (.depctr 0x0fff)) (.valu 0 0 false))
                     ins.gfx11HzOp) rest k' h
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11FixInstrs_getElem?_some :
     ∀ (s : Gfx11HzState) (l : List Cdna3Instr) (k : Nat) {ins : Cdna3Instr},
       (gfx11FixInstrs s l)[k]? = some ins →
@@ -247,6 +254,7 @@ private def hzOrigIdxAt (bs : List Cdna3Block) (ss : List Gfx11HzState) (b k : N
 private def hzOrigPos (bs : List Cdna3Block) (ss : List Gfx11HzState) (pos : CfgPos) : CfgPos :=
   (pos.1, hzOrigIdxAt bs ss pos.1 pos.2)
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzOrigPos_zero (bs : List Cdna3Block) (ss : List Gfx11HzState) (b : Nat) :
     hzOrigPos bs ss (b, 0) = (b, 0) := by
   simp only [hzOrigPos, hzOrigIdxAt]
@@ -257,6 +265,7 @@ private theorem hzOrigPos_zero (bs : List Cdna3Block) (ss : List Gfx11HzState) (
       | none => rfl
       | some hz => exact Prod.ext rfl (gfx11OrigIdx_zero hz blk.instrs)
 
+omit [OpLean.Lang.HwFp] in
 private theorem gfx11FixBlocks_getElem? :
     ∀ (bs : List Cdna3Block) (ss : List Gfx11HzState) (b : Nat),
       (gfx11FixBlocks bs ss)[b]? =
@@ -272,6 +281,7 @@ private theorem gfx11FixBlocks_getElem? :
   | blk :: bs, hz :: ss, b + 1 => by
       simpa [gfx11FixBlocks] using gfx11FixBlocks_getElem? bs ss b
 
+omit [OpLean.Lang.HwFp] in
 private theorem gfx11FixBlocks_cfgInstrAt_none {p q : Cdna3Program} {ss : List Gfx11HzState}
     (hq : q.blocks = gfx11FixBlocks p.blocks ss) {pos : CfgPos}
     (h : cfgInstrAt q pos = none) : cfgInstrAt p (hzOrigPos p.blocks ss pos) = none := by
@@ -287,6 +297,7 @@ private theorem gfx11FixBlocks_cfgInstrAt_none {p q : Cdna3Program} {ss : List G
           rw [hs] at h
           exact gfx11FixInstrs_getElem?_none hz blk.instrs k h
 
+omit [OpLean.Lang.HwFp] in
 private theorem gfx11FixBlocks_cfgInstrAt_some {p q : Cdna3Program} {ss : List Gfx11HzState}
     (hq : q.blocks = gfx11FixBlocks p.blocks ss) {pos : CfgPos} {ins : Cdna3Instr}
     (h : cfgInstrAt q pos = some ins) :
@@ -310,6 +321,7 @@ private theorem gfx11FixBlocks_cfgInstrAt_some {p q : Cdna3Program} {ss : List G
           · exact Or.inl ⟨hnop, Prod.ext rfl heq⟩
           · exact Or.inr ⟨hget, Prod.ext rfl heq⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem gfx11FixBlocks_cfgFtNext {p q : Cdna3Program} {ss : List Gfx11HzState}
     (hq : q.blocks = gfx11FixBlocks p.blocks ss) (pos : CfgPos) :
     (cfgFtNext q pos).map (hzOrigPos p.blocks ss) = cfgFtNext p (hzOrigPos p.blocks ss pos) := by
@@ -330,6 +342,7 @@ private theorem gfx11FixBlocks_cfgFtNext {p q : Cdna3Program} {ss : List Gfx11Hz
       cases ss[b]? <;> simp only [hid (b + 1), Option.map_map] <;>
       cases p.blocks[b + 1]? <;> simp [hzOrigPos_zero]
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzOrigPos_cfgSucc (bs : List Cdna3Block) (ss : List Gfx11HzState)
     (pos : CfgPos) (ins : Cdna3Instr) (scc : Bool)
     (hnext : hzOrigPos bs ss (pos.1, pos.2 + 1) = ((hzOrigPos bs ss pos).1, (hzOrigPos bs ss pos).2 + 1)) :
@@ -342,6 +355,7 @@ private def projHz {NW W : Nat} (bs : List Cdna3Block) (ss : List Gfx11HzState)
     (s : InflightState NW W) : InflightState NW W :=
   { s with pos := fun w => (s.pos w).map (hzOrigPos bs ss) }
 
+omit [OpLean.Lang.HwFp] in
 private theorem projHz_updWave {NW : Nat} (bs : List Cdna3Block) (ss : List Gfx11HzState)
     (f : Fin NW → Option CfgPos) (w : Fin NW) (x : Option CfgPos) :
     (fun u => (updWave f w x u).map (hzOrigPos bs ss)) =
@@ -351,10 +365,12 @@ private theorem projHz_updWave {NW : Nat} (bs : List Cdna3Block) (ss : List Gfx1
   · subst h; simp [updWave]
   · simp [updWave, h]
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_cfgSucc {pos : CfgPos} {ins : Cdna3Instr} (h : ins.isHzNop = true)
     (scc : Bool) : cfgSucc pos ins scc = some (pos.1, pos.2 + 1) := by
   cases ins <;> simp [Cdna3Instr.isHzNop] at h <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_hwQueue {ins : Cdna3Instr} (arch : String) (h : ins.isHzNop = true) :
     hwQueue? arch ins = none := by
   cases ins <;> simp [Cdna3Instr.isHzNop] at h <;> rfl
@@ -577,6 +593,7 @@ its pending memory queue is empty. -/
 private def ProInv {NW W : Nat} (pro : List Cdna3Instr) (s : InflightState NW W) : Prop :=
   ∀ w idx, s.pos w = some (0, idx) → idx < pro.length → s.pend w = []
 
+omit [OpLean.Lang.HwFp] in
 private theorem proRem_eq_nil {pro : List Cdna3Instr} {pos : Option CfgPos}
     (h : ∀ idx, pos = some (0, idx) → pro.length ≤ idx) :
     proRem pro pos = [] := by
@@ -602,6 +619,7 @@ private theorem isSalMov_facts {ins : Cdna3Instr} (h : isSalMov ins = true) :
   all_goals
     exact ⟨fun _ => rfl, rfl, rfl, fun _ _ => rfl, fun _ => rfl, fun _ _ => rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem pro_cfgInstrAt_lt {p q : Cdna3Program} {pro : List Cdna3Instr}
     (hq : q.blocks = prependEntry pro p.blocks) (hne : noEntryReentryBool p = true)
     (hpro : pro.all isSalMov = true) {idx : Nat} (hlt : idx < pro.length) :
@@ -616,6 +634,7 @@ private theorem pro_cfgInstrAt_lt {p q : Cdna3Program} {pro : List Cdna3Instr}
       refine ⟨pro[idx]'hlt, ?_, hget, hsal⟩
       simp [cfgInstrAt, hq, hp0, prependEntry, List.getElem?_append_left hlt, hget]
 
+omit [OpLean.Lang.HwFp] in
 private theorem pro_cfgInstrAt_ge {p q : Cdna3Program} {pro : List Cdna3Instr}
     (hq : q.blocks = prependEntry pro p.blocks) {pos : CfgPos}
     (hge : pos.1 = 0 → pro.length ≤ pos.2) :
@@ -656,11 +675,13 @@ private theorem pro_no_branch0 {p q : Cdna3Program} {pro : List Cdna3Instr}
         rw [hb] at hins
         exact hbr blk (List.mem_of_getElem? hb) ins (List.mem_of_getElem? hins)
 
+omit [OpLean.Lang.HwFp] in
 private theorem proPos_some_ge (n : Nat) {pos : CfgPos} (_hge : pos.1 = 0 → n ≤ pos.2) :
     proPos n (some pos) = some (if pos.1 = 0 then (0, pos.2 - n) else pos) := by
   obtain ⟨b, idx⟩ := pos
   cases b <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem pro_next_ge (pro : List Cdna3Instr) {pos : CfgPos}
     (hge : pos.1 = 0 → pro.length ≤ pos.2) :
     proRem pro (some (pos.1, pos.2 + 1)) = [] ∧
@@ -706,6 +727,7 @@ private theorem pro_cfgSucc_ge {p q : Cdna3Program} {pro : List Cdna3Instr}
       | true => simpa [cfgSucc] using pro_next_ge pro hge
   | _ => simpa [cfgSucc] using pro_next_ge pro hge
 
+omit [OpLean.Lang.HwFp] in
 private theorem pro_cfgFtNext_ge {p q : Cdna3Program} {pro : List Cdna3Instr}
     (hq : q.blocks = prependEntry pro p.blocks) (hne : noEntryReentryBool p = true)
     (pos : CfgPos) :
@@ -756,12 +778,14 @@ private theorem pro_cfgFtNext_ge {p q : Cdna3Program} {pro : List Cdna3Instr}
             exact (hnot0 qk hft).elim
         | succ _ => rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem projPro_wave_eq_of_ge {NW W : Nat} {pro : List Cdna3Instr}
     {s : InflightState NW W} {w : Fin NW}
     (hge : ∀ idx, s.pos w = some (0, idx) → pro.length ≤ idx) :
     (projPro pro s).wg.waves w = s.wg.waves w := by
   simp only [projPro, proRem_eq_nil hge, salMovSgprs]
 
+omit [OpLean.Lang.HwFp] in
 private theorem projPro_waveView_eq_of_ge {NW W : Nat} {pro : List Cdna3Instr}
     {s : InflightState NW W} {w : Fin NW}
     (hge : ∀ idx, s.pos w = some (0, idx) → pro.length ≤ idx) :
@@ -1351,6 +1375,9 @@ open OpLean.AMDGPU
 -- ===========================================================================
 -- 4. Generic In-Flight Theorems on `vk.emitted`
 -- ===========================================================================
+
+
+variable [OpLean.Lang.HwFp]
 
 /-- **Walk-certificate in-flight theorem for the emitted binary `vk.emitted`** (any wave size `W`). -/
 theorem inflightFt_emitted_of_walkCert_vk {NW W : Nat} (vk : VerifiedKernel)

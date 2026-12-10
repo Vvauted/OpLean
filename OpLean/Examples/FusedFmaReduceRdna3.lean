@@ -36,6 +36,8 @@ open OpLean.AMDGPU
 open OpLean.Lang
 open OpLean.Lang.SymbolicExec.BitVec
 
+variable [OpLean.Lang.HwFp]
+
 roof_kernel FusedFmaReduceRdna3 (G) where
   arch := "gfx1100"
   wavefront := 32
@@ -112,6 +114,7 @@ roof_kernel FusedFmaReduceRdna3 (G) where
 
 namespace FusedFmaReduceRdna3
 
+omit [OpLean.Lang.HwFp] in
 /-- Sound AMDGPU CFG scoreboard safety (`vmcnt`/`lgkmcnt`/`vscnt`) across `if_scalar` and butterfly loop. -/
 theorem sync_safe :
     GSyncTripleArch "gfx1100" emptyAbs FusedFmaReduceRdna3.body emptyAbs := by
@@ -124,16 +127,19 @@ theorem sync_safe :
   · roof_sync_loop emptyAbs
   · roof_sync
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified register, alignment, and conflict-free LDS swizzle safety (`gfx1100`). -/
 theorem layout_safe :
     GLayoutSafe FusedFmaReduceRdna3.body := by
   roof_layout using [FusedFmaReduceRdna3.kernel, FusedFmaReduceRdna3.body]
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified AMDHSA 40-byte kernarg ABI and `(128, 1, 1)` 4-wave workgroup metadata. -/
 theorem abi_valid :
     GAbiValid FusedFmaReduceRdna3.kernel := by
   roof_layout using [FusedFmaReduceRdna3.kernel]
 
+omit [OpLean.Lang.HwFp] in
 /-- Certified `16`-wave/SIMD occupancy (`vgpr := 16`, `sgpr := 16`, `agpr := 0`). -/
 theorem realizable_16waves :
     GRealizable FusedFmaReduceRdna3.kernel 16 := by
@@ -149,6 +155,7 @@ def costModel (env : String → Nat) : HardwareCost :=
     syncBarriers := 15
     span := 60 }
 
+omit [OpLean.Lang.HwFp] in
 theorem cost_bound (env : String → Nat) :
     GCostBound env FusedFmaReduceRdna3.body (costModel env) := by
   unfold costModel
@@ -172,6 +179,7 @@ theorem cost_bound (env : String → Nat) :
 def ctaOutAddrs64 (outPtr : BitVec 64) (wgX : Nat) (a : BitVec 64) : Prop :=
   ∃ idx : Fin 128, a = elemAddr64 outPtr wgX idx.val
 
+omit [OpLean.Lang.HwFp] in
 private lemma mod32_xor_lt (a b : Nat) : (a ^^^ b) % 32 = (a % 32) ^^^ (b % 32) := by
   apply Nat.eq_of_testBit_eq
   intro i
@@ -180,10 +188,12 @@ private lemma mod32_xor_lt (a b : Nat) : (a ^^^ b) % 32 = (a % 32) ^^^ (b % 32) 
     Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow]
   by_cases hi : i < 5 <;> simp [hi]
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_cancel_right {a b c : Nat} (h : a ^^^ c = b ^^^ c) : a = b := by
   have h1 := congrArg (· ^^^ c) h
   simpa [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero] using h1
 
+omit [OpLean.Lang.HwFp] in
 /-- Exact 32-bank LDS conflict freedom for both contiguous writes and butterfly-XOR reads. -/
 theorem lds_butterfly_conflict_free :
     ∀ (w : Fin 4) (k : Nat), k < 7 →
@@ -216,6 +226,7 @@ def bSum (f : Nat → Nat) : Nat → Nat → Nat
   | 0, t => f t
   | k + 1, t => bSum f k t + bSum f k (t ^^^ 2 ^ k)
 
+omit [OpLean.Lang.HwFp] in
 private lemma testBit_mul_two_pow_add (m y p i : Nat) (hy : y < 2 ^ p) :
     (m * 2 ^ p + y).testBit i = if i < p then y.testBit i else m.testBit (i - p) := by
   by_cases hi : i < p
@@ -237,6 +248,7 @@ private lemma testBit_mul_two_pow_add (m y p i : Nat) (hy : y < 2 ^ p) :
             rw [Nat.testBit_shiftRight, hi_eq]
       _ = m.testBit (i - p) := by rw [hsh]
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_two_pow_of_lt {t k : Nat} (ht : t < 2 ^ k) :
     t ^^^ 2 ^ k = 1 * 2 ^ k + t := by
   apply Nat.eq_of_testBit_eq
@@ -258,10 +270,12 @@ private lemma xor_two_pow_of_lt {t k : Nat} (ht : t < 2 ^ k) :
       rw [h1tb, decide_eq_false (Ne.symm hik)]
       rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_two_pow_add_of_lt {t k : Nat} (ht : t < 2 ^ k) :
     (1 * 2 ^ k + t) ^^^ 2 ^ k = t := by
   rw [← xor_two_pow_of_lt ht, Nat.xor_assoc, Nat.xor_self, Nat.xor_zero]
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_even_two_pow_add_of_lt {m t k : Nat} (ht : t < 2 ^ k) :
     ((2 * m) * 2 ^ k + t) ^^^ 2 ^ k = (2 * m + 1) * 2 ^ k + t := by
   apply Nat.eq_of_testBit_eq
@@ -284,14 +298,17 @@ private lemma xor_even_two_pow_add_of_lt {m t k : Nat} (ht : t < 2 ^ k) :
           show (2 * m + 1) / 2 = m by omega, show (2 * m) / 2 = m by omega]
       simp [decide_eq_false (Ne.symm hik), hdiv]
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_odd_two_pow_add_of_lt {m t k : Nat} (ht : t < 2 ^ k) :
     ((2 * m + 1) * 2 ^ k + t) ^^^ 2 ^ k = (2 * m) * 2 ^ k + t := by
   rw [← xor_even_two_pow_add_of_lt ht, Nat.xor_assoc, Nat.xor_self, Nat.xor_zero]
 
+omit [OpLean.Lang.HwFp] in
 private lemma mul_two_pow_succ_even (m k : Nat) :
     m * 2 ^ (k + 1) = (2 * m) * 2 ^ k := by
   rw [Nat.pow_succ', ← Nat.mul_assoc, Nat.mul_comm m 2]
 
+omit [OpLean.Lang.HwFp] in
 private lemma bSum_mul_two_pow_shift (f : Nat → Nat) (k m t : Nat) (ht : t < 2 ^ k) :
     bSum f k (m * 2 ^ k + t) = bSum (fun i => f (m * 2 ^ k + i)) k t := by
   induction k generalizing f m t with
@@ -321,6 +338,7 @@ private lemma bSum_mul_two_pow_shift (f : Nat → Nat) (k m t : Nat) (ht : t < 2
         rw [heq1, ih f (2 * m + 1) (t - 2 ^ k) hr, hx2, ih f (2 * m) (t - 2 ^ k) hr, hfn1, hfn2]
         conv_rhs => rw [hxr, ht_eq, ih (fun i => f (m * 2 ^ (k + 1) + i)) 1 (t - 2 ^ k) hr, Nat.one_mul, Nat.add_sub_cancel_left]
 
+omit [OpLean.Lang.HwFp] in
 private lemma range_sum_add (f : Nat → Nat) (m n : Nat) :
     (List.range (m + n)).foldl (fun s j => s + f j) 0 =
       (List.range m).foldl (fun s j => s + f j) 0 +
@@ -333,6 +351,7 @@ private lemma range_sum_add (f : Nat → Nat) (m n : Nat) :
         List.foldl_cons, List.foldl_nil, ih]
       omega
 
+omit [OpLean.Lang.HwFp] in
 theorem bSum_eq_range_sum (f : Nat → Nat) :
     ∀ (k t : Nat), t < 2 ^ k →
       bSum f k t = (List.range (2 ^ k)).foldl (fun s j => s + f j) 0
@@ -360,6 +379,7 @@ theorem bSum_eq_range_sum (f : Nat → Nat) :
           bSum_eq_range_sum (fun i => f (1 * 2 ^ k + i)) k (t - 2 ^ k) hr,
           Nat.add_comm, ← hsum_split]
 
+omit [OpLean.Lang.HwFp] in
 private lemma bSum_block_le_total (f : Nat → Nat) :
     ∀ k m t, k ≤ 7 → m * 2 ^ k < 128 → t < 2 ^ k →
       bSum f k (m * 2 ^ k + t) ≤ (List.range 128).foldl (fun s j => s + f j) 0 := by
@@ -394,6 +414,7 @@ private lemma bSum_block_le_total (f : Nat → Nat) :
   have h2 := range_sum_add f (m * 2 ^ k) (2 ^ k)
   omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma bSum_le_total (f : Nat → Nat) (k t : Nat) (hk : k ≤ 7) (ht : t < 128) :
     bSum f k t ≤ (List.range 128).foldl (fun s j => s + f j) 0 := by
   have hp : 0 < 2 ^ k := Nat.pow_pos (by omega)
@@ -405,44 +426,53 @@ private lemma bSum_le_total (f : Nat → Nat) (k t : Nat) (hk : k ≤ 7) (ht : t
   rw [← heq]
   exact bSum_block_le_total f k (t / 2 ^ k) (t % 2 ^ k) hk (by omega) (Nat.mod_lt t hp)
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl7 (x : Nat) (hx : 128 * x < 2 ^ 32) :
     BitVec.ofNat 32 x <<< 7 = BitVec.ofNat 32 (128 * x) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl2_elem (base idx : Nat) (h : 4 * (base + idx) < 2 ^ 32) :
     ((BitVec.ofNat 32 base + BitVec.ofNat 32 idx) <<< ((2#32).toNat % 32)) =
       BitVec.ofNat 32 (4 * (base + idx)) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl2_elem_to64 (base idx : Nat) (h : 4 * (base + idx) < 2 ^ 32) :
     ((BitVec.ofNat 32 base + BitVec.ofNat 32 idx) <<< ((2#32).toNat % 32)).zeroExtend 64 =
       BitVec.ofNat 64 (4 * (base + idx)) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_movk_f32_one :
     16256#32 <<< 16 = natToF32Bits 1 := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl2_tid (t : Nat) (ht : 4 * t < 2 ^ 32) :
     BitVec.ofNat 32 t <<< ((2#32).toNat % 32) = BitVec.ofNat 32 (4 * t) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl2_tid_toNat (t : Nat) (ht : 4 * t < 2 ^ 32) :
     (BitVec.ofNat 32 t <<< ((2#32).toNat % 32)).toNat = 4 * t := by
   rw [bv32_shl2_tid t ht, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ht]
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_xor_comm_pow2 (k : Nat) (t : Nat) (hk : k < 7) (ht : t < 128) :
     (BitVec.ofNat 32 (2 ^ k) ^^^ BitVec.ofNat 32 t) = BitVec.ofNat 32 (t ^^^ 2 ^ k) := by
   have h1 : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
   rw [BitVec.xor_comm]
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl2_xor (k t : Nat) (hk : k < 7) (ht : t < 128) :
     (BitVec.ofNat 32 (t ^^^ 2 ^ k) <<< ((2#32).toNat % 32)).toNat = 4 * (t ^^^ 2 ^ k) := by
   have h1 : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
   have hx : t ^^^ 2 ^ k < 128 := Nat.xor_lt_two_pow (n := 7) ht h1
   exact bv32_shl2_tid_toNat (t ^^^ 2 ^ k) (by omega)
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl1_pow2 (k : Nat) (hk : k < 7) :
     BitVec.ofNat 32 (2 ^ k) <<< ((1#32).toNat % 32) = BitVec.ofNat 32 (2 ^ (k + 1)) := by
   have h1 : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
@@ -450,6 +480,7 @@ private lemma bv32_shl1_pow2 (k : Nat) (hk : k < 7) :
   rw [h2]
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b = c := by
   apply BitVec.eq_of_toNat_eq
   have h1 := congrArg BitVec.toNat h
@@ -457,6 +488,7 @@ private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b =
   have ha := a.isLt; have hb := b.isLt; have hc := c.isLt
   omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma elemAddr64_inj (outPtr : BitVec 64) (wgX : Nat) (hbound : 4 * (wgX * 128 + 128) < 2 ^ 32) :
     ∀ i₁ i₂ : Fin 128, elemAddr64 outPtr wgX i₁.val = elemAddr64 outPtr wgX i₂.val → i₁ = i₂ := by
   intro i₁ i₂ heq
@@ -518,6 +550,7 @@ structure WaveButterflyMidInv (outPtr : BitVec 64) (wgX : Nat) (val0 : Nat → N
 private def ownedWaveLds (w : Fin 4) (a : Nat) : Prop :=
   ∃ l : Fin 32, a = 4 * (w.val * 32 + l.val)
 
+omit [OpLean.Lang.HwFp] in
 private lemma ownedWaveLds_disj :
     ∀ w₁ w₂ : Fin 4, ∀ a, w₁ ≠ w₂ → ownedWaveLds w₁ a → ¬ ownedWaveLds w₂ a := by
   rintro w₁ w₂ a hne ⟨l₁, rfl⟩ ⟨l₂, heq⟩
@@ -527,6 +560,7 @@ private lemma ownedWaveLds_disj :
 private def ownedWaveHbm (outPtr : BitVec 64) (wgX : Nat) (w : Fin 4) (a : BitVec 64) : Prop :=
   ∃ l : Fin 32, a = elemAddr64 outPtr wgX (w.val * 32 + l.val)
 
+omit [OpLean.Lang.HwFp] in
 private lemma ownedWaveHbm_disj (outPtr : BitVec 64) (wgX : Nat)
     (hbound : 4 * (wgX * 128 + 128) < 2 ^ 32) :
     ∀ w₁ w₂ : Fin 4, ∀ a, w₁ ≠ w₂ →
@@ -608,8 +642,8 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
           natToF32Bits (cAt (w.val * 32 + l.val)) := fun l =>
       hC ⟨w.val * 32 + l.val, by have := l.isLt; omega⟩
     have hFma : ∀ l : Fin 32,
-        f32Add (f32Mul (natToF32Bits (aAt (w.val * 32 + l.val)))
-            (natToF32Bits (bAt (w.val * 32 + l.val))))
+        f32Fma (natToF32Bits (aAt (w.val * 32 + l.val)))
+            (natToF32Bits (bAt (w.val * 32 + l.val)))
           (natToF32Bits (cAt (w.val * 32 + l.val))) =
           natToF32Bits (val0 (w.val * 32 + l.val)) := by
       intro l
@@ -766,8 +800,8 @@ theorem fusedFmaReduce_rdna3_wg_refines_hbm
               have h2k : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
               exact hB.lds_vals _ (Nat.xor_lt_two_pow (n := 7) (by omega) h2k)
             have hFmaStep : ∀ l : Fin 32,
-                f32Add (f32Mul (natToF32Bits (bSum val0 k ((w.val * 32 + l.val) ^^^ 2 ^ k)))
-                    (natToF32Bits 1))
+                f32Fma (natToF32Bits (bSum val0 k ((w.val * 32 + l.val) ^^^ 2 ^ k)))
+                    (natToF32Bits 1)
                   (natToF32Bits (bSum val0 k (w.val * 32 + l.val))) =
                   natToF32Bits (bSum val0 (k + 1) (w.val * 32 + l.val)) := by
               intro l
@@ -1049,12 +1083,14 @@ def verified : VerifiedKernel where
   costSpec := costModel
   costProof := cost_bound
   SpecProp := _
-  specProof := fusedFmaReduce_rdna3_wg_refines_hbm
+  specProof := @fusedFmaReduce_rdna3_wg_refines_hbm
 
+omit [OpLean.Lang.HwFp] in
 /-- Machine-checked corollary: `verified.compiled` CFG is hazard-free (`CfgSafe`). -/
 theorem compiled_cfgSafe : CfgSafe verified.compiled.toSbCfg :=
   verified.compiled_cfgSafe
 
+omit [OpLean.Lang.HwFp] in
 /-- Machine-checked corollary: `verified.compiledOptimized` (after verified fallthrough
 elision) is hazard-free (`CfgSafe`). -/
 theorem compiledOptimized_cfgSafe : CfgSafe verified.compiledOptimized.toSbCfg :=

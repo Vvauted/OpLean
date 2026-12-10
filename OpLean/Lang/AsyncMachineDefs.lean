@@ -29,6 +29,8 @@ footprints depend on the acting wave's private state. This file sets up the mach
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 /-- A shared-memory footprint: LDS and global-memory (HBM) addresses read and written. -/
 structure MemFp where
   ldsR : Nat → Prop

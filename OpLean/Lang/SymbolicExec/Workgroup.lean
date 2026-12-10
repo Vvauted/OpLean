@@ -35,6 +35,8 @@ Zero-Mathlib tactic suite for composing multi-wave `BvWorkgroupState NW W` and `
 
 namespace OpLean.Lang
 
+variable [HwFp]
+
 /-- Multi-phase state-chain peeler separating cross-field `rfl` lemmas, `_v` WMMA rules,
 general `updWmma` rules (`decide` + `omega`), and ranged VGPR/SGPR `omega` rules. -/
 macro "roof_bv_peel" : tactic =>
@@ -195,12 +197,13 @@ meta partial def stepWgGoal (g : MVarId) : TacticM Unit := g.withContext do
     if exArgs.size == 2 then
       if let .lam bName bTy bBody bBi := exArgs[1]! then
         if let some (p, q) := bBody.and? then
-          if p.isAppOfArity ``OpLean.Lang.BvWgExec 5 then
+          if p.isAppOfArity ``OpLean.Lang.BvWgExec 6 then
             let pArgs := p.getAppArgs
-            let nw := pArgs[0]!
-            let w := pArgs[1]!
-            let prog := pArgs[2]!
-            let st0 := pArgs[3]!
+            let inst := pArgs[0]!
+            let nw := pArgs[1]!
+            let w := pArgs[2]!
+            let prog := pArgs[3]!
+            let st0 := pArgs[4]!
             let prog' ←
               if prog.isAppOfArity ``OpLean.Lang.compileKernel 1 then
                 pure prog
@@ -215,20 +218,20 @@ meta partial def stepWgGoal (g : MVarId) : TacticM Unit := g.withContext do
             let kBody := mkApp (mkConst ``OpLean.Lang.GKernel.body) k
             let kLen := mkApp (mkConst ``OpLean.Lang.compileStmtLen) kBody
             let hwpTy ← mkAppOptM ``OpLean.Lang.RoofWgWP
-              #[some nw, some w, some prog', some (mkNatLit 0), some kLen, some kBody, some st0, some qLam]
+              #[some inst, some nw, some w, some prog', some (mkNatLit 0), some kLen, some kBody, some st0, some qLam]
             let gNext ← mkFreshExprSyntheticOpaqueMVar hwpTy (← g.getTag)
             let pf ← mkAppOptM ``OpLean.Lang.roofWgWP_init
-              #[some nw, some w, some k, some st0, some qLam, some gNext]
+              #[some inst, some nw, some w, some k, some st0, some qLam, some gNext]
             g.assign pf
             stepWgGoal gNext.mvarId!
             return
   let tgt := tgt.consumeMData
-  unless tgt.isAppOfArity ``OpLean.Lang.RoofWgWP 8 do
+  unless tgt.isAppOfArity ``OpLean.Lang.RoofWgWP 9 do
     return
   let args := tgt.getAppArgs
-  let s ← whnf args[5]!
+  let s ← whnf args[6]!
   let s := s.consumeMData
-  let tgt' := mkAppN tgt.getAppFn (args.set! 5 s)
+  let tgt' := mkAppN tgt.getAppFn (args.set! 6 s)
   let g ← g.replaceTargetDefEq tgt'
   setGoals [g]
   let some sName := s.getAppFn.constName? | return

@@ -30,6 +30,9 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 /-- Rewrites the LDS snapshot of a fragment load issued after LDS writes that leave the `4096`-byte
 stage region `[off, off + 4096)` it reads from untouched. -/
 lemma wgFrag_norm_region {off : Nat} {sliceFn : Fin 8 → Nat} {lds0 : Nat → BitVec 32}
@@ -109,6 +112,7 @@ lemma abl1DeepStageBody_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemT
   · intro w; rename_i st1 _ _ _ _; rw [show st1.wgX = wgX by wg_meta, congrArg BitVec.toNat (by wg_meta : st1.u32s 0 = st0.u32s 0), hU320, show st1.loopIters 0 = BitVec.ofNat 32 i by wg_meta, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hiLt]; exact ctx.boundB' w _ hkLoadLe
   · intro w; rw [hWgY, hU320, hIter, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hiLt]; exact ctx.boundA' w _ hkLoadLe
 
+omit [OpLean.Lang.HwFp] in
 private lemma collectPipelinedLoopLims_abl1Deep (name : String) (hoist : Option MatrixAddrHoistSpec)
     (u32s : Nat → BitVec 32) :
     (collectPipelinedLoopLims (mkGemm128Ablation1DeepHK name hoist).u32Params u32s

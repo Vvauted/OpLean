@@ -49,6 +49,8 @@ open OpLean.Lang
 open OpLean.High
 open OpLean.High.Examples
 
+attribute [local instance] refFp
+
 private def assertTrue (cond : Bool) (msg : String) : IO Unit := do
   if !cond then
     throw (IO.userError s!"Assertion failed: {msg}")
@@ -463,6 +465,20 @@ private def testIeee754Bf16F32Semantics (_repoRoot : System.FilePath) : IO Unit 
   assertEq dotCancel 0x3f400000#32 "wmma 16x16x16 alternating +/- cancellation + 0.75"
   assertEq (f32Sub 0x40100000#32 0x3fc00000#32) 0x3f400000#32 "f32Sub 2.25 - 1.5 = 0.75"
   assertEq (f32Max 0xbf800000#32 0x3f800000#32) 0x3f800000#32 "f32Max(-1.0, 1.0) = 1.0"
+  -- IEEE_MODE sNaN quieting vs qNaN propagation in v_max_f32:
+  assertTrue (f32IsSNan 0x7f800001#32) "0x7f800001 is sNaN"
+  assertTrue (!(f32IsSNan 0x7fc00001#32)) "0x7fc00001 is qNaN"
+  assertEq (f32Max 0x7f800001#32 0x3f800000#32) 0x7fc00001#32 "f32Max quiets first-arg sNaN"
+  assertEq (f32Max 0x3f800000#32 0x7f800005#32) 0x7fc00005#32 "f32Max quiets second-arg sNaN"
+  assertEq (f32Max 0x7fc00000#32 0x3f800000#32) 0x3f800000#32 "f32Max(qNaN, 1.0) = 1.0"
+  assertEq (f32Max 0x3f800000#32 0x7fc00000#32) 0x3f800000#32 "f32Max(1.0, qNaN) = 1.0"
+  -- Single-rounding IEEE-754 f32Fma vs doubly-rounded f32Add(f32Mul):
+  -- a = b = 1 + 2^-12 (0x3f800800), c = -(1 + 2^-11) (0xbf801000):
+  -- exact a*b + c = 2^-24 (0x33800000), while double rounding flushes a*b to 1 + 2^-11 -> 0.0!
+  let fmaA := 0x3f800800#32
+  let fmaC := 0xbf801000#32
+  assertEq (f32Add (f32Mul fmaA fmaA) fmaC) 0x00000000#32 "doubly-rounded mul+add loses 2^-24"
+  assertEq (f32Fma fmaA fmaA fmaC) 0x33800000#32 "single-rounded f32Fma preserves exact 2^-24"
   assertEq (f32Rcp (natToF32Bits 1)) (natToF32Bits 1) "f32Rcp 1.0 = 1.0"
   assertEq (f32Rcp (natToF32Bits 4)) 0x3e800000#32 "f32Rcp 4.0 = 0.25"
   assertEq (f32Exp2 0#32) (natToF32Bits 1) "f32Exp2 0.0 = 1.0"

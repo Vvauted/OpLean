@@ -21,32 +21,42 @@ namespace OpLean.High
 
 open OpLean.Lang
 
+
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 16384 in
 theorem multiWaveWmmaGemm128ReluRdna3_encode_ok :
     checkProgramEncodeBool multiWaveWmmaGemm128ReluRdna3Verified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm128ReluRdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert multiWaveWmmaGemm128ReluRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound multiWaveWmmaGemm128ReluRdna3Verified noteBytes
     multiWaveWmmaGemm128ReluRdna3_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 16384 in
 theorem multiWaveWmmaGemm128ReluRdna3_opt_encode_ok :
     checkProgramEncodeBool multiWaveWmmaGemm128ReluRdna3Verified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm128ReluRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized multiWaveWmmaGemm128ReluRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound_opt multiWaveWmmaGemm128ReluRdna3Verified noteBytes
     multiWaveWmmaGemm128ReluRdna3_opt_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm128ReluRdna3_barrier_discipline_ok :
     multiWaveWmmaGemm128ReluRdna3HK.body.checkBarrierDiscipline = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm128ReluRdna3_smem_layout_safe :
     SmemLayoutSafe multiWaveWmmaGemm128ReluRdna3HK.smemTiles 8 multiWaveWmmaGemm128ReluRdna3HK.body = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm128ReluRdna3_hbm_epoch_safe :
     multiWaveWmmaGemm128ReluRdna3HK.body.checkSameEpochHbmSafe = true := by decide
 

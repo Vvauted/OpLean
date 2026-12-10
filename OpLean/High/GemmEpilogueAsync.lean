@@ -39,6 +39,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 set_option maxHeartbeats 800000 in
 /-- Generic free-running-wave theorem for a hoisted `128×128` GEMM kernel with an element-wise
 epilogue `f`, from `HKernel.asyncCheck`, its store sites, and its `StrongIR` judgment. -/
@@ -95,11 +97,13 @@ theorem gemm128Epilogue_async_refines_hbm_bv {hk : HKernel}
 -- 1. `multiWaveWmmaGemm128ReluRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ReluRdna3_asyncCheck :
     multiWaveWmmaGemm128ReluRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128ReluRdna3HK` are among those of the plain two-deep kernel. -/
@@ -155,11 +159,13 @@ theorem multiWaveWmmaGemm128ReluRdna3_async_refines_hbm_bv
 -- 2. `multiWaveWmmaGemm128ScaleRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ScaleRdna3_asyncCheck :
     multiWaveWmmaGemm128ScaleRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128ScaleRdna3HK` are among those of the plain two-deep kernel. -/
@@ -215,11 +221,13 @@ theorem multiWaveWmmaGemm128ScaleRdna3_async_refines_hbm_bv
 -- 3. `multiWaveWmmaGemm128BiasAddRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128BiasAddRdna3_asyncCheck :
     multiWaveWmmaGemm128BiasAddRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128BiasAddRdna3HK` are among those of the plain two-deep kernel. -/
@@ -273,11 +281,13 @@ theorem multiWaveWmmaGemm128BiasAddRdna3_async_refines_hbm_bv
 -- 4. `multiWaveWmmaGemm128ScaleReluRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ScaleReluRdna3_asyncCheck :
     multiWaveWmmaGemm128ScaleReluRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128ScaleReluRdna3HK` are among those of the plain two-deep kernel. -/
@@ -333,11 +343,13 @@ theorem multiWaveWmmaGemm128ScaleReluRdna3_async_refines_hbm_bv
 -- 5. `multiWaveWmmaGemm128AffineRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128AffineRdna3_asyncCheck :
     multiWaveWmmaGemm128AffineRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128AffineRdna3HK` are among those of the plain two-deep kernel. -/
@@ -391,11 +403,13 @@ theorem multiWaveWmmaGemm128AffineRdna3_async_refines_hbm_bv
 -- 6. `multiWaveWmmaGemm128AffineReluRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128AffineReluRdna3_asyncCheck :
     multiWaveWmmaGemm128AffineReluRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128AffineReluRdna3HK` are among those of the plain two-deep kernel. -/
@@ -451,11 +465,13 @@ theorem multiWaveWmmaGemm128AffineReluRdna3_async_refines_hbm_bv
 -- 7. `multiWaveWmmaGemm128Exp2Rdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128Exp2Rdna3_asyncCheck :
     multiWaveWmmaGemm128Exp2Rdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128Exp2Rdna3HK` are among those of the plain two-deep kernel. -/
@@ -509,11 +525,13 @@ theorem multiWaveWmmaGemm128Exp2Rdna3_async_refines_hbm_bv
 -- 8. `multiWaveWmmaGemm128SquareRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128SquareRdna3_asyncCheck :
     multiWaveWmmaGemm128SquareRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128SquareRdna3HK` are among those of the plain two-deep kernel. -/
@@ -569,11 +587,13 @@ theorem multiWaveWmmaGemm128SquareRdna3_async_refines_hbm_bv
 -- 9. `multiWaveWmmaGemm128ClampLowRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ClampLowRdna3_asyncCheck :
     multiWaveWmmaGemm128ClampLowRdna3HK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 /-- The store sites of `multiWaveWmmaGemm128ClampLowRdna3HK` are among those of the plain two-deep kernel. -/

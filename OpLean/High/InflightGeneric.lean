@@ -50,6 +50,8 @@ The kernel-independent part of the in-flight theorems, over any compiled `GKerne
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. In-Flight Semantics with Sequential-PC Fallthrough
 -- ===========================================================================
@@ -128,6 +130,7 @@ def InflightFtRun {NW W : Nat} (prog : Cdna3Program) (st₀ stF : BvWorkgroupSta
 def InflightState.Good {NW W : Nat} (prog : Cdna3Program) (s : InflightState NW W) : Prop :=
   ∀ w p, s.pos w = some p → CfgGoodPos prog p
 
+omit [OpLean.Lang.HwFp] in
 theorem inflightState_good_upd {NW W : Nat} {prog : Cdna3Program} {s : InflightState NW W}
     (hG : s.Good prog) {w : Fin NW} {x : Option CfgPos} (hx : ∀ p, x = some p → CfgGoodPos prog p) :
     ∀ u p, updWave s.pos w x u = some p → CfgGoodPos prog p := by
@@ -233,6 +236,9 @@ open OpLean.AMDGPU
 -- 2. The Lock-Step Walk of a Compiled Kernel
 -- ===========================================================================
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- For a compiled kernel whose body writes the condition flag only through compiled loop headers
 and has a structured trace `tr` race free along its lock-step run, the lock-step walk of the CFG
 from `(0, 0)` is race free along its lock-step run and ends in `MProg.lockRun tr st₀`. -/
@@ -289,6 +295,9 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- WGP-mode coherence of a program: the linear-time `wgpTailCheck`, or else the fixpoint checker
 `wgpCheck` (affordable on small programs; `wgpTailCheck` rejects every program with a barrier or a
 backward branch past the first global store). Either is sound for every lock-step walk
@@ -303,6 +312,7 @@ theorem wgpOk_sound {NW W : Nat} {prog : Cdna3Program} (hc : wgpOk prog = true)
   · exact wgpTailCheck_sound h hw
   · exact wgpCheck_sound h hw
 
+omit [OpLean.Lang.HwFp] in
 theorem wgpOk_of_tail {prog : Cdna3Program} (h : wgpTailCheck prog = true) : wgpOk prog = true := by
   simp [wgpOk, h]
 
@@ -347,6 +357,7 @@ structure GKernel.InflightFacts (k : GKernel) (NW W : Nat) : Prop where
   launch : k.wavefrontSize = W ∧ NW * W = k.abi.reqdWorkgroupSize.1 ∧
     k.abi.reqdWorkgroupSize.2 = (1, 1)
 
+omit [OpLean.Lang.HwFp] in
 theorem GKernel.inflightCheck_sound {k : GKernel} {NW W : Nat}
     (h : k.inflightCheck NW W = true) : k.InflightFacts NW W := by
   unfold GKernel.inflightCheck GKernel.launchOk at h
@@ -354,6 +365,7 @@ theorem GKernel.inflightCheck_sound {k : GKernel} {NW W : Nat}
   obtain ⟨⟨⟨⟨⟨hNW, hC⟩, hP⟩, hW⟩, hX⟩, hL⟩ := h
   exact ⟨hNW, hC, hP, hW, hX, hL⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- `GKernel.inflightCheck` fixes the launch: the kernel's wave size is `W` and its required
 workgroup size is `(NW * W, 1, 1)`. -/
 theorem GKernel.inflightCheck_launch {k : GKernel} {NW W : Nat}
@@ -362,6 +374,7 @@ theorem GKernel.inflightCheck_launch {k : GKernel} {NW W : Nat}
   obtain ⟨hW, h1, h2⟩ := (GKernel.inflightCheck_sound h).launch
   exact ⟨hW, Prod.ext h1.symm h2⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Assemble `GKernel.inflightCheck` for any number of waves from `wgpOk` and `crossOk`. -/
 theorem GKernel.inflightCheck_of {k : GKernel} {NW W : Nat} (hNW : 0 < NW)
     (hC : (compileKernel k).ctrlPure = true)
@@ -373,6 +386,7 @@ theorem GKernel.inflightCheck_of {k : GKernel} {NW W : Nat} (hNW : 0 < NW)
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq]
   exact ⟨⟨⟨⟨⟨hNW, hC⟩, hP⟩, hW⟩, Or.inr ⟨hG, hX⟩⟩, hL⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Assemble `GKernel.inflightCheck` for one wave (no `wgpOk`, no `crossOk`). -/
 theorem GKernel.inflightCheck_one_of {k : GKernel} {W : Nat}
     (hC : (compileKernel k).ctrlPure = true)
@@ -398,6 +412,10 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 /-- With one wave every trace is race free along its lock-step run (there is no pair of distinct
 waves). -/
 theorem drfAlongLockstep_one {W : Nat} (tr : MProg W) (st : BvWorkgroupState 1 W) :
@@ -417,6 +435,7 @@ theorem lockTraceCert_one {W : Nat} {k : GKernel} {st₀ : BvWorkgroupState 1 W}
     (hP : P (MProg.lockRun tr st₀)) : LockTraceCert k st₀ P :=
   ⟨tr, hT, drfAlongLockstep_one tr st₀, hP⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- The ABI initial workgroup state is control-uniform (every wave starts with the same scalar
 registers and condition flag). -/
 theorem ctrlUniform_abiInit (NW W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
@@ -552,6 +571,7 @@ theorem lockTraceCert_of_asyncCheck {hk : HKernel} {NW : Nat} (hC : hk.asyncChec
     lowerHKernel_lockTrace_of_check hC ptrs u32s wgX wgY hBounds kernarg hka hbmInit wgZ hExecWP
   exact ⟨tr, hT, hD, hstF, hH, hL, hQ⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- The matrix well-formedness check pins the architecture and the launch: `gfx1100` and
 `blockDim = (NW * 32, 1, 1)`. -/
 theorem HKernel.wfForWgMatrixRefinement_launch {hk : HKernel} {NW : Nat}
@@ -561,6 +581,7 @@ theorem HKernel.wfForWgMatrixRefinement_launch {hk : HKernel} {NW : Nat}
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   exact ⟨h.1.1.1.1.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.2⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- A `gfx1100` high-level kernel with `blockDim = (NW * 32, 1, 1)` lowers to a kernel whose
 launch is `NW` Wave32s. -/
 theorem lowerHKernel_launchOk {hk : HKernel} {NW : Nat} (hA : hk.arch = "gfx1100")
@@ -576,6 +597,7 @@ theorem lowerHKernel_launchOk {hk : HKernel} {NW : Nat} (hA : hk.arch = "gfx1100
   rw [hWs, hR]
   simp
 
+omit [OpLean.Lang.HwFp] in
 /-- `HKernel.cfgAsyncCheck` with `progInflightWf`, `wgpTailCheck` and `crossCheck` of the compiled
 program gives `GKernel.inflightCheck` of the lowered kernel, for its launch of `NW` Wave32s. -/
 theorem HKernel.cfgAsyncCheck_gkernelInflightCheck {hk : HKernel} {NW : Nat}

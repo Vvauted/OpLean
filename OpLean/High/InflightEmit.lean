@@ -28,6 +28,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 /-- **`HKernel.inflightCheck` → `vk.emitted` in-flight theorem.** -/
 theorem lowerHKernel_emitted_inflightFt_of_check {hk : HKernel} {NW : Nat}
     (vk : VerifiedKernel) (hVk : vk.kernel = lowerHKernel hk)

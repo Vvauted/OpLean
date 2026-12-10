@@ -31,6 +31,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
 -- ---------------------------------------------------------------------------
 -- 17. tailVecAddU32Rdna3
 -- ---------------------------------------------------------------------------
@@ -50,11 +52,13 @@ def tailVecAddU32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 2) .add [.vec 0, .vec 1] 1) <|
            (.storeTileTail (.vec 2) 2 0 32)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailVecAddU32Rdna3_wf : tailVecAddU32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def tailVecAddU32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost tailVecAddU32Rdna3HK (fun _ => m)).hbmTotalElems) (fun _ => 1)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailVecAddU32Rdna3_complexity_spec : tailVecAddU32Rdna3Prop := by
   refine ⟨96, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, tailVecAddU32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -112,6 +116,7 @@ theorem tailVecAddU32Rdna3_bv_refines_hbm
   exact ⟨stF, hBv, fun l hlt => by simpa [hmHbm, Q, N] using hQ.1 l hlt,
     fun a hoob => by simpa [hmHbm, Q, N] using hQ.2 a hoob⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem tailVecAddU32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized tailVecAddU32Rdna3Verified noteBytes) :=
@@ -137,11 +142,13 @@ def tailFmaAxpyFp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 3) .fma [.vec 0, .vec 1, .vec 2] 1) <|
            (.storeTileTail (.vec 3) 3 0 32)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailFmaAxpyFp32Rdna3_wf : tailFmaAxpyFp32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def tailFmaAxpyFp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost tailFmaAxpyFp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun _ => 1)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailFmaAxpyFp32Rdna3_complexity_spec : tailFmaAxpyFp32Rdna3Prop := by
   refine ⟨128, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, tailFmaAxpyFp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -165,8 +172,8 @@ theorem tailFmaAxpyFp32Rdna3_bv_refines_hbm
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
         stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) =
-          f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
-                         (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val)))
+          f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
+                         (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val))
                  (hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val))) ∧
       (∀ a : BitVec 64,
         (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
@@ -176,8 +183,8 @@ theorem tailFmaAxpyFp32Rdna3_bv_refines_hbm
   let Q : HWaveState 32 → Prop := fun hst =>
     (∀ l : Fin 32, wgX * 32 + l.val < N →
       hst.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) =
-        f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
-                       (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val)))
+        f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
+                       (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val))
                (hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val))) ∧
     (∀ a : BitVec 64, (∀ l : Fin 32, wgX * 32 + l.val < N → a ≠ hElemAddr64 (ptrs 3) wgX 32 0 l.val) →
       hst.hbm a = hbmInit a)
@@ -201,6 +208,7 @@ theorem tailFmaAxpyFp32Rdna3_bv_refines_hbm
   exact ⟨stF, hBv, fun l hlt => by simpa [hmHbm, Q, N] using hQ.1 l hlt,
     fun a hoob => by simpa [hmHbm, Q, N] using hQ.2 a hoob⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem tailFmaAxpyFp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized tailFmaAxpyFp32Rdna3Verified noteBytes) :=
@@ -227,11 +235,13 @@ def tailBiasReluFp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 4) .fmax [.vec 3, .vec 2] 1) <|
            (.storeTileTail (.vec 4) 3 0 32)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailBiasReluFp32Rdna3_wf : tailBiasReluFp32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def tailBiasReluFp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost tailBiasReluFp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun _ => 1)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailBiasReluFp32Rdna3_complexity_spec : tailBiasReluFp32Rdna3Prop := by
   refine ⟨128, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, tailBiasReluFp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -291,6 +301,7 @@ theorem tailBiasReluFp32Rdna3_bv_refines_hbm
   exact ⟨stF, hBv, fun l hlt => by simpa [hmHbm, Q, N] using hQ.1 l hlt,
     fun a hoob => by simpa [hmHbm, Q, N] using hQ.2 a hoob⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem tailBiasReluFp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized tailBiasReluFp32Rdna3Verified noteBytes) :=
@@ -316,11 +327,13 @@ def tailDotReduceU32Rdna3HK : HKernel where
       .seq (.tileReduce (.vec 3) (.vec 2) .sumU32 1 5) <|
            (.storeTileTail (.vec 3) 2 0 32)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailDotReduceU32Rdna3_wf : tailDotReduceU32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def tailDotReduceU32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost tailDotReduceU32Rdna3HK (fun _ => m)).hbmTotalElems) (fun _ => 1)
 
+omit [OpLean.Lang.HwFp] in
 theorem tailDotReduceU32Rdna3_complexity_spec : tailDotReduceU32Rdna3Prop := by
   refine ⟨96, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, tailDotReduceU32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -394,6 +407,7 @@ theorem tailDotReduceU32Rdna3_bv_refines_hbm
   exact ⟨stF, hBv, fun l hlt => by simpa [hmHbm, Q, prodNat, N] using hQ.1 l hlt,
     fun a hoob => by simpa [hmHbm, Q, N] using hQ.2 a hoob⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem tailDotReduceU32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized tailDotReduceU32Rdna3Verified noteBytes) :=
@@ -415,11 +429,13 @@ def condAddOrMulU32Rdna3HK : HKernel where
       .seq (.condBranch "mode_branch" 0 (.tileMap (.vec 2) .add [.vec 0, .vec 1] 1) (.tileMap (.vec 2) .mul [.vec 0, .vec 1] 1)) <|
            (.storeTile (.vec 2) 2 32 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem condAddOrMulU32Rdna3_wf : condAddOrMulU32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def condAddOrMulU32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost condAddOrMulU32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem condAddOrMulU32Rdna3_complexity_spec : condAddOrMulU32Rdna3Prop := by
   refine ⟨96, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, condAddOrMulU32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -470,6 +486,7 @@ theorem condAddOrMulU32Rdna3_bv_refines_hbm
       rfl (by decide) ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hCfg, fun l => by simpa [hmHbm] using hQ l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem condAddOrMulU32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized condAddOrMulU32Rdna3Verified noteBytes) :=
@@ -491,11 +508,13 @@ def condFaddOrFsubFp32Rdna3HK : HKernel where
       .seq (.condBranch "mode_branch" 0 (.tileMap (.vec 2) .fadd [.vec 0, .vec 1] 1) (.tileMap (.vec 2) .fsub [.vec 0, .vec 1] 1)) <|
            (.storeTile (.vec 2) 2 32 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem condFaddOrFsubFp32Rdna3_wf : condFaddOrFsubFp32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def condFaddOrFsubFp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost condFaddOrFsubFp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem condFaddOrFsubFp32Rdna3_complexity_spec : condFaddOrFsubFp32Rdna3Prop := by
   refine ⟨96, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, condFaddOrFsubFp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -546,6 +565,7 @@ theorem condFaddOrFsubFp32Rdna3_bv_refines_hbm
       rfl (by decide) ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hCfg, fun l => by simpa [hmHbm] using hQ l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem condFaddOrFsubFp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized condFaddOrFsubFp32Rdna3Verified noteBytes) :=
@@ -568,11 +588,13 @@ def condFmaOrFmulFp32Rdna3HK : HKernel where
       .seq (.condBranch "mode_branch" 0 (.tileMap (.vec 3) .fma [.vec 0, .vec 1, .vec 2] 1) (.tileMap (.vec 3) .fmul [.vec 0, .vec 1] 1)) <|
            (.storeTile (.vec 3) 3 32 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem condFmaOrFmulFp32Rdna3_wf : condFmaOrFmulFp32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def condFmaOrFmulFp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost condFmaOrFmulFp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem condFmaOrFmulFp32Rdna3_complexity_spec : condFmaOrFmulFp32Rdna3Prop := by
   refine ⟨128, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, condFmaOrFmulFp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -594,10 +616,10 @@ theorem condFmaOrFmulFp32Rdna3_bv_refines_hbm
         (abiInitBvWaveState 32 condFmaOrFmulFp32Rdna3Verified.kernel.abi hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       ∀ l : Fin 32,
-        stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Add (f32Mul x w) b else f32Mul x w) := by
+        stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Fma x w b else f32Mul x w) := by
   have hCta32 : condFmaOrFmulFp32Rdna3HK.ctaThreads = 32 := rfl
   let Q : HWaveState 32 → Prop := fun st =>
-    ∀ l : Fin 32, st.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Add (f32Mul x w) b else f32Mul x w)
+    ∀ l : Fin 32, st.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Fma x w b else f32Mul x w)
   have hExec : HExecWP condFmaOrFmulFp32Rdna3HK 0 condFmaOrFmulFp32Rdna3HK.body
       { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, ptrs := ptrs, u32s := u32s,
         tregs := fun _ _ => 0#32 } Q := by
@@ -623,6 +645,7 @@ theorem condFmaOrFmulFp32Rdna3_bv_refines_hbm
       rfl (by decide) ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hCfg, fun l => by simpa [hmHbm] using hQ l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem condFmaOrFmulFp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized condFmaOrFmulFp32Rdna3Verified noteBytes) :=
@@ -644,11 +667,13 @@ def condReluOrPassFp32Rdna3HK : HKernel where
       .seq (.condBranch "mode_branch" 0 (.tileMap (.vec 2) .fmax [.vec 0, .vec 1] 1) (.tileMap (.vec 2) .mov [.vec 0] 1)) <|
            (.storeTile (.vec 2) 2 32 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem condReluOrPassFp32Rdna3_wf : condReluOrPassFp32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def condReluOrPassFp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost condReluOrPassFp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem condReluOrPassFp32Rdna3_complexity_spec : condReluOrPassFp32Rdna3Prop := by
   refine ⟨96, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, condReluOrPassFp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -699,6 +724,7 @@ theorem condReluOrPassFp32Rdna3_bv_refines_hbm
       rfl (by decide) ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hCfg, fun l => by simpa [hmHbm] using hQ l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem condReluOrPassFp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized condReluOrPassFp32Rdna3Verified noteBytes) :=

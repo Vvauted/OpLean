@@ -31,6 +31,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
 -- ---------------------------------------------------------------------------
 -- 1. expSumNorm32Fp32Rdna3 (1 wave = 32 lanes, 5-stage .sum)
 -- ---------------------------------------------------------------------------
@@ -54,11 +56,13 @@ def expSumNorm32Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 6) .fmul [.vec 3, .vec 5] 1) <|
            (.storeTile (.vec 6) 2 32 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem expSumNorm32Fp32Rdna3_wf : expSumNorm32Fp32Rdna3HK.wfForRefinement 1 32 = true := by decide
 
 def expSumNorm32Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost expSumNorm32Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem expSumNorm32Fp32Rdna3_complexity_spec : expSumNorm32Fp32Rdna3Prop := by
   refine ⟨128, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, expSumNorm32Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -112,6 +116,7 @@ theorem expSumNorm32Fp32Rdna3_bv_refines_hbm
       expSumNorm32Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hBv, fun l => by simpa [hmHbm, Q, eVal] using hQ l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem expSumNorm32Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized expSumNorm32Fp32Rdna3Verified noteBytes) :=
@@ -140,11 +145,13 @@ def expSumNorm64Wg2Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 6) .fmul [.vec 3, .vec 5] 1) <|
            (.storeTile (.vec 6) 2 64 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem expSumNorm64Wg2Fp32Rdna3_wf : expSumNorm64Wg2Fp32Rdna3HK.wfForRefinement 2 32 = true := by decide
 
 def expSumNorm64Wg2Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost expSumNorm64Wg2Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem expSumNorm64Wg2Fp32Rdna3_complexity_spec : expSumNorm64Wg2Fp32Rdna3Prop := by
   refine ⟨512, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, expSumNorm64Wg2Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -207,6 +214,7 @@ theorem expSumNorm64Wg2Fp32Rdna3_wg_refines_hbm
       expSumNorm64Wg2Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, eVal] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem expSumNorm64Wg2Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized expSumNorm64Wg2Fp32Rdna3Verified noteBytes) :=
@@ -235,11 +243,13 @@ def expSumNorm128Wg4Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 6) .fmul [.vec 3, .vec 5] 1) <|
            (.storeTile (.vec 6) 2 128 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem expSumNorm128Wg4Fp32Rdna3_wf : expSumNorm128Wg4Fp32Rdna3HK.wfForRefinement 4 32 = true := by decide
 
 def expSumNorm128Wg4Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost expSumNorm128Wg4Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem expSumNorm128Wg4Fp32Rdna3_complexity_spec : expSumNorm128Wg4Fp32Rdna3Prop := by
   refine ⟨2048, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, expSumNorm128Wg4Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -302,6 +312,7 @@ theorem expSumNorm128Wg4Fp32Rdna3_wg_refines_hbm
       expSumNorm128Wg4Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, eVal] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem expSumNorm128Wg4Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized expSumNorm128Wg4Fp32Rdna3Verified noteBytes) :=
@@ -330,11 +341,13 @@ def rmsVarNorm64Wg2Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 6) .fmul [.vec 0, .vec 5] 1) <|
            (.storeTile (.vec 6) 2 64 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem rmsVarNorm64Wg2Fp32Rdna3_wf : rmsVarNorm64Wg2Fp32Rdna3HK.wfForRefinement 2 32 = true := by decide
 
 def rmsVarNorm64Wg2Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost rmsVarNorm64Wg2Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem rmsVarNorm64Wg2Fp32Rdna3_complexity_spec : rmsVarNorm64Wg2Fp32Rdna3Prop := by
   refine ⟨512, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, rmsVarNorm64Wg2Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -398,6 +411,7 @@ theorem rmsVarNorm64Wg2Fp32Rdna3_wg_refines_hbm
       rmsVarNorm64Wg2Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, xOf, sqOf] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem rmsVarNorm64Wg2Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized rmsVarNorm64Wg2Fp32Rdna3Verified noteBytes) :=
@@ -428,11 +442,13 @@ def rmsVarNorm128Wg4Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 8) .fmul [.vec 7, .vec 2] 1) <|
            (.storeTile (.vec 8) 3 128 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem rmsVarNorm128Wg4Fp32Rdna3_wf : rmsVarNorm128Wg4Fp32Rdna3HK.wfForRefinement 4 32 = true := by decide
 
 def rmsVarNorm128Wg4Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost rmsVarNorm128Wg4Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem rmsVarNorm128Wg4Fp32Rdna3_complexity_spec : rmsVarNorm128Wg4Fp32Rdna3Prop := by
   refine ⟨2048, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, rmsVarNorm128Wg4Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -500,6 +516,7 @@ theorem rmsVarNorm128Wg4Fp32Rdna3_wg_refines_hbm
       rmsVarNorm128Wg4Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, xOf, sqOf] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem rmsVarNorm128Wg4Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized rmsVarNorm128Wg4Fp32Rdna3Verified noteBytes) :=
@@ -532,11 +549,13 @@ def layerNormCore64Wg2Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 10) .fmul [.vec 5, .vec 9] 1) <|
            (.storeTile (.vec 10) 3 64 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem layerNormCore64Wg2Fp32Rdna3_wf : layerNormCore64Wg2Fp32Rdna3HK.wfForRefinement 2 32 = true := by decide
 
 def layerNormCore64Wg2Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost layerNormCore64Wg2Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem layerNormCore64Wg2Fp32Rdna3_complexity_spec : layerNormCore64Wg2Fp32Rdna3Prop := by
   refine ⟨512, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, layerNormCore64Wg2Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -621,6 +640,7 @@ theorem layerNormCore64Wg2Fp32Rdna3_wg_refines_hbm
       layerNormCore64Wg2Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, xOf, invN, xc, sq] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem layerNormCore64Wg2Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized layerNormCore64Wg2Fp32Rdna3Verified noteBytes) :=
@@ -653,11 +673,13 @@ def residualRmsVarNorm64Wg2Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 10) .fmul [.vec 9, .vec 3] 1) <|
            (.storeTile (.vec 10) 4 64 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem residualRmsVarNorm64Wg2Fp32Rdna3_wf : residualRmsVarNorm64Wg2Fp32Rdna3HK.wfForRefinement 2 32 = true := by decide
 
 def residualRmsVarNorm64Wg2Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost residualRmsVarNorm64Wg2Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem residualRmsVarNorm64Wg2Fp32Rdna3_complexity_spec : residualRmsVarNorm64Wg2Fp32Rdna3Prop := by
   refine ⟨1024, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, residualRmsVarNorm64Wg2Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -732,6 +754,7 @@ theorem residualRmsVarNorm64Wg2Fp32Rdna3_wg_refines_hbm
       residualRmsVarNorm64Wg2Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, hOf, sqOf] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem residualRmsVarNorm64Wg2Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized residualRmsVarNorm64Wg2Fp32Rdna3Verified noteBytes) :=
@@ -760,11 +783,13 @@ def l2EnergyNorm256Wg8Fp32Rdna3HK : HKernel where
       .seq (.tileMap (.vec 6) .fmul [.vec 0, .vec 5] 1) <|
            (.storeTile (.vec 6) 2 256 1 .b32)
 
+omit [OpLean.Lang.HwFp] in
 theorem l2EnergyNorm256Wg8Fp32Rdna3_wf : l2EnergyNorm256Wg8Fp32Rdna3HK.wfForRefinement 8 32 = true := by decide
 
 def l2EnergyNorm256Wg8Fp32Rdna3Prop : Prop :=
   IsBigO_nat (fun m => (hKernelCost l2EnergyNorm256Wg8Fp32Rdna3HK (fun _ => m)).hbmTotalElems) (fun m => m)
 
+omit [OpLean.Lang.HwFp] in
 theorem l2EnergyNorm256Wg8Fp32Rdna3_complexity_spec : l2EnergyNorm256Wg8Fp32Rdna3Prop := by
   refine ⟨16384, 0, by omega, fun m _ => ?_⟩
   simp [hKernelCost, l2EnergyNorm256Wg8Fp32Rdna3HK, GDimExpr.eval, gridCtaCount, hStmtCost,
@@ -828,6 +853,7 @@ theorem l2EnergyNorm256Wg8Fp32Rdna3_wg_refines_hbm
       l2EnergyNorm256Wg8Fp32Rdna3_wf ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound hExec
   exact ⟨stF, hWgExec, fun w l => by simpa [hmF.hbm_eq, Q, xOf, sqOf] using hQ w l⟩
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 theorem l2EnergyNorm256Wg8Fp32Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized l2EnergyNorm256Wg8Fp32Rdna3Verified noteBytes) :=

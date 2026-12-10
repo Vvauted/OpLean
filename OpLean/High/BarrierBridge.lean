@@ -35,6 +35,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Decidable Staging-Buffer Geometry & Same-Epoch HBM Disjointness Checkers
 -- ===========================================================================
@@ -188,6 +190,7 @@ def HStmt.checkSameEpochHbmSafe (s : HStmt) : Bool :=
 -- 2. SMEM Range Disjointness Lemmas from `SmemLayoutSafe`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem lookupSmemTile_of_pairwise {smems : List SmemTileSpec}
     (hPair : smemSpecsPairwiseOk smems = true) {spec : SmemTileSpec} (hMem : spec ∈ smems) :
     lookupSmemTile smems spec.id = spec := by
@@ -202,6 +205,7 @@ theorem lookupSmemTile_of_pairwise {smems : List SmemTileSpec}
         rw [List.find?_cons]; simp only [hB, Bool.false_eq_true, ↓reduceIte]
         exact ih hPair.2 hRest
 
+omit [OpLean.Lang.HwFp] in
 theorem smemSpecsPairwise_disjoint {smems : List SmemTileSpec}
     (hPair : smemSpecsPairwiseOk smems = true) {a b : SmemTileSpec}
     (ha : a ∈ smems) (hb : b ∈ smems) (hne : a.id ≠ b.id) :
@@ -223,6 +227,7 @@ theorem smemSpecsPairwise_disjoint {smems : List SmemTileSpec}
           rcases hxa with h | h <;> [right; left] <;> exact h
         · exact ih hPair.2 ha' hb'
 
+omit [OpLean.Lang.HwFp] in
 lemma smemStageOffset_bounds (spec : SmemTileSpec) {st : Nat} (hst : st < spec.stages)
     (hByte : spec.byteSize = spec.singleStageBytes * spec.stages) :
     spec.offsetBytes ≤ spec.stageOffset st ∧
@@ -235,6 +240,7 @@ lemma smemStageOffset_bounds (spec : SmemTileSpec) {st : Nat} (hst : st < spec.s
       _ = spec.singleStageBytes * spec.stages := Nat.mul_comm _ _
   omega
 
+omit [OpLean.Lang.HwFp] in
 lemma smem_sameId_stage_disjoint (spec : SmemTileSpec) {st₁ st₂ : Nat} (hne : st₁ ≠ st₂) :
     spec.stageOffset st₁ + spec.singleStageBytes ≤ spec.stageOffset st₂ ∨
     spec.stageOffset st₂ + spec.singleStageBytes ≤ spec.stageOffset st₁ := by
@@ -257,6 +263,7 @@ def accessByteRange (smems : List SmemTileSpec) (NW : Nat) (id st : Nat) (isPack
   let off := spec.stageOffset st
   (off, off + (if isPack then 1024 * NW + 64 else spec.singleStageBytes))
 
+omit [OpLean.Lang.HwFp] in
 /-- Any two staging accesses in `s` with distinct `(smemId, stageIdx)` pairs span strictly
 disjoint LDS byte intervals whenever `SmemLayoutSafe smems NW s = true`. -/
 theorem smemLayoutSafe_distinct_tags_disjoint {smems : List SmemTileSpec} {NW : Nat} {s : HStmt}
@@ -331,6 +338,7 @@ theorem smemLayoutSafe_distinct_tags_disjoint {smems : List SmemTileSpec} {NW : 
     · left; omega
     · right; omega
 
+omit [OpLean.Lang.HwFp] in
 theorem smemLayoutSafe_stage_singleBytes {smems : List SmemTileSpec} {NW : Nat} {s : HStmt}
     (hSafe : SmemLayoutSafe smems NW s = true) {id st : Nat} {w p : Bool}
     (hMem : (id, st, w, p) ∈ s.smemOps) :
@@ -345,6 +353,7 @@ theorem smemLayoutSafe_stage_singleBytes {smems : List SmemTileSpec} {NW : Nat} 
   rw [← hId, lookupSmemTile_of_pairwise hPair hSpecMem]
   exact ⟨hNw, hBd.1.2⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem smemLayoutSafe_no_mixed_pack_same_tag {smems : List SmemTileSpec} {NW : Nat} {s : HStmt}
     (hSafe : SmemLayoutSafe smems NW s = true) {id st : Nat}
     (hPack : (id, st, true, true) ∈ s.smemOps) {p' : Bool} (hOther : (id, st, true, p') ∈ s.smemOps) :
@@ -371,17 +380,21 @@ def PairSub {α β : Type} (a b : List α × List β) : Prop :=
 def PairEqv {α β : Type} (a b : List α × List β) : Prop :=
   PairSub a b ∧ PairSub b a
 
+omit [OpLean.Lang.HwFp] in
 theorem pairSub_refl {α β : Type} (a : List α × List β) : PairSub a a :=
   ⟨fun _ h => h, fun _ h => h⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem pairSub_trans {α β : Type} {a b c : List α × List β}
     (h1 : PairSub a b) (h2 : PairSub b c) : PairSub a c :=
   ⟨fun x h => h2.1 x (h1.1 x h), fun y h => h2.2 y (h1.2 y h)⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem pairEqv_trans {α β : Type} {a b c : List α × List β}
     (h1 : PairEqv a b) (h2 : PairEqv b c) : PairEqv a c :=
   ⟨pairSub_trans h1.1 h2.1, pairSub_trans h2.2 h1.2⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_addUnique {α : Type} [DecidableEq α] (t : α) (xs : List α) (x : α) :
     x ∈ (if xs.any (· == t) then xs else t :: xs) ↔ x = t ∨ x ∈ xs := by
   split
@@ -394,6 +407,7 @@ theorem mem_addUnique {α : Type} [DecidableEq α] (t : α) (xs : List α) (x : 
     · intro hx; rcases hx with rfl | hx <;> assumption
   · simp [List.mem_cons]
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_mergeUnique {α : Type} [DecidableEq α] (xs ys : List α) (x : α) :
     x ∈ ys.foldl (fun acc t => if acc.any (· == t) then acc else t :: acc) xs ↔ x ∈ xs ∨ x ∈ ys := by
   induction ys generalizing xs with
@@ -403,26 +417,32 @@ theorem mem_mergeUnique {α : Type} [DecidableEq α] (xs ys : List α) (x : α) 
       rw [ih _, mem_addUnique, List.mem_cons]
       tauto
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_smemAddTag (t : Nat × Nat) (xs : List (Nat × Nat)) (x : Nat × Nat) :
     x ∈ smemAddTag t xs ↔ x = t ∨ x ∈ xs :=
   mem_addUnique t xs x
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_smemMergeTags (xs ys : List (Nat × Nat)) (x : Nat × Nat) :
     x ∈ smemMergeTags xs ys ↔ x ∈ xs ∨ x ∈ ys :=
   mem_mergeUnique xs ys x
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_hbmAddSig (t : HbmStoreSig) (xs : List HbmStoreSig) (x : HbmStoreSig) :
     x ∈ hbmAddSig t xs ↔ x = t ∨ x ∈ xs :=
   mem_addUnique t xs x
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_hbmAddTid (t : Nat) (xs : List Nat) (x : Nat) :
     x ∈ hbmAddTid t xs ↔ x = t ∨ x ∈ xs :=
   mem_addUnique t xs x
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_hbmMergeSigs (xs ys : List HbmStoreSig) (x : HbmStoreSig) :
     x ∈ hbmMergeSigs xs ys ↔ x ∈ xs ∨ x ∈ ys :=
   mem_mergeUnique xs ys x
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_hbmMergeTids (xs ys : List Nat) (x : Nat) :
     x ∈ hbmMergeTids xs ys ↔ x ∈ xs ∨ x ∈ ys :=
   mem_mergeUnique xs ys x
@@ -432,6 +452,7 @@ def PairEvalSpec {α β : Type} (f : List α × List β → Option (List α × L
     (k : Bool) (kw : List α) (kr : List β) : Prop :=
   ∀ st r, f st = some r → PairEqv r (if k then st.1 ++ kw else kw, if k then st.2 ++ kr else kr)
 
+omit [OpLean.Lang.HwFp] in
 theorem pairEvalSpec_compose {α β : Type}
     {f g : List α × List β → Option (List α × List β)}
     {ka kb : Bool} {wa wb : List α} {ra rb : List β}
@@ -482,6 +503,7 @@ theorem pairEvalSpec_compose {α β : Type}
             · exact Or.inl (hA.2.2 x (by rw [List.mem_append]; exact Or.inr hra))
             · exact Or.inr hrb
 
+omit [OpLean.Lang.HwFp] in
 theorem pairEvalSpec_merge {α β : Type} [DecidableEq α] [DecidableEq β]
     {ft fe : List α × List β → Option (List α × List β)}
     {kt ke : Bool} {wt we : List α} {rt re : List β}
@@ -588,6 +610,7 @@ theorem pairEvalSpec_merge {α β : Type} [DecidableEq α] [DecidableEq β]
                 · exact Or.inl (hT.2.2 x (List.mem_append_right _ hr))
                 · exact Or.inr (hE.2.2 x (List.mem_append_right _ he'))
 
+omit [OpLean.Lang.HwFp] in
 theorem checkBarrierEpoch_mono {s : HStmt} :
     ∀ {stA stB stB' : SmemEpochState},
       PairSub stA stB → HStmt.checkBarrierEpoch stB s = some stB' →
@@ -732,6 +755,7 @@ theorem checkBarrierEpoch_mono {s : HStmt} :
   all_goals
     intro stA _ _ hSub h; cases h; exact ⟨stA, rfl, hSub⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem checkSameEpochHbm_mono {s : HStmt} :
     ∀ {stA stB stB' : HbmEpochState},
       PairSub stA stB → HStmt.checkSameEpochHbm stB s = some stB' →
@@ -871,6 +895,7 @@ theorem checkSameEpochHbm_mono {s : HStmt} :
                                     rcases hx with hx | hx; exact Or.inl (hSubE0.2 x hx); exact Or.inr (hSubE1.2 x hx)
   all_goals
     intro stA _ _ hSub h; cases h; exact ⟨stA, rfl, hSub⟩
+omit [OpLean.Lang.HwFp] in
 theorem checkBarrierEpoch_affine (s : HStmt) :
     ∃ (k : Bool) (kw kr : List (Nat × Nat)),
       PairEvalSpec (fun st => HStmt.checkBarrierEpoch st s) k kw kr := by
@@ -1015,6 +1040,7 @@ theorem checkBarrierEpoch_affine (s : HStmt) :
     exact ⟨⟨fun _ hx => by simpa using hx, fun _ hx => by simpa using hx⟩,
            ⟨fun _ hx => by simpa using hx, fun _ hx => by simpa using hx⟩⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem checkSameEpochHbm_affine (s : HStmt) :
     ∃ (k : Bool) (kw : List HbmStoreSig) (kr : List Nat),
       PairEvalSpec (fun st => HStmt.checkSameEpochHbm st s) k kw kr := by
@@ -1148,6 +1174,7 @@ theorem checkSameEpochHbm_affine (s : HStmt) :
     exact ⟨⟨fun _ hx => by simpa using hx, fun _ hx => by simpa using hx⟩,
            ⟨fun _ hx => by simpa using hx, fun _ hx => by simpa using hx⟩⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem twoPass_idemp_of_affine {α β : Type} {f : List α × List β → Option (List α × List β)}
     (hAff : ∃ (k : Bool) (kw : List α) (kr : List β), PairEvalSpec f k kw kr)
     {st₀ st₁ st₂ : List α × List β} (h1 : f st₀ = some st₁) (h2 : f st₁ = some st₂) :
@@ -1170,6 +1197,7 @@ theorem twoPass_idemp_of_affine {α β : Type} {f : List α × List β → Optio
         · exact he1.2.2 y (List.mem_append_right _ hkr)
     exact pairEqv_trans hMid ⟨he2.2, he2.1⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem checkSameEpochHbm_congr {s : HStmt} {stA stB stA' : HbmEpochState}
     (hEq : PairEqv stA stB) (hA : HStmt.checkSameEpochHbm stA s = some stA') :
     ∃ stB', HStmt.checkSameEpochHbm stB s = some stB' ∧ PairEqv stA' stB' := by
@@ -1178,6 +1206,7 @@ theorem checkSameEpochHbm_congr {s : HStmt} {stA stB stA' : HbmEpochState}
   rw [hA] at hA''; cases hA''
   exact ⟨stB', hB, ⟨hSubAB, hSubBA⟩⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem checkBarrierEpoch_congr {s : HStmt} {stA stB stA' : SmemEpochState}
     (hEq : PairEqv stA stB) (hA : HStmt.checkBarrierEpoch stA s = some stA') :
     ∃ stB', HStmt.checkBarrierEpoch stB s = some stB' ∧ PairEqv stA' stB' := by
@@ -1421,6 +1450,7 @@ def unrollHMatProg (hk : HKernel) (NW : Nat) {sites : List (Nat × Nat × Matrix
 -- 5. WaveLocal Proofs for All Leaf Wave Operations
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem hMatPrivWaveOp_local {NW : Nat}
     (stepV : Fin NW → BvWavePriv 32 → BvWavePriv 32) :
     WaveLocal (hMatPrivWaveOp stepV) := by
@@ -1428,12 +1458,14 @@ theorem hMatPrivWaveOp_local {NW : Nat}
     fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun w st₁ st₂ _ hW _ _ => ?_⟩
   exact ⟨by simp [hMatPrivWaveOp, hW], fun _ h => False.elim h, fun _ h => False.elim h⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem hMatLoadMatrixWaveOp_local {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)} (env : HMatUnrollEnv NW sites) (tid : Nat) :
     WaveLocal (hMatLoadMatrixWaveOp env tid) := by
   refine ⟨fun _ _ => rfl, fun w w' _ hne => by simp [hMatLoadMatrixWaveOp, hne],
     fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun w st₁ st₂ _ hW _ _ => ?_⟩
   exact ⟨by simp [hMatLoadMatrixWaveOp, hW], fun _ h => False.elim h, fun _ h => False.elim h⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem hMatStageToSmemWaveOp_local (smems : List SmemTileSpec)
     (NW smemId stageIdx : Nat) (src : TileReg) :
     WaveLocal (hMatStageToSmemWaveOp smems NW smemId stageIdx src) := by
@@ -1469,6 +1501,7 @@ theorem hMatStageToSmemWaveOp_local (smems : List SmemTileSpec)
     have hRes := hStep (List.range 4) st₁.lds st₂.lds (fun x hx1 hx2 => hS x ⟨hx1, hx2⟩) a ha.1 ha.2
     simpa only [stageToSmemLds, bvWriteLanesNatWidth, GWidth.dwords] using hRes
 
+omit [OpLean.Lang.HwFp] in
 theorem hMatPackBf16WaveOp_local (smems : List SmemTileSpec)
     (NW smemId stageIdx : Nat) (src : TileReg) :
     WaveLocal (hMatPackBf16WaveOp smems NW smemId stageIdx src) := by
@@ -1515,6 +1548,7 @@ theorem hMatPackBf16WaveOp_local (smems : List SmemTileSpec)
           · exact hm
     exact hAux (List.range 8) st₁.lds st₂.lds (hS a ha)
 
+omit [OpLean.Lang.HwFp] in
 lemma matSmemFragOff_lt512 : ∀ (hb : Nat) (l : Fin 32) (d : Nat),
     d < 4 → matSmemFragOff hb l + 4 * d < 512 := by
   intro hb l d hd
@@ -1523,6 +1557,7 @@ lemma matSmemFragOff_lt512 : ∀ (hb : Nat) (l : Fin 32) (d : Nat),
     Nat.xor_lt_two_pow (n := 1) (Nat.mod_lt hb (by omega)) (Nat.mod_lt _ (by omega))
   simp only [matSmemFragOff]; omega
 
+omit [OpLean.Lang.HwFp] in
 lemma bvWavePriv_with_vgprs_eq {p₁ p₂ : BvWavePriv 32} (hEq : p₁ = p₂)
     {v₁ v₂ : Fin 32 → Nat → BitVec 32} (hVg : ∀ l r, v₁ l r = v₂ l r) :
     { p₁ with vgprs := v₁ } = { p₂ with vgprs := v₂ } := by
@@ -1530,6 +1565,7 @@ lemma bvWavePriv_with_vgprs_eq {p₁ p₂ : BvWavePriv 32} (hEq : p₁ = p₂)
   have hv : v₁ = v₂ := funext fun l => funext (hVg l)
   subst hv; rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem hMatLoadFromSmemWaveOp_local (smems : List SmemTileSpec) (NW : Nat)
     (dst : TileReg) (smemId stageIdx : Nat) (waveSel : SmemWaveSel)
     (hSel : (List.finRange NW).all (fun w => evalSmemWaveSel w.val waveSel < NW) = true)
@@ -1565,6 +1601,7 @@ theorem hMatLoadFromSmemWaveOp_local (smems : List SmemTileSpec) (NW : Nat)
       omega
   · simp [hW]
 
+omit [OpLean.Lang.HwFp] in
 theorem hMatStoreMatrixWaveOp_local {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)} (env : HMatUnrollEnv NW sites)
     (srcAcc : TileReg) (tid ldParamId : Nat) (lay : MatrixTileSpec) :
     WaveLocal (hMatStoreMatrixWaveOp env srcAcc tid ldParamId lay) := by
@@ -1623,6 +1660,7 @@ theorem hMatStoreMatrixWaveOp_local {NW : Nat} {sites : List (Nat × Nat × Matr
 -- 6. Cross-Wave `OpsDisjoint` & Epoch Safety Verification
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 lemma bv64_add_ofNat_inj_bridge {base : BitVec 64} {a b : Nat}
     (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
     (heq : base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b) : a = b := by
@@ -1633,6 +1671,7 @@ lemma bv64_add_ofNat_inj_bridge {base : BitVec 64} {a b : Nat}
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
   exact hto
 
+omit [OpLean.Lang.HwFp] in
 lemma nat_mul_add_inj {m d₁ s₁ d₂ s₂ : Nat}
     (hs₁ : s₁ < m) (hs₂ : s₂ < m) (heq : m * d₁ + s₁ = m * d₂ + s₂) : d₁ = d₂ := by
   by_contra hne
@@ -1642,6 +1681,7 @@ lemma nat_mul_add_inj {m d₁ s₁ d₂ s₂ : Nat}
   · have hmul := Nat.mul_le_mul_left m h21
     rw [Nat.mul_succ] at hmul; omega
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgRowByteOff_diff_wave_ne {wgX wgY NW ld : Nat} (lay₁ lay₂ : MatrixTileSpec)
     (hSameRow : lay₁.waveRowsPerWave = lay₂.waveRowsPerWave)
     (hSameCol : lay₁.waveColsPerWave = lay₂.waveColsPerWave)
@@ -1700,6 +1740,7 @@ lemma matStoreWgRowByteOff_diff_wave_ne {wgX wgY NW ld : Nat} (lay₁ lay₂ : M
       _ = w₂.val := Nat.div_add_mod _ _
   exact hwNe (Fin.ext hwVal)
 
+omit [OpLean.Lang.HwFp] in
 lemma matStoreWgRowByteOff_lt64 {wgX wgY NW ld ele : Nat} {lay : MatrixTileSpec}
     {u32s : Nat → BitVec 32} {w : Fin NW} (l : Fin 32) (hele : ele < 8)
     (hBound : 4 * ((evalStoreRowBase lay wgX wgY NW u32s + 16 * waveGridRow w.val lay + 16) * ld +
@@ -1797,6 +1838,7 @@ def TagFpOk (hk : HKernel) (NW : Nat) {sites : List (Nat × Nat × MatrixTileSpe
    | none => match t.hbmWrite? with | some _ => True | none => ∀ w a, ¬ t.op.readGmem w a
    | some tid => ∀ w a, t.op.readGmem w a → env.tidRegion tid a)
 
+omit [OpLean.Lang.HwFp] in
 theorem ValidTaggedOp.fpOk {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)}
     {env : HMatUnrollEnv NW sites} {t : TaggedWaveOp NW} (h : ValidTaggedOp hk NW env t) :
     TagFpOk hk NW env t := h.2
@@ -1809,6 +1851,7 @@ def HStmt.storeLayoutsOk : HStmt → Bool
       p.storeLayoutsOk && s0.storeLayoutsOk && s1.storeLayoutsOk && e.storeLayoutsOk
   | _ => true
 
+omit [OpLean.Lang.HwFp] in
 theorem checkSameEpochHbm_implies_storeLayoutsOk :
     ∀ {s : HStmt} {st₀ st₁ : HbmEpochState},
       HStmt.checkSameEpochHbm st₀ s = some st₁ → s.storeLayoutsOk = true := by
@@ -2018,16 +2061,19 @@ def TagsCompatible {NW : Nat} (t₁ t₂ : TaggedWaveOp NW) : Prop :=
     t₂.hbmWrite? = some (tid, ld₂, lay₂) →
     storeSigOf tid ld₁ lay₁ = storeSigOf tid ld₂ lay₂)
 
+omit [OpLean.Lang.HwFp] in
 lemma packBf16BaseOff_lt64_bb (l : Fin 32) :
     32 * (l.val / 16) + (((l.val / 8) % 2 ^^^ l.val / 16) * 16 + 4 * ((l.val / 2) % 4)) < 64 := by
   revert l; decide
 
+omit [OpLean.Lang.HwFp] in
 lemma packBf16BaseOff_inj_bb (l₁ l₂ : Fin 32) (hPar : l₁.val % 2 = l₂.val % 2)
     (hOff : 32 * (l₁.val / 16) + (((l₁.val / 8) % 2 ^^^ l₁.val / 16) * 16 + 4 * ((l₁.val / 2) % 4)) =
             32 * (l₂.val / 16) + (((l₂.val / 8) % 2 ^^^ l₂.val / 16) * 16 + 4 * ((l₂.val / 2) % 4))) :
     l₁ = l₂ := by
   revert l₁ l₂ hPar hOff; decide
 
+omit [OpLean.Lang.HwFp] in
 lemma packBf16LaneOff_inj_bb {NW : Nat} {w₁ w₂ : Fin NW} {e₁ e₂ : Nat} (he1 : e₁ < 8) (he2 : e₂ < 8)
     {l₁ l₂ : Fin 32}
     (heq : 64 * e₁ + packBf16LaneOff NW w₁.val l₁ = 64 * e₂ + packBf16LaneOff NW w₂.val l₂) :
@@ -2051,6 +2097,7 @@ lemma packBf16LaneOff_inj_bb {NW : Nat} {w₁ w₂ : Fin NW} {e₁ e₂ : Nat} (
   have hL := packBf16BaseOff_inj_bb l₁ l₂ hPar (by omega)
   exact ⟨Fin.ext hw, he, hL⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem smemWriteRead_disjoint_half {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
     (hSafe : SmemLayoutSafe hk.smemTiles NW hk.body = true)
     {t₁ t₂ : TaggedWaveOp NW} (hV₁ : TagFpOk hk NW env t₁) (hV₂ : TagFpOk hk NW env t₂)
@@ -2134,6 +2181,7 @@ theorem smemWriteRead_disjoint_half {hk : HKernel} {NW : Nat} {sites : List (Nat
               rcases smemLayoutSafe_distinct_tags_disjoint hSafe hSW₁.1 hSW₂.1 hTag with h12 | h21 <;>
                 omega
 
+omit [OpLean.Lang.HwFp] in
 theorem gmemWriteRead_disjoint_half {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
     {t₁ t₂ : TaggedWaveOp NW} (hV₁ : TagFpOk hk NW env t₁) (hV₂ : TagFpOk hk NW env t₂)
     (hG12 : ∀ tid ld₁ lay₁, t₁.hbmWrite? = some (tid, ld₁, lay₁) → t₂.hbmReadTid? ≠ some tid)
@@ -2208,6 +2256,7 @@ theorem gmemWriteRead_disjoint_half {hk : HKernel} {NW : Nat} {sites : List (Nat
               exact hCheckStorePair h2w hGW₂.1 hGW₂.2.1 hGW₂.2.2.2 (Or.inl hw2)
             · exact env.tidDisjoint tid₁ tid₂ a hSameTid ⟨hReg₁, hGW₂.2.2.1 w₂ a (Or.inl hw2)⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Operations whose footprints satisfy compatible tags have disjoint footprints on distinct
 waves. Only the footprint part `TagFpOk` of the tags is used. -/
 theorem tagFpOk_opsDisjoint {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
@@ -2222,6 +2271,7 @@ theorem tagFpOk_opsDisjoint {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat 
     fun _ => gmemWriteRead_disjoint_half hV₂ hV₁ hComp.2.2.2.1 (fun tid ld₂ lay₂ ld₁ lay₁ h2 h1 =>
       (hComp.2.2.2.2 tid ld₁ lay₁ ld₂ lay₂ h1 h2).symm) hwNe.symm⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem validTaggedOp_opsDisjoint {hk : HKernel} {NW : Nat} {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
     (hSafe : SmemLayoutSafe hk.smemTiles NW hk.body = true)
     {t₁ t₂ : TaggedWaveOp NW} (hV₁ : ValidTaggedOp hk NW env t₁) (hV₂ : ValidTaggedOp hk NW env t₂)
@@ -2270,6 +2320,7 @@ def checkUnrolledHbm {NW : Nat} (st : HbmEpochState) :
   | [] => some st
   | x :: rest => (stepTaggedHbm st x).bind (fun st' => checkUnrolledHbm st' rest)
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledSmem_append {NW : Nat} (st : SmemEpochState)
     (xs ys : List (TaggedProgItem NW)) :
     checkUnrolledSmem st (xs ++ ys) = (checkUnrolledSmem st xs).bind (fun st' => checkUnrolledSmem st' ys) := by
@@ -2281,6 +2332,7 @@ theorem checkUnrolledSmem_append {NW : Nat} (st : SmemEpochState)
       | none => rfl
       | some st' => exact ih st'
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledHbm_append {NW : Nat} (st : HbmEpochState)
     (xs ys : List (TaggedProgItem NW)) :
     checkUnrolledHbm st (xs ++ ys) = (checkUnrolledHbm st xs).bind (fun st' => checkUnrolledHbm st' ys) := by
@@ -2292,6 +2344,7 @@ theorem checkUnrolledHbm_append {NW : Nat} (st : HbmEpochState)
       | none => rfl
       | some st' => exact ih st'
 
+omit [OpLean.Lang.HwFp] in
 theorem stepTaggedSmem_mono {NW : Nat} {x : TaggedProgItem NW}
     {stA stB stB' : SmemEpochState} (hSub : PairSub stA stB) (hB : stepTaggedSmem stB x = some stB') :
     ∃ stA', stepTaggedSmem stA x = some stA' ∧ PairSub stA' stB' := by
@@ -2333,6 +2386,7 @@ theorem stepTaggedSmem_mono {NW : Nat} {x : TaggedProgItem NW}
                 rw [mem_smemAddTag] at hz ⊢; rcases hz with rfl | hz; exact Or.inl rfl; exact Or.inr (hSub.1 z hz)
           | some sr => simp only [hsw, hsr] at hB; cases hB
 
+omit [OpLean.Lang.HwFp] in
 theorem stepTaggedHbm_mono {NW : Nat} {x : TaggedProgItem NW}
     {stA stB stB' : HbmEpochState} (hSub : PairSub stA stB) (hB : stepTaggedHbm stB x = some stB') :
     ∃ stA', stepTaggedHbm stA x = some stA' ∧ PairSub stA' stB' := by
@@ -2382,6 +2436,7 @@ theorem stepTaggedHbm_mono {NW : Nat} {x : TaggedProgItem NW}
                 rw [mem_hbmAddSig] at hz ⊢; rcases hz with rfl | hz; exact Or.inl rfl; exact Or.inr (hSub.1 z hz)
           | some hr => simp only [hhw, hhr] at hB; cases hB
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledSmem_mono {NW : Nat} {xs : List (TaggedProgItem NW)} :
     ∀ {stA stB stB' : SmemEpochState}, PairSub stA stB → checkUnrolledSmem stB xs = some stB' →
       ∃ stA', checkUnrolledSmem stA xs = some stA' ∧ PairSub stA' stB' := by
@@ -2397,6 +2452,7 @@ theorem checkUnrolledSmem_mono {NW : Nat} {xs : List (TaggedProgItem NW)} :
           obtain ⟨stAm, haX, hSubM⟩ := stepTaggedSmem_mono hSub hx
           rw [haX]; exact ih hSubM h
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledHbm_mono {NW : Nat} {xs : List (TaggedProgItem NW)} :
     ∀ {stA stB stB' : HbmEpochState}, PairSub stA stB → checkUnrolledHbm stB xs = some stB' →
       ∃ stA', checkUnrolledHbm stA xs = some stA' ∧ PairSub stA' stB' := by
@@ -2412,6 +2468,7 @@ theorem checkUnrolledHbm_mono {NW : Nat} {xs : List (TaggedProgItem NW)} :
           obtain ⟨stAm, haX, hSubM⟩ := stepTaggedHbm_mono hSub hx
           rw [haX]; exact ih hSubM h
 
+omit [OpLean.Lang.HwFp] in
 theorem smemCheck_unroll_loop {NW : Nat} (body : List (TaggedProgItem NW))
     {f : SmemEpochState → Option SmemEpochState}
     (hAff : ∃ (k : Bool) (kw kr : List (Nat × Nat)), PairEvalSpec f k kw kr)
@@ -2610,6 +2667,7 @@ theorem unrollHMatTagged_smem_ok (hk : HKernel) (NW : Nat) {sites : List (Nat ×
       intro stA stB stF hSub h; cases h
       exact ⟨stA, by simp [unrollHMatTagged, checkUnrolledSmem, stepTaggedSmem], hSub⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem hbmCheck_unroll_loop {NW : Nat} (body : List (TaggedProgItem NW))
     {f : HbmEpochState → Option HbmEpochState}
     (hAff : ∃ (k : Bool) (kw : List HbmStoreSig) (kr : List Nat), PairEvalSpec f k kw kr)
@@ -2808,6 +2866,7 @@ def HbmInSt {NW : Nat} (t : TaggedWaveOp NW) (st : HbmEpochState) : Prop :=
   (∀ tid ld lay, t.hbmWrite? = some (tid, ld, lay) → storeSigOf tid ld lay ∈ st.1) ∧
   (∀ tid, t.hbmReadTid? = some tid → tid ∈ st.2)
 
+omit [OpLean.Lang.HwFp] in
 theorem smemSlice_compatible {NW : Nat} :
     ∀ (xs : List (TaggedProgItem NW)) (st₀ stF : SmemEpochState),
       (∀ x ∈ xs, x ≠ .barrier) →
@@ -2933,6 +2992,7 @@ theorem smemSlice_compatible {NW : Nat} :
               · omega
               · exact ih st1 stF (fun z hz => hNoBar z (List.mem_cons_of_mem _ hz)) hCk i' j' t₁ t₂ (by omega) hi hj
 
+omit [OpLean.Lang.HwFp] in
 theorem hbmSlice_compatible {NW : Nat} :
     ∀ (xs : List (TaggedProgItem NW)) (st₀ stF : HbmEpochState),
       (∀ x ∈ xs, x ≠ .barrier) →
@@ -3083,6 +3143,7 @@ theorem hbmSlice_compatible {NW : Nat} :
               · omega
               · exact ih st1 stF (fun z hz => hNoBar z (List.mem_cons_of_mem _ hz)) hCk i' j' t₁ t₂ (by omega) hi hj
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledSmem_take_some {NW : Nat} :
     ∀ (xs : List (TaggedProgItem NW)) (st₀ stF : SmemEpochState) (hi : Nat),
       checkUnrolledSmem st₀ xs = some stF → ∃ stR, checkUnrolledSmem st₀ (xs.take hi) = some stR := by
@@ -3102,6 +3163,7 @@ theorem checkUnrolledSmem_take_some {NW : Nat} :
               obtain ⟨stR, hR⟩ := ih st1 stF hi' hCk
               exact ⟨stR, by simp [List.take_succ_cons, checkUnrolledSmem, Option.bind, hx, hR]⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledHbm_take_some {NW : Nat} :
     ∀ (xs : List (TaggedProgItem NW)) (st₀ stF : HbmEpochState) (hi : Nat),
       checkUnrolledHbm st₀ xs = some stF → ∃ stR, checkUnrolledHbm st₀ (xs.take hi) = some stR := by
@@ -3121,6 +3183,7 @@ theorem checkUnrolledHbm_take_some {NW : Nat} :
               obtain ⟨stR, hR⟩ := ih st1 stF hi' hCk
               exact ⟨stR, by simp [List.take_succ_cons, checkUnrolledHbm, Option.bind, hx, hR]⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledSmem_drop_some {NW : Nat} :
     ∀ (xs : List (TaggedProgItem NW)) (st₀ stF : SmemEpochState) (lo : Nat),
       checkUnrolledSmem st₀ xs = some stF → ∃ stL, checkUnrolledSmem stL (xs.drop lo) = some stF := by
@@ -3139,6 +3202,7 @@ theorem checkUnrolledSmem_drop_some {NW : Nat} :
               rw [hx] at hCk
               exact ih st1 stF lo' hCk
 
+omit [OpLean.Lang.HwFp] in
 theorem checkUnrolledHbm_drop_some {NW : Nat} :
     ∀ (xs : List (TaggedProgItem NW)) (st₀ stF : HbmEpochState) (lo : Nat),
       checkUnrolledHbm st₀ xs = some stF → ∃ stL, checkUnrolledHbm stL (xs.drop lo) = some stF := by

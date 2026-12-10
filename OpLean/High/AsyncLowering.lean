@@ -33,6 +33,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. The Leaf Interface
 -- ===========================================================================
@@ -57,12 +59,14 @@ structure LeafLemmas (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec)
 
 variable {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
 
+omit [OpLean.Lang.HwFp] in
 /-- Setting the condition flag keeps every register of `MInv`. -/
 private theorem MInv.setScc {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat}
     {live : Bool} {st : BvWorkgroupState NW 32} (h : MInv hk NW hs ptrs u32s wgX wgY live st)
     (b : Bool) : MInv hk NW hs ptrs u32s wgX wgY live (setAllWavesScc st b) :=
   ⟨h.wgX_eq, h.wgY_eq, h.ptrs_eq, h.u32s_eq, h.lane_eq, h.hoist⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Incrementing a loop counter at `s36` or above keeps every register of `MInv`. -/
 private theorem MInv.bump {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat}
     {live : Bool} {st : BvWorkgroupState NW 32} (hU : hk.u32Params.length ≤ 16) {it : Nat}

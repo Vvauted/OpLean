@@ -23,6 +23,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples OpLean.High.Auto
 
+variable [OpLean.Lang.HwFp]
+
 theorem multiWaveWmmaGemm128BiasAddRdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches multiWaveWmmaGemm128BiasAddRdna3HK ptrs u32s kernarg)

@@ -22,6 +22,8 @@ original statement from it.
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+variable [OpLean.Lang.HwFp]
+
 theorem tailVecAddU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches tailVecAddU32Rdna3HK ptrs u32s kernarg)
@@ -65,6 +67,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem tailFmaAxpyFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches tailFmaAxpyFp32Rdna3HK ptrs u32s kernarg)
@@ -76,8 +81,8 @@ theorem tailFmaAxpyFp32Rdna3_auto
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
         stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) =
-          f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
-                         (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val)))
+          f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
+                 (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val))
                  (hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val))) ∧
       (∀ a : BitVec 64,
         (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
@@ -96,8 +101,8 @@ theorem tailFmaAxpyFp32Rdna3_auto_implies_orig
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
         stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) =
-          f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
-                         (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val)))
+          f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
+                 (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val))
                  (hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val))) ∧
       (∀ a : BitVec 64,
         (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
@@ -109,6 +114,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem tailBiasReluFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -154,6 +162,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem tailDotReduceU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -202,6 +213,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem condAddOrMulU32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches condAddOrMulU32Rdna3HK ptrs u32s kernarg)
@@ -236,6 +250,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem condFaddOrFsubFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -272,6 +289,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem condFmaOrFmulFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches condFmaOrFmulFp32Rdna3HK ptrs u32s kernarg)
@@ -282,7 +302,7 @@ theorem condFmaOrFmulFp32Rdna3_auto
         (abiInitBvWaveState 32 condFmaOrFmulFp32Rdna3Verified.kernel.abi hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       (∀ l : Fin 32,
-        stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Add (f32Mul x w) b else f32Mul x w)) ∧
+        stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Fma x w b else f32Mul x w)) ∧
       (∀ a : BitVec 64,
         (∀ l : Fin 32, a ≠ hElemAddr64 (ptrs 3) wgX 32 0 l.val) →
         stF.hbm a = hbmInit a) := by
@@ -298,7 +318,7 @@ theorem condFmaOrFmulFp32Rdna3_auto_implies_orig
         (abiInitBvWaveState 32 condFmaOrFmulFp32Rdna3Verified.kernel.abi hbmInit kernarg
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF ∧
       ∀ l : Fin 32,
-        stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Add (f32Mul x w) b else f32Mul x w) :=
+        stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) = (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val); let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val); let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val); if u32s 0 ≠ 0#32 then f32Fma x w b else f32Mul x w) :=
   let ⟨stF, hEx, hV, _⟩ := condFmaOrFmulFp32Rdna3_auto ptrs u32s kernarg hka hbmInit wgX wgY wgZ hBound
   ⟨stF, hEx, hV⟩
 
@@ -306,6 +326,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem condReluOrPassFp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)

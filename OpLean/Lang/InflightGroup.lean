@@ -53,6 +53,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. The per-wave invariant -/
 
 section PerWave
@@ -65,6 +67,7 @@ structure WaveInvU (prog : Cdna3Program) (s : InflightState NW W) (u : Fin NW) :
   pw : (s.pend u).Pairwise (PairOk prog.arch)
   sb : ∀ p, s.pos u = some p → ∃ Q, SbAt prog p Q ∧ Embed prog.arch Q (s.pend u)
 
+omit [OpLean.Lang.HwFp] in
 theorem waveInvU_init (prog : Cdna3Program) (st₀ : BvWorkgroupState NW W) (u : Fin NW) :
     WaveInvU prog ⟨st₀, fun _ => some (0, 0), fun _ => []⟩ u where
   ok := by simp
@@ -75,11 +78,13 @@ theorem waveInvU_init (prog : Cdna3Program) (st₀ : BvWorkgroupState NW W) (u :
     subst hp
     exact ⟨⟨[], [], []⟩, ⟨⟨[], [], []⟩, CfgReachable.entry, by simp⟩, Embed.empty _⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem waveInvU_congr {prog : Cdna3Program} {s s' : InflightState NW W} {u : Fin NW}
     (h : WaveInvU prog s u) (hp : s'.pend u = s.pend u) (hq : s'.pos u = s.pos u) :
     WaveInvU prog s' u :=
   ⟨by rw [hp]; exact h.ok, by rw [hp]; exact h.pw, by rw [hp, hq]; exact h.sb⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- What the retirement order and the pairwise conditions say about the entries older than a
 retiring entry. -/
 theorem retire_split {arch : String} {pend : List (InflightOp W)} {i : Nat} {e : InflightOp W}
@@ -281,6 +286,7 @@ section Cross
 
 variable {NW W : Nat}
 
+omit [OpLean.Lang.HwFp] in
 theorem MemFp.Conflict.symm' {a b : MemFp} (h : MemFp.Conflict a b) : MemFp.Conflict b a := by
   rcases h with ⟨x, h1, h2 | h2⟩ | ⟨x, h1, h2⟩ | ⟨x, h1, h2 | h2⟩ | ⟨x, h1, h2⟩
   · exact Or.inr (Or.inl ⟨x, h1, h2⟩)
@@ -290,6 +296,7 @@ theorem MemFp.Conflict.symm' {a b : MemFp} (h : MemFp.Conflict a b) : MemFp.Conf
   · exact Or.inr (Or.inr (Or.inl ⟨x, h2, Or.inr h1⟩))
   · exact Or.inr (Or.inr (Or.inl ⟨x, h1, Or.inl h2⟩))
 
+omit [OpLean.Lang.HwFp] in
 theorem not_conflict_symm {a b : MemFp} (h : ¬ MemFp.Conflict a b) : ¬ MemFp.Conflict b a :=
   fun h' => h h'.symm'
 
@@ -366,6 +373,7 @@ theorem flushStep_eq_commit {u : Fin NW} (Y : BvWorkgroupState NW W) {e : Inflig
     · rw [ite_neg' ha]; exact e.perform_lds_frame Y _ a ha
 
 open Classical in
+omit [OpLean.Lang.HwFp] in
 theorem commitFp_congr (m : MemFp) {v₁ v₂ : BvWaveState W} (Y : BvWorkgroupState NW W)
     (hL : ∀ a, m.ldsW a → v₁.lds a = v₂.lds a) (hH : ∀ a, m.hbmW a → v₁.hbm a = v₂.hbm a) :
     commitFp m v₁ Y = commitFp m v₂ Y := by
@@ -381,12 +389,14 @@ theorem commitFp_congr (m : MemFp) {v₁ v₂ : BvWaveState W} (Y : BvWorkgroupS
     · rw [ite_pos' ha, ite_pos' ha, hL a ha]
     · rw [ite_neg' ha, ite_neg' ha]
 
+omit [OpLean.Lang.HwFp] in
 theorem retireAt_congr (u : Fin NW) (ins : Cdna3Instr) {v₁ v₂ : BvWaveState W}
     (Y : BvWorkgroupState NW W) (h : ∀ cur, retireRegs ins cur v₁ = retireRegs ins cur v₂) :
     retireAt u ins v₁ Y = retireAt u ins v₂ Y := by
   unfold retireAt; rw [h]
 
 open Classical in
+omit [OpLean.Lang.HwFp] in
 theorem commitFp_waves (m : MemFp) (v : BvWaveState W) (Y : BvWorkgroupState NW W) :
     (commitFp m v Y).waves = Y.waves := rfl
 
@@ -561,6 +571,7 @@ theorem flushAux_flushL_comm {arch : String} (p : Fin NW → List (InflightOp W)
       rw [flushAux_waves_ne v hv'v, flushAux_waves_ne v (Ne.symm hvw)]
       exact hnc v' (List.mem_cons_of_mem _ hv') x hx y hy hxr hyr
 
+omit [OpLean.Lang.HwFp] in
 theorem finRange_split (w : Fin NW) :
     ∃ a b : List (Fin NW), List.finRange NW = a ++ w :: b := List.append_of_mem (List.mem_finRange w)
 
@@ -598,6 +609,7 @@ end FlushAll
 
 section Tags
 
+omit [OpLean.Lang.HwFp] in
 theorem flightEnd_ge (arch : String) (σ : List Cdna3Instr) (k : Nat) : k ≤ flightEnd arch σ k := by
   unfold flightEnd
   cases hf : List.find? (fun x => x.1 == k) (flightEndsAux arch {} 0 σ) with
@@ -622,6 +634,7 @@ theorem flightEnd_ge (arch : String) (σ : List Cdna3Instr) (k : Nat) : k ≤ fl
     have := (tq_entry arch σ i (by omega) e he).1
     omega
 
+omit [OpLean.Lang.HwFp] in
 /-- An operation whose tag is still in the bookkeeping before index `n` is guaranteed retired
 only at or after `n`. -/
 theorem le_flightEnd_of_hasTag (arch : String) (σ : List Cdna3Instr) {n k : Nat}
@@ -695,17 +708,21 @@ structure TagEmbed (t : TagQueues) (T : List (Nat × InflightOp W)) : Prop where
     ∃ pre, t.lgkm.map TagEntry.idx = pre ++ tkeys .lgkm T
   lgkmMem : ∀ k ∈ tkeys .lgkm T, k ∈ t.lgkm.map TagEntry.idx
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_tkeys {q : MemQueue} {T : List (Nat × InflightOp W)} {k : Nat} :
     k ∈ tkeys q T ↔ ∃ e, (k, e) ∈ T ∧ e.queue = q := by
   simp [tkeys]
 
+omit [OpLean.Lang.HwFp] in
 theorem queueCount_tkeys (q : MemQueue) (T : List (Nat × InflightOp W)) :
     queueCount q (T.map Prod.snd) = (tkeys q T).length := by
   simp [queueCount, tkeys, List.filter_map, Function.comp_def]
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.empty : TagEmbed (W := W) {} [] :=
   ⟨⟨[], rfl⟩, ⟨[], rfl⟩, fun _ => ⟨[], rfl⟩, fun _ h => by simp [tkeys] at h⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.hasTag {t : TagQueues} {T : List (Nat × InflightOp W)} (h : TagEmbed t T)
     {k : Nat} {e : InflightOp W} (hke : (k, e) ∈ T) : HasTag t k := by
   have hk : k ∈ tkeys e.queue T := mem_tkeys.2 ⟨e, hke, rfl⟩
@@ -729,6 +746,7 @@ def tpush (q : MemQueue) (t : TagQueues) (te : TagEntry) : TagQueues :=
   | .lgkm => { t with lgkm := t.lgkm ++ [te] }
   | .vs => { t with vs := t.vs ++ [te] }
 
+omit [OpLean.Lang.HwFp] in
 theorem tagStep_issue {arch : String} {t : TagQueues} {k : Nat} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) : tagStep arch t k ins = tpush q t ⟨k, ins⟩ := by
   unfold tagStep
@@ -737,6 +755,7 @@ theorem tagStep_issue {arch : String} {t : TagQueues} {k : Nat} {ins : Cdna3Inst
   · simp [hwQueue?] at hq
   · rw [hq]; cases q <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem tagStep_of_hwQueue_none {arch : String} {t : TagQueues} {k : Nat} {ins : Cdna3Instr}
     (hq : hwQueue? arch ins = none) (h1 : ∀ vm lgkm, ins ≠ .sWaitcnt vm lgkm)
     (h2 : ∀ n, ins ≠ .sWaitcntVscnt n) : tagStep arch t k ins = t := by
@@ -746,14 +765,17 @@ theorem tagStep_of_hwQueue_none {arch : String} {t : TagQueues} {k : Nat} {ins :
   · exact absurd rfl (h2 _)
   · rw [hq]
 
+omit [OpLean.Lang.HwFp] in
 theorem tkeys_append_same {q : MemQueue} (T : List (Nat × InflightOp W)) {k : Nat}
     {x : InflightOp W} (hx : x.queue = q) : tkeys q (T ++ [(k, x)]) = tkeys q T ++ [k] := by
   simp [tkeys, List.filter_append, hx]
 
+omit [OpLean.Lang.HwFp] in
 theorem tkeys_append_other {q : MemQueue} (T : List (Nat × InflightOp W)) {k : Nat}
     {x : InflightOp W} (hx : x.queue ≠ q) : tkeys q (T ++ [(k, x)]) = tkeys q T := by
   simp [tkeys, List.filter_append, hx]
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.push {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : TagEmbed t T)
     (k : Nat) (ins : Cdna3Instr) (x : InflightOp W) :
     TagEmbed (tpush x.queue t ⟨k, ins⟩) (T ++ [(k, x)]) := by
@@ -784,6 +806,7 @@ theorem TagEmbed.push {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : Tag
     · simpa [tpush, tkeys_append_other T (x := x) (q := .lgkm) (by simp [hq])] using hl
     · simpa [tpush, tkeys_append_other T (x := x) (q := .lgkm) (by simp [hq])] using hm
 
+omit [OpLean.Lang.HwFp] in
 theorem drop_suffix_map {α β : Type _} (f : α → β) (l : List α) (pre K : List β)
     (hl : l.map f = pre ++ K) (k : Nat) (hk : K.length ≤ k) :
     ∃ p, (l.drop (l.length - k)).map f = p ++ K := by
@@ -791,6 +814,7 @@ theorem drop_suffix_map {α β : Type _} (f : α → β) (l : List α) (pre K : 
   rw [List.map_drop, hl, hlen]
   exact drop_suffix pre K k hk
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.waitcnt {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : TagEmbed t T)
     {vm lgkm : Nat} (hvm : queueCount .vm (T.map Prod.snd) ≤ vm)
     (hlg : queueCount .lgkm (T.map Prod.snd) ≤ lgkm) :
@@ -828,6 +852,7 @@ theorem TagEmbed.waitcnt {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : 
         rw [hp]
         exact fun y hy => List.mem_append_right _ hy
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.waitVs {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : TagEmbed t T)
     {k : Nat} (hvs : queueCount .vs (T.map Prod.snd) ≤ k) :
     TagEmbed { t with vs := t.vs.drop (t.vs.length - k) } T := by
@@ -835,23 +860,27 @@ theorem TagEmbed.waitVs {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : T
   obtain ⟨hv, ⟨ps, hs⟩, hl, hm⟩ := hE
   exact ⟨hv, drop_suffix_map _ _ _ _ hs _ hvs, hl, hm⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem tkeys_mid {q : MemQueue} (pre post : List (Nat × InflightOp W)) (k : Nat)
     {e e' : InflightOp W} (hq : e'.queue = e.queue) :
     tkeys q (pre ++ (k, e') :: post) = tkeys q (pre ++ (k, e) :: post) := by
   simp only [tkeys, List.filter_append, List.filter_cons, hq]
   split <;> simp
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.congr {t : TagQueues} {T₁ T₂ : List (Nat × InflightOp W)}
     (h : ∀ q, tkeys q T₁ = tkeys q T₂) (hE : TagEmbed t T₁) : TagEmbed t T₂ := by
   obtain ⟨hv, hs, hl, hm⟩ := hE
   exact ⟨by rw [← h]; exact hv, by rw [← h]; exact hs, by rw [← h]; exact hl,
     by rw [← h]; exact hm⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem tkeys_erase_other {q : MemQueue} (pre post : List (Nat × InflightOp W)) {k : Nat}
     {e : InflightOp W} (hq : e.queue ≠ q) :
     tkeys q (pre ++ post) = tkeys q (pre ++ (k, e) :: post) := by
   simp [tkeys, List.filter_append, hq]
 
+omit [OpLean.Lang.HwFp] in
 theorem tkeys_erase_first {q : MemQueue} (pre post : List (Nat × InflightOp W)) {k : Nat}
     {e : InflightOp W} (hq : e.queue = q) (hpre : ∀ x ∈ pre, x.2.queue ≠ q) :
     tkeys q (pre ++ (k, e) :: post) = k :: tkeys q (pre ++ post) := by
@@ -859,6 +888,7 @@ theorem tkeys_erase_first {q : MemQueue} (pre post : List (Nat × InflightOp W))
     List.filter_eq_nil_iff.2 (fun x hx => by simpa using hpre x hx)
   simp [tkeys, List.filter_append, hq, this]
 
+omit [OpLean.Lang.HwFp] in
 theorem TagEmbed.smem {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : TagEmbed t T)
     (hins : ∀ ke ∈ T, ∀ te ∈ t.lgkm, te.idx = ke.1 → te.ins = ke.2.ins)
     {k : Nat} {e : InflightOp W} (hke : (k, e) ∈ T) (hq : e.queue = .lgkm)
@@ -867,6 +897,7 @@ theorem TagEmbed.smem {t : TagQueues} {T : List (Nat × InflightOp W)} (hE : Tag
   obtain ⟨te, hte, htk⟩ := List.mem_map.1 (hE.lgkmMem k hk)
   exact List.any_eq_true.2 ⟨te, hte, by rw [hins _ hke te hte htk]; exact hs⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Retiring an entry allowed by the retirement order keeps the tag embedding. -/
 theorem TagEmbed.erase {t : TagQueues} (pre post : List (Nat × InflightOp W)) {k : Nat}
     {e : InflightOp W} (hE : TagEmbed t (pre ++ (k, e) :: post))
@@ -939,6 +970,7 @@ structure LockInv {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W)
       ¬ (o.fp ((MProg.lockAt p st₀ k).waves u)).hbmW a) →
     wg.hbm a = (MProg.lockAt p st₀ (pcs w)).hbm a
 
+omit [OpLean.Lang.HwFp] in
 theorem LockInv.init {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W) :
     LockInv p st₀ st₀ (fun _ : Fin NW => 0) where
   epoch _ _ := rfl
@@ -947,6 +979,7 @@ theorem LockInv.init {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W) 
   lds _ _ _ := rfl
   hbm _ _ _ := rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- When all waves are at the same position, the asynchronous state is the lock-step state. -/
 theorem LockInv.eq_lockAt {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState NW W}
     {pcs : Fin NW → Nat} (hNW : 0 < NW) (hDrf : DrfAlongLockstep p st₀)
@@ -991,6 +1024,7 @@ theorem LockInv.eq_lockAt {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupStat
   · funext w
     rw [hInv.waves w, hb w]
 
+omit [OpLean.Lang.HwFp] in
 /-- A wave executing its current operation preserves the invariant. -/
 theorem LockInv.waveStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState NW W}
     {pcs : Fin NW → Nat} (hDrf : DrfAlongLockstep p st₀) (hInv : LockInv p st₀ wg pcs)
@@ -1101,6 +1135,7 @@ theorem LockInv.waveStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState
       rw [updatePc_ne _ _ hu, hFrH a hnw]
       exact hInv.hbm a u hP'
 
+omit [OpLean.Lang.HwFp] in
 /-- Passing a barrier preserves the invariant. -/
 theorem LockInv.barrierStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState NW W}
     {pcs : Fin NW → Nat} (hNW : 0 < NW) (hDrf : DrfAlongLockstep p st₀)
@@ -1172,12 +1207,14 @@ theorem flushAll_split (s : InflightState NW W) {w : Fin NW} {a b : List (Fin NW
     flushAll s = flushL b (flushAux w (flushL a s.wg s.pend) (s.pend w)) s.pend := by
   unfold flushAll; rw [hs, flushL_append, flushL_cons]
 
+omit [OpLean.Lang.HwFp] in
 theorem finRange_nodup_split {w : Fin NW} {a b : List (Fin NW)}
     (hs : List.finRange NW = a ++ w :: b) : w ∉ a ∧ w ∉ b ∧ (a ++ w :: b).Nodup := by
   have hnd : (a ++ w :: b).Nodup := hs ▸ List.nodup_finRange NW
   have hnd' := List.nodup_append.1 hnd
   exact ⟨fun h => hnd'.2.2 w h w List.mem_cons_self rfl, (List.nodup_cons.1 hnd'.2.1).1, hnd⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_ab_ne {w : Fin NW} {a b : List (Fin NW)} (hwa : w ∉ a) (hwb : w ∉ b) {u : Fin NW}
     (hu : u ∈ a ++ b) : u ≠ w := by
   rintro rfl
@@ -1247,6 +1284,7 @@ theorem flushAll_front_eq {arch : String} {s s' : InflightState NW W} {w : Fin N
 
 /-! ### Scalar registers of a flush depend on no memory -/
 
+omit [OpLean.Lang.HwFp] in
 theorem instrCtrlPure_of_hwQueue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true) :
     instrCtrlPure ins = true := by
@@ -1602,6 +1640,7 @@ theorem walk_none {prog : Cdna3Program} {L : BvWorkgroupState NW W} {l : List Cd
     (h : LockWalk prog none L l) : l = [] := by
   cases h; rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem drop_eq_cons {σ : List Cdna3Instr} {n : Nat} {x : Cdna3Instr} {r : List Cdna3Instr}
     (h : σ.drop n = x :: r) : σ[n]? = some x ∧ σ.drop (n + 1) = r := by
   have hn : n < σ.length := by
@@ -1619,6 +1658,7 @@ theorem lockAt_succ_item {σ : List Cdna3Instr} (st₀ : BvWorkgroupState NW W) 
   rw [MProg.lockAt_succ _ st₀ (x := cfgItem ins) (by rw [List.getElem?_map, h]; rfl)]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem ep_update {σ : List Cdna3Instr} {n : Fin NW → Nat}
     (hep : ∀ u v, instrEpochOf σ (n u) = instrEpochOf σ (n v)) {w : Fin NW} {ins : Cdna3Instr}
     (h : σ[n w]? = some ins) (hne : ins ≠ .sBarrier) :
@@ -1630,6 +1670,7 @@ theorem ep_update {σ : List Cdna3Instr} {n : Fin NW → Nat}
     · rw [updatePc_ne _ _ hu]
   intro u v; rw [hs, hs]; exact hep u v
 
+omit [OpLean.Lang.HwFp] in
 theorem len_update {σ : List Cdna3Instr} {n : Fin NW → Nat} (hlen : ∀ u, n u ≤ σ.length)
     {w : Fin NW} (hlt : n w < σ.length) : ∀ u, updatePc n w (n w + 1) u ≤ σ.length := by
   intro u
@@ -1637,6 +1678,7 @@ theorem len_update {σ : List Cdna3Instr} {n : Fin NW → Nat} (hlen : ∀ u, n 
   · subst hu; rw [updatePc_self]; omega
   · rw [updatePc_ne _ _ hu]; exact hlen u
 
+omit [OpLean.Lang.HwFp] in
 theorem lt_update {n : Fin NW → Nat} {w u : Fin NW} {k : Nat} (h : k < n u) :
     k < updatePc n w (n w + 1) u := by
   by_cases hu : u = w

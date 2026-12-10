@@ -20,21 +20,28 @@ namespace OpLean.High
 
 open OpLean.Lang
 
+
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 16384 in
 theorem multiWaveWmmaGemm64Rdna3_encode_ok :
     checkProgramEncodeBool multiWaveWmmaGemm64Rdna3Verified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm64Rdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert multiWaveWmmaGemm64Rdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound multiWaveWmmaGemm64Rdna3Verified noteBytes
     multiWaveWmmaGemm64Rdna3_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 16384 in
 theorem multiWaveWmmaGemm64Rdna3_opt_encode_ok :
     checkProgramEncodeBool multiWaveWmmaGemm64Rdna3Verified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm64Rdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized multiWaveWmmaGemm64Rdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound_opt multiWaveWmmaGemm64Rdna3Verified noteBytes

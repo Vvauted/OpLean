@@ -52,6 +52,8 @@ open OpLean.AMDGPU
 open OpLean.Lang
 open OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 2. ELF64 `.kd` Descriptor ↔ `abiInitBvWaveState` / `abiInitBvWorkgroupState` Alignment
 -- ===========================================================================
@@ -82,6 +84,7 @@ def AbiInitDescriptorAligned (prog : Cdna3Program) (desc : UnpackedKernelDescrip
   -- retirement; `WGP_MODE` → `wgpTailCheck`).
   (prog.arch = "gfx1100" → Rdna3Rsrc1ModeOk desc.rsrc1)
 
+omit [OpLean.Lang.HwFp] in
 /-- Initial `abiInitBvWaveState` matches all hardware register/kernarg preconditions encoded in the
 unpacked AMDHSA `.kd` descriptor (`s[0:1]` kernarg ptr base, `wgIdX/Y/Z` SGPRs, lane-ID VGPR `v0`). -/
 theorem abiInitBvWaveState_aligns_descriptor {W : Nat} (prog : Cdna3Program)
@@ -109,6 +112,7 @@ theorem abiInitBvWaveState_aligns_descriptor {W : Nat} (prog : Cdna3Program)
     simp [abiInitBvWaveState, hEx, hEy]
   · intro l; rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem abiInitBvWorkgroupState_aligns_descriptor {NW W : Nat} (prog : Cdna3Program)
     (desc : UnpackedKernelDescriptor) (lay : ElfCoLayout)
     (hAlign : AbiInitDescriptorAligned prog desc lay) (hpad : prog.userSgprPad = 0)
@@ -135,6 +139,7 @@ theorem abiInitBvWorkgroupState_aligns_descriptor {NW W : Nat} (prog : Cdna3Prog
     simp [abiInitBvWorkgroupState, abiInitBvWaveState, hEx, hEy]
   · intro l; rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- **Padded-descriptor ABI alignment (`UserSGPRInit16Bug`).** For any program (in particular
 the emitted `vk.emitted`, whose `userSgprPad` is `14 - #ids` on gfx1100 wave32), the hardware
 launch state `abiLaunchBvWaveState` has the kernarg pointer SGPRs `s[0:1]` and the workgroup ids at
@@ -226,6 +231,7 @@ structure VerticalElfCoCertEmitted (vk : VerifiedKernel) (noteBytes : ByteArray)
   userSgprInit16 : vk.emitted.arch = "gfx1100" → vk.emitted.wavefrontSize = 32 →
     decodeRsrc2UserSgprs cert.desc.rsrc2 + numWgIds vk.emitted.abi = 16
 
+omit [OpLean.Lang.HwFp] in
 private theorem mkVerticalElfCoCert (vk : VerifiedKernel) (prog : Cdna3Program)
     (noteBytes : ByteArray)
     (hEnc : checkProgramEncodeBool prog = true)
@@ -369,6 +375,7 @@ private theorem mkVerticalElfCoCert (vk : VerifiedKernel) (prog : Cdna3Program)
     abiAligned := hAlign
   }⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- **Core Lower-Half Vertical Bridge (`verifiedKernel_elfCo_sound`)**:
 Any `VerifiedKernel` whose compiled `Cdna3Program` passes `checkProgramEncodeBool` produces a full
 ELF64 `.co` binary certificate linking `CfgSafe`, `EncodeSound`, `ElfDescriptorSound`, and `GAbiConfig`. -/
@@ -381,6 +388,7 @@ theorem verifiedKernel_elfCo_sound (vk : VerifiedKernel) (noteBytes : ByteArray)
     vk.compiled_cfgSafe vk.compiled_cfgRegSafe vk.compiled_ldsFit vk.compiled_zeroSpill
     rfl rfl rfl rfl hKa32 hWf (by rw [show vk.compiled.userSgprPad = 0 from rfl]; omega)
 
+omit [OpLean.Lang.HwFp] in
 /-- **Optimized-Program Vertical Bridge (`verifiedKernel_elfCo_sound_opt`)**:
 certifies the fallthrough-elided `vk.compiledOptimized`, the input of the emission stage. The binary
 `emit-high-co` writes is `vk.emitted` (`verifiedKernel_elfCo_sound_emitted`). -/
@@ -416,6 +424,7 @@ theorem verifiedKernel_elfCo_sound_emitted (vk : VerifiedKernel) (noteBytes : By
            execHazardSafe := vk.emitted_execHazardSafe
            userSgprInit16 := fun ha hw => by rw [hU]; exact vk.emitted_userSgprInit16 ha hw }⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem lowerHKernel_wavefrontSize_ok (hk : HKernel) :
     (compileKernel (lowerHKernel hk)).wavefrontSize = 32 ∨
     (compileKernel (lowerHKernel hk)).wavefrontSize = 64 := by
@@ -778,30 +787,37 @@ theorem strongIR_wgMatrix_to_elfCo_emitted_sound {NW : Nat} (hk : HKernel) (vk :
 -- 5. Zero-Sorry Concrete Flagship ELF64 `.co` Certificates (RDNA3 & CDNA3)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 8192 in
 theorem doubleBufWmmaGemmRdna3_encode_ok :
     checkProgramEncodeBool doubleBufWmmaGemmRdna3Verified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 8192 in
 theorem predicatedTailReduceRdna3_encode_ok :
     checkProgramEncodeBool predicatedTailReduceRdna3Verified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 8192 in
 theorem dualPathReduceRdna3_encode_ok :
     checkProgramEncodeBool dualPathReduceRdna3Verified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 8192 in
 theorem multiWaveFmaReduceRdna3_encode_ok :
     checkProgramEncodeBool multiWaveFmaReduceRdna3Verified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 8192 in
 theorem fusedResidualRmsNorm_encode_ok :
     checkProgramEncodeBool fusedResidualRmsNormVerified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 8192 in
 theorem doubleBufSwizzledGemm_encode_ok :
     checkProgramEncodeBool doubleBufSwizzledGemmVerified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 1 (`gfx1100` Double-Buffered XOR-Swizzled WMMA BF16 GEMM) complete vertical ELF64 `.co`
 theorem: links `CfgSafe`, `EncodeSound` `.text` RDNA3 machine decoding, and `ElfDescriptorSound`
 `.rodata` `.kd` descriptor + ABI alignment. -/
@@ -810,74 +826,87 @@ theorem doubleBufWmmaGemmRdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
   verifiedKernel_elfCo_sound doubleBufWmmaGemmRdna3Verified noteBytes
     doubleBufWmmaGemmRdna3_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 2 (`gfx1100` Predicated Tail Reduction) complete vertical ELF64 `.co` certificate. -/
 theorem predicatedTailReduceRdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert predicatedTailReduceRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound predicatedTailReduceRdna3Verified noteBytes
     predicatedTailReduceRdna3_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 3 (`gfx1100` Dual-Path Reduction) complete vertical ELF64 `.co` certificate. -/
 theorem dualPathReduceRdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert dualPathReduceRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound dualPathReduceRdna3Verified noteBytes
     dualPathReduceRdna3_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 4 (`gfx1100` 4-Wave Butterfly FMA+Reduce) complete vertical ELF64 `.co` certificate. -/
 theorem multiWaveFmaReduceRdna3_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert multiWaveFmaReduceRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound multiWaveFmaReduceRdna3Verified noteBytes
     multiWaveFmaReduceRdna3_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- CDNA3 (`gfx942`) Fused Residual + RMSNorm complete vertical ELF64 `.co` certificate. -/
 theorem fusedResidualRmsNorm_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert fusedResidualRmsNormVerified noteBytes) :=
   verifiedKernel_elfCo_sound fusedResidualRmsNormVerified noteBytes
     fusedResidualRmsNorm_encode_ok (by decide) (Or.inr rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- CDNA3 (`gfx942`) Double-Buffered Swizzled GEMM complete vertical ELF64 `.co` certificate. -/
 theorem doubleBufSwizzledGemm_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert doubleBufSwizzledGemmVerified noteBytes) :=
   verifiedKernel_elfCo_sound doubleBufSwizzledGemmVerified noteBytes
     doubleBufSwizzledGemm_encode_ok (by decide) (Or.inr rfl)
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 theorem doubleBufWmmaGemmRdna3_opt_encode_ok :
     checkProgramEncodeBool doubleBufWmmaGemmRdna3Verified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 theorem predicatedTailReduceRdna3_opt_encode_ok :
     checkProgramEncodeBool predicatedTailReduceRdna3Verified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 theorem dualPathReduceRdna3_opt_encode_ok :
     checkProgramEncodeBool dualPathReduceRdna3Verified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 8000000 in
 theorem multiWaveFmaReduceRdna3_opt_encode_ok :
     checkProgramEncodeBool multiWaveFmaReduceRdna3Verified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 1 optimized ELF64 `.co` vertical certificate. -/
 theorem doubleBufWmmaGemmRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized doubleBufWmmaGemmRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound_opt doubleBufWmmaGemmRdna3Verified noteBytes
     doubleBufWmmaGemmRdna3_opt_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 2 optimized ELF64 `.co` vertical certificate. -/
 theorem predicatedTailReduceRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized predicatedTailReduceRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound_opt predicatedTailReduceRdna3Verified noteBytes
     predicatedTailReduceRdna3_opt_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 3 optimized ELF64 `.co` vertical certificate. -/
 theorem dualPathReduceRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized dualPathReduceRdna3Verified noteBytes) :=
   verifiedKernel_elfCo_sound_opt dualPathReduceRdna3Verified noteBytes
     dualPathReduceRdna3_opt_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- Flagship 4 optimized ELF64 `.co` vertical certificate. -/
 theorem multiWaveFmaReduceRdna3_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized multiWaveFmaReduceRdna3Verified noteBytes) :=

@@ -105,6 +105,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. Queues and in-flight operations -/
 
 /-- The three hardware counters/queues of a wave. -/

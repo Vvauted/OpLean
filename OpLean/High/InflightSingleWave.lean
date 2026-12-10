@@ -42,12 +42,16 @@ single-wave RDNA3 kernels:
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Generic 1-Wave Bridge: `BvCfgExec` → `LockWalk` (`NW = 1`, any `W`)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem finRange_one : List.finRange 1 = [(0 : Fin 1)] := by decide
 
+omit [OpLean.Lang.HwFp] in
 private theorem lockRun_cons_item {NW W : Nat} (x : MItem W) (xs : MProg W)
     (st : BvWorkgroupState NW W) :
     MProg.lockRun (x :: xs) st = MProg.lockRun xs (MProg.lockRun [x] st) := by
@@ -73,6 +77,7 @@ theorem waveView_lockRun_cfgItem_one {W : Nat} (ins : Cdna3Instr)
     subst hk
     rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem abiInitBvWorkgroupState_waveView_zero {W : Nat} (abiCfg : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     waveView (abiInitBvWorkgroupState 1 W abiCfg hbm kernarg wgX wgY wgZ) 0 =
@@ -258,6 +263,9 @@ open OpLean.High.Suite
 -- 2. Single-Wave `WalkCert` and `vk.emitted` In-Flight Adapters
 -- ===========================================================================
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- Any single-wave `BvCfgExec` proof yields a `WalkCert` of the same program. -/
 theorem walkCert_of_bvCfgExec {W : Nat} {prog : Cdna3Program}
     {st₀ : BvWorkgroupState 1 W} {wsF : BvWaveState W}
@@ -357,7 +365,8 @@ theorem doubleBufWmmaGemmRdna3_emitted_inflight_refines_hbm
     (hBoundA : 2 * ((16 * wgY + 16) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((16 * wgX + 16) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN16 : 16 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((16 * wgY + 16) * (u32s 1).toNat + (16 * wgX + 16)) < 2 ^ 32) :
+    (hBoundC : 4 * ((16 * wgY + 16) * (u32s 1).toNat + (16 * wgX + 16)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot) :
     ∀ stF : BvWorkgroupState 1 32,
       InflightFtRun doubleBufWmmaGemmRdna3Verified.emitted
         (abiLaunchBvWorkgroupState doubleBufWmmaGemmRdna3Verified.emitted.userSgprPad 1 32
@@ -503,8 +512,8 @@ theorem tailFmaAxpyFp32Rdna3_emitted_inflight_refines_hbm
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF →
       (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
         stF.hbm (hElemAddr64 (ptrs 3) wgX 32 0 l.val) =
-          f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
-                         (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val)))
+          f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val))
+                         (hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val))
                  (hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val))) ∧
       (∀ a : BitVec 64,
         (∀ l : Fin 32, wgX * 32 + l.val < (u32s 0).toNat →
@@ -640,7 +649,7 @@ theorem condFmaOrFmulFp32Rdna3_emitted_inflight_refines_hbm
           (let x := hbmInit (hElemAddr64 (ptrs 0) wgX 32 0 l.val)
            let w := hbmInit (hElemAddr64 (ptrs 1) wgX 32 0 l.val)
            let b := hbmInit (hElemAddr64 (ptrs 2) wgX 32 0 l.val)
-           if u32s 0 ≠ 0#32 then f32Add (f32Mul x w) b else f32Mul x w)) ∧
+           if u32s 0 ≠ 0#32 then f32Fma x w b else f32Mul x w)) ∧
       (∀ a : BitVec 64,
         (∀ l : Fin 32, a ≠ hElemAddr64 (ptrs 3) wgX 32 0 l.val) →
         stF.hbm a = hbmInit a) := by
@@ -755,7 +764,8 @@ theorem wmmaGemmRdna3_emitted_inflight_refines_hbm
       hbmInit (bPtr + BitVec.ofNat 64 (32 * c.val + 4 * p.val)) =
         packBf16Pair
           (natToBf16Bits (B ⟨2 * p.val, by omega⟩ c))
-          (natToBf16Bits (B ⟨2 * p.val + 1, by omega⟩ c))) :
+          (natToBf16Bits (B ⟨2 * p.val + 1, by omega⟩ c)))
+    (hW : WmmaIntExact HwFp.wmmaDot) :
     ∀ stF : BvWorkgroupState 1 32,
       InflightFtRun OpLean.Examples.WmmaGemmRdna3.verified.emitted
         (abiLaunchBvWorkgroupState OpLean.Examples.WmmaGemmRdna3.verified.emitted.userSgprPad 1 32
@@ -799,7 +809,8 @@ theorem tiledWmmaGemmRdna3_emitted_inflight_refines_hbm
       hbmInit (bPtr + BitVec.ofNat 64 (2 * ((tj * 16 + c.val) * (32 * (kLoop + 1)) + 2 * p))) =
         packBf16Pair
           (natToBf16Bits (B (2 * p) (tj * 16 + c.val)))
-          (natToBf16Bits (B (2 * p + 1) (tj * 16 + c.val)))) :
+          (natToBf16Bits (B (2 * p + 1) (tj * 16 + c.val))))
+    (hW : WmmaIntExact HwFp.wmmaDot) :
     let K := 32 * (kLoop + 1)
     let M := 16 * bm
     let N := 16 * bn
@@ -838,6 +849,9 @@ open OpLean OpLean.Lang OpLean.AMDGPU OpLean.High
 -- 5. All 8 LLM Inference Lane Kernels (`vk.emitted` In-Flight Soundness)
 -- ===========================================================================
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- Emitted-binary in-flight functional specification of a lane kernel against `s : LStmt`. -/
 def LaneKernel.EmittedInflightSpec (k : LaneKernel) (vk : VerifiedKernel) (s : LStmt) : Prop :=
   ∀ (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32),
@@ -865,6 +879,7 @@ theorem LaneKernel.emitted_inflight_of_functional {k : LaneKernel} {vk : Verifie
   obtain ⟨wsF, hCfg, hDen⟩ := hex
   rwa [inflightFt_emitted_one_hbm_eq_vk vk hI hbm kernarg wgX wgY wgZ hCfg hRun]
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem packBf16_gInflightCheck : packBf16Verified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -899,6 +914,7 @@ theorem packBf16_emitted_inflight_spec
   rw [hEq]
   exact packBf16_den_spec ptrs u32s hbm wgX wgY h7 hs hb
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem swiglu_gInflightCheck : swigluVerified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -907,6 +923,7 @@ theorem swiglu_emitted_inflight_functional :
     swigluLK.EmittedInflightSpec swigluVerified swigluStmt :=
   LaneKernel.emitted_inflight_of_functional rfl swiglu_gInflightCheck swiglu_functional
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem rope_gInflightCheck : ropeVerified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -915,6 +932,7 @@ theorem rope_emitted_inflight_functional :
     ropeLK.EmittedInflightSpec ropeVerified ropeStmt :=
   LaneKernel.emitted_inflight_of_functional rfl rope_gInflightCheck rope_functional
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem resRmsNormC2_gInflightCheck : resRmsNormC2Verified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -923,6 +941,7 @@ theorem resRmsNormC2_emitted_inflight_functional :
     (resRmsNormLK 2).EmittedInflightSpec resRmsNormC2Verified (resRmsNormStmt 2) :=
   LaneKernel.emitted_inflight_of_functional rfl resRmsNormC2_gInflightCheck resRmsNormC2_functional
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem resRmsNormC10_gInflightCheck : resRmsNormC10Verified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -931,6 +950,7 @@ theorem resRmsNormC10_emitted_inflight_functional :
     (resRmsNormLK 10).EmittedInflightSpec resRmsNormC10Verified (resRmsNormStmt 10) :=
   LaneKernel.emitted_inflight_of_functional rfl resRmsNormC10_gInflightCheck resRmsNormC10_functional
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem causalSoftmaxC2_gInflightCheck : causalSoftmaxC2Verified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -939,6 +959,7 @@ theorem causalSoftmaxC2_emitted_inflight_functional :
     (causalSoftmaxLK 2).EmittedInflightSpec causalSoftmaxC2Verified (causalSoftmaxStmt 2) :=
   LaneKernel.emitted_inflight_of_functional rfl causalSoftmaxC2_gInflightCheck causalSoftmaxC2_functional
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem causalSoftmaxC4_gInflightCheck : causalSoftmaxC4Verified.kernel.inflightCheck 1 32 = true := by
   decide +kernel
@@ -947,6 +968,7 @@ theorem causalSoftmaxC4_emitted_inflight_functional :
     (causalSoftmaxLK 4).EmittedInflightSpec causalSoftmaxC4Verified (causalSoftmaxStmt 4) :=
   LaneKernel.emitted_inflight_of_functional rfl causalSoftmaxC4_gInflightCheck causalSoftmaxC4_functional
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 100000 in
 theorem causalSoftmaxC8_gInflightCheck : causalSoftmaxC8Verified.kernel.inflightCheck 1 32 = true := by
   decide +kernel

@@ -80,7 +80,7 @@ private def getStmtHeadName? (headName : Name) (stmtPos : Nat) : TacticM (Option
 or schedule-universal multi-wave `HWgExec` (`isWg = true`). -/
 partial def stepHighWpCore (isWg : Bool) : TacticM Unit := withMainContext do
   let headName := if isWg then ``OpLean.High.HWgExec else ``OpLean.High.HExecWP
-  let stmtPos := if isWg then 4 else 2
+  let stmtPos := if isWg then 5 else 3
   let some (sName, stWhnf) ← getStmtHeadName? headName stmtPos | return
   if sName == ``OpLean.High.HStmt.parGrid then
     if isWg then evalTactic (← `(tactic| apply OpLean.High.HWgExec.parGrid))
@@ -200,7 +200,7 @@ private def runHMatWpLeaf (n : Name) : TacticM Bool := do
 
 /-- Recursive high-level WP stepper for double-buffered Wave32 tensor-core `HMatrixExecWP` goals. -/
 partial def stepMatrixWpCore : TacticM Unit := withMainContext do
-  let some (sName, stWhnf) ← getStmtHeadName? ``OpLean.High.HMatrixExecWP 1 | return
+  let some (sName, stWhnf) ← getStmtHeadName? ``OpLean.High.HMatrixExecWP 2 | return
   if sName == ``OpLean.High.HStmt.parGrid then
     evalTactic (← `(tactic| apply OpLean.High.HMatrixExecWP.parGrid))
     onGoals stepMatrixWpCore
@@ -719,7 +719,7 @@ elab "wg_frame" : tactic => withMainContext do
     throwError "wg_frame: no valid VRegFrame path closed target"
 
 private def stepWgMatCore : TacticM Bool := withMainContext do
-  let some (sName, stWhnf) ← getStmtHeadName? ``OpLean.High.HWgMatrixExecWP 2 | return false
+  let some (sName, stWhnf) ← getStmtHeadName? ``OpLean.High.HWgMatrixExecWP 3 | return false
   if sName == ``OpLean.High.HStmt.parGrid then
     evalTactic (← `(tactic| apply OpLean.High.HWgMatrixExecWP.parGrid))
     return true

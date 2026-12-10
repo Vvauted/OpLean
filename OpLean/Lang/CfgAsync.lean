@@ -28,6 +28,8 @@ asynchronous execution (`BvWgAsyncExec`) of one instruction trace: the lock-step
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. Control purity -/
 
 /-- `true` if the new scalar registers and `scc` after `ins` depend only on the old scalar
@@ -49,12 +51,14 @@ def instrCtrlPure : Cdna3Instr → Bool
 def Cdna3Program.ctrlPure (prog : Cdna3Program) : Bool :=
   prog.blocks.all (fun b => b.instrs.all instrCtrlPure)
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_inv {α β : Type _} (P : α → Prop) (f : α → β → α) (l : List β)
     (h : ∀ a b, P a → P (f a b)) : ∀ a, P a → P (l.foldl f a) := by
   induction l with
   | nil => intro a ha; exact ha
   | cons b rest ih => intro a ha; exact ih _ (h a b ha)
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_rel2 {α β : Type _} (R : α → α → Prop) (f : α → β → α) (l : List β)
     (h : ∀ a₁ a₂ b, R a₁ a₂ → R (f a₁ b) (f a₂ b)) :
     ∀ a₁ a₂, R a₁ a₂ → R (l.foldl f a₁) (l.foldl f a₂) := by
@@ -62,6 +66,7 @@ private theorem foldl_rel2 {α β : Type _} (R : α → α → Prop) (f : α →
   | nil => intro a₁ a₂ ha; exact ha
   | cons b rest ih => intro a₁ a₂ ha; exact ih _ _ (h a₁ a₂ b ha)
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteSpanDwords_ctrl {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) (h : ¬ sp.kind = .sgpr) :
     (bvWriteSpanDwords st sp n vals).sgprs = st.sgprs ∧
@@ -84,6 +89,7 @@ private theorem execWmma_ctrl {W : Nat} (st : BvWaveState W) (vdst srcA srcB acc
   · exact bvWriteSpanDwords_ctrl _ _ _ _ h
   · exact ⟨rfl, rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvLoadKernargs_ctrl {W : Nat} (v₁ v₂ : BvWaveState W) (hs : v₁.sgprs = v₂.sgprs)
     (hc : v₁.scc = v₂.scc) (hk : v₁.kernarg = v₂.kernarg) (sdst count sbase offset : Nat) :
     (bvLoadKernargs v₁ sdst count sbase offset).sgprs =
@@ -100,6 +106,7 @@ private theorem bvLoadKernargs_ctrl {W : Nat} (v₁ v₂ : BvWaveState W) (hs : 
     (fun a₁ a₂ d ha => ?_) _ _ ⟨rfl, rfl⟩
   exact ⟨by simp only [ha.1], ha.2⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem ctrl_of_frame {W : Nat} {f : BvWaveState W → BvWaveState W}
     (hf : ∀ v, (f v).sgprs = v.sgprs ∧ (f v).scc = v.scc) {v₁ v₂ : BvWaveState W}
     (hs : v₁.sgprs = v₂.sgprs) (hc : v₁.scc = v₂.scc) :
@@ -153,6 +160,7 @@ theorem execBvInstr_ctrl_of_pure {W} {ins} (h : instrCtrlPure ins = true) {v₁ 
       subst hs hc hk
       exact ⟨rfl, rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Every instruction of a control-pure program is control-pure. -/
 theorem cfgInstrAt_ctrlPure {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr}
     (h : cfgInstrAt prog p = some ins) (hC : prog.ctrlPure = true) :
@@ -169,6 +177,7 @@ theorem cfgInstrAt_ctrlPure {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr
 
 /-! ## 2. Lock-step paths and walks -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem lockRun_cons {NW W : Nat} (x : MItem W) (xs : MProg W)
     (st : BvWorkgroupState NW W) :
     MProg.lockRun (x :: xs) st = MProg.lockRun xs (MProg.lockRun [x] st) := by
@@ -292,6 +301,7 @@ private def cfgFetch (prog : Cdna3Program) : Option CfgPos → Option Cdna3Instr
   | some p => cfgInstrAt prog p
   | none => none
 
+omit [OpLean.Lang.HwFp] in
 private theorem cfgFetch_eq_some {prog : Cdna3Program} {x : Option CfgPos} {ins : Cdna3Instr}
     (h : cfgFetch prog x = some ins) : ∃ p, x = some p ∧ cfgInstrAt prog p = some ins := by
   cases x with
@@ -371,18 +381,21 @@ private def nbar (I : Nat → Option Cdna3Instr) : Nat → Nat
   | 0 => 0
   | k + 1 => nbar I k + (if I k = some .sBarrier then 1 else 0)
 
+omit [OpLean.Lang.HwFp] in
 private theorem nbar_mono (I : Nat → Option Cdna3Instr) {a b : Nat} (h : a ≤ b) :
     nbar I a ≤ nbar I b := by
   induction h with
   | refl => exact Nat.le_refl _
   | step _ ih => simp only [nbar]; omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem nbar_lt (I : Nat → Option Cdna3Instr) {k k' : Nat} (hk : I k = some .sBarrier)
     (h : k < k') : nbar I k < nbar I k' := by
   have h1 : nbar I (k + 1) = nbar I k + 1 := by simp [nbar, hk]
   have h2 := nbar_mono I (show k + 1 ≤ k' from h)
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem exists_list (I : Nat → Option Cdna3Instr) :
     ∀ L, (∀ k, k < L → I k ≠ none) →
       ∃ σ : List Cdna3Instr, σ.length = L ∧ ∀ k, k < L → σ[k]? = I k

@@ -38,6 +38,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. A Syntactic Check on Structured Programs
 -- ===========================================================================
@@ -65,44 +67,58 @@ section CheckAll
 
 variable (P P' : Cdna3Instr → Bool) (Pit Pit' : Nat → Bool)
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_skip : GStmt.skip.checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_comment (tag : String) :
     (GStmt.comment tag).checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_waitVm (k : Nat) : (GStmt.waitVm k).checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_waitLgkm (k : Nat) :
     (GStmt.waitLgkm k).checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_waitBoth (vm lgkm : Nat) :
     (GStmt.waitBoth vm lgkm).checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_waitVs (k : Nat) : (GStmt.waitVs k).checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_barrier : GStmt.barrier.checkAll P Pit = true := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_seq (s₁ s₂ : GStmt) :
     (GStmt.seq s₁ s₂).checkAll P Pit = (s₁.checkAll P Pit && s₂.checkAll P Pit) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_ctaGrid (tag : String) (nc : GDimExpr) (waves : Nat)
     (body : GStmt) :
     (GStmt.ctaGrid tag nc waves body).checkAll P Pit = body.checkAll P Pit := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_call (nm : String) (body : GStmt) :
     (GStmt.call nm body).checkAll P Pit = body.checkAll P Pit := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_ifScalar (tag : String) (cond : Nat) (t e : GStmt) :
     (GStmt.ifScalar tag cond t e).checkAll P Pit = (t.checkAll P Pit && e.checkAll P Pit) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_predSplit (tag : String) (cond : Nat) (t e : GStmt) :
     (GStmt.predSplit tag cond t e).checkAll P Pit = (t.checkAll P Pit && e.checkAll P Pit) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_forRange (tag : String) (iter lim : Nat) (trips : GDimExpr)
     (body : GStmt) :
     (GStmt.forRange tag iter lim trips body).checkAll P Pit =
       (Pit iter && body.checkAll P Pit) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem GStmt.checkAll_pingPong (tag : String) (iter lim : Nat) (halfTrips : GDimExpr)
     (prolog p0 p1 epilog : GStmt) :
     (GStmt.pingPong tag iter lim halfTrips prolog p0 p1 epilog).checkAll P Pit =
@@ -111,6 +127,7 @@ variable (P P' : Cdna3Instr → Bool) (Pit Pit' : Nat → Bool)
 
 variable {P P' Pit Pit'}
 
+omit [OpLean.Lang.HwFp] in
 /-- On an atomic statement that leaves an instruction in a trace, the check is `P` on that
 instruction. -/
 theorem GStmt.checkAll_atomic {s : GStmt} {ins : Cdna3Instr} (hw : isWaitOnlyStmt s = false)
@@ -125,6 +142,7 @@ theorem GStmt.checkAll_atomic {s : GStmt} {ins : Cdna3Instr} (hw : isWaitOnlyStm
   | letScalar _ op _ _ => cases op <;> (obtain rfl := Option.some.inj hins; rfl)
   | _ => obtain rfl := Option.some.inj hins; rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- The check is monotone in both predicates. -/
 theorem GStmt.checkAll_mono (hP : ∀ ins, P ins = true → P' ins = true)
     (hPit : ∀ i, Pit i = true → Pit' i = true) (g : GStmt) :
@@ -151,6 +169,7 @@ theorem GStmt.checkAll_mono (hP : ∀ ins, P ins = true → P' ins = true)
   | letScalar _ op _ _ => cases op <;> exact hP _
   | _ => exact hP _
 
+omit [OpLean.Lang.HwFp] in
 /-- The check for a conjunction is the conjunction of the checks. -/
 theorem GStmt.checkAll_and (P P' : Cdna3Instr → Bool) (Pit Pit' : Nat → Bool) (g : GStmt) :
     g.checkAll (fun ins => P ins && P' ins) (fun i => Pit i && Pit' i) =
@@ -177,11 +196,13 @@ theorem GStmt.checkAll_and (P P' : Cdna3Instr → Bool) (Pit Pit' : Nat → Bool
   | letScalar _ op _ _ => cases op <;> rfl
   | _ => rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem GStmt.checkAll_and_iff (P P' : Cdna3Instr → Bool) (Pit Pit' : Nat → Bool) (g : GStmt) :
     g.checkAll (fun ins => P ins && P' ins) (fun i => Pit i && Pit' i) = true ↔
       g.checkAll P Pit = true ∧ g.checkAll P' Pit' = true := by
   rw [GStmt.checkAll_and, Bool.and_eq_true]
 
+omit [OpLean.Lang.HwFp] in
 /-- The trivial check holds for every program. -/
 theorem GStmt.checkAll_true (g : GStmt) : g.checkAll (fun _ => true) (fun _ => true) = true := by
   induction g with
@@ -218,6 +239,10 @@ open OpLean.AMDGPU
 -- 3. The Operations of a Trace
 -- ===========================================================================
 
+
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 private theorem mem_cons_op {W : Nat} {o o' : WaveOp W} {tr : MProg W}
     (h : MItem.op o ∈ MItem.op o' :: tr) : o = o' ∨ MItem.op o ∈ tr := by
   rcases List.mem_cons.mp h with h | h
@@ -329,6 +354,7 @@ theorem GTrace.ops_local {NW W : Nat} {g : GStmt} {st : BvWorkgroupState NW W} {
 -- 4. Preservation of Wave-Private Predicates along Lock-Step Runs
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaves_lift_pres {NW W : Nat} (o : WaveOp W) (R : BvWavePriv W → Prop)
     (h : o.Pres R) (u : Fin NW) :
     ∀ (ws : List (Fin NW)) (st : BvWorkgroupState NW W), R (st.waves u) →
@@ -346,6 +372,7 @@ private theorem applyWaves_lift_pres {NW W : Nat} (o : WaveOp W) (R : BvWavePriv
       · rw [applyWaveResult_waves_ne _ _ huw]
         exact h0
 
+omit [OpLean.Lang.HwFp] in
 /-- A predicate on a wave's private state that every operation of the trace preserves holds after
 the lock-step run. No data-race freedom is needed: an operation changes only the acting wave's
 private state. -/
@@ -362,6 +389,7 @@ theorem MProg.lockRun_pres {NW W : Nat} (tr : MProg W) (R : BvWavePriv W → Pro
           exact ih hxs _ (applyWaves_lift_pres o R (h o List.mem_cons_self) u _ st h0)
       | barrier => exact ih hxs st h0
 
+omit [OpLean.Lang.HwFp] in
 /-- A predicate on a wave's private state that every operation of the trace preserves holds at
 every position of the lock-step run. -/
 theorem MProg.lockAt_pres {NW W : Nat} (tr : MProg W) (R : BvWavePriv W → Prop)
@@ -369,6 +397,7 @@ theorem MProg.lockAt_pres {NW W : Nat} (tr : MProg W) (R : BvWavePriv W → Prop
     (u : Fin NW) (h0 : R (st.waves u)) : R ((MProg.lockAt tr st k).waves u) :=
   MProg.lockRun_pres (tr.take k) R (fun o ho => h o (List.mem_of_mem_take ho)) st u h0
 
+omit [OpLean.Lang.HwFp] in
 /-- A wave-private pseudo-operation preserves every predicate that its function preserves. -/
 theorem privOp_pres {W : Nat} (f : BvWavePriv W → BvWavePriv W) (R : BvWavePriv W → Prop)
     (h : ∀ p, R p → R (f p)) : (privOp f).Pres R :=
@@ -391,18 +420,22 @@ theorem instrOp_pres_sgpr {W : Nat} (ins : Cdna3Instr) (s : Nat) (c : BitVec 32)
   rw [execBvInstr_sgprs_frame ins v s h]
   exact hv
 
+omit [OpLean.Lang.HwFp] in
 theorem privOp_setScc_pres_vgpr {W : Nat} (b : Bool) (l : Fin W) (r : Nat) (c : BitVec 32) :
     (privOp (W := W) (privSetScc b)).Pres (fun p => p.vgprs l r = c) :=
   privOp_pres _ _ (fun _ hp => hp)
 
+omit [OpLean.Lang.HwFp] in
 theorem privOp_setScc_pres_sgpr {W : Nat} (b : Bool) (s : Nat) (c : BitVec 32) :
     (privOp (W := W) (privSetScc b)).Pres (fun p => p.sgprs s = c) :=
   privOp_pres _ _ (fun _ hp => hp)
 
+omit [OpLean.Lang.HwFp] in
 theorem privOp_bumpIter_pres_vgpr {W : Nat} (it : Nat) (l : Fin W) (r : Nat) (c : BitVec 32) :
     (privOp (W := W) (privBumpIter it)).Pres (fun p => p.vgprs l r = c) :=
   privOp_pres _ _ (fun _ hp => hp)
 
+omit [OpLean.Lang.HwFp] in
 theorem privOp_bumpIter_pres_sgpr {W : Nat} (it s : Nat) (c : BitVec 32) (h : s ≠ it) :
     (privOp (W := W) (privBumpIter it)).Pres (fun p => p.sgprs s = c) :=
   privOp_pres _ _ (fun p hp => by
@@ -477,6 +510,7 @@ theorem GTrace.lockRun_sgpr_frame {NW W : Nat} {g : GStmt} {st : BvWorkgroupStat
 -- 5. Operations with Empty Footprint
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 /-- Lock-step closed form of a local operation with empty footprint: every wave computes its new
 private state from its own view of the state before the step, and shared memory is unchanged. -/
 theorem MProg.lockRun_op_of_fp_empty {NW W : Nat} (o : WaveOp W) (hLoc : o.Local)
@@ -498,6 +532,7 @@ theorem MProg.lockRun_instrOp_private {NW W : Nat} (ins : Cdna3Instr)
   MProg.lockRun_op_of_fp_empty (instrOp ins) (instrOp_local ins)
     (fun p => instrFp_of_not_touchesMem ins p h) st
 
+omit [OpLean.Lang.HwFp] in
 /-- The lock-step run of a trace of local operations with empty footprints leaves shared memory
 unchanged. -/
 theorem MProg.lockRun_mem_of_fp_empty {NW W : Nat} (tr : MProg W)
@@ -558,12 +593,14 @@ theorem GTrace.lockAt_lds_of_noMem {NW W : Nat} {g : GStmt} {st : BvWorkgroupSta
 -- 6. Positions in Appended Traces
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockAt_append_left {NW W : Nat} (tr₁ tr₂ : MProg W) (st : BvWorkgroupState NW W)
     {k : Nat} (hk : k ≤ tr₁.length) :
     MProg.lockAt (tr₁ ++ tr₂) st k = MProg.lockAt tr₁ st k := by
   unfold MProg.lockAt
   rw [List.take_append_of_le_length hk]
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockAt_append_right {NW W : Nat} (tr₁ tr₂ : MProg W) (st : BvWorkgroupState NW W)
     (k : Nat) :
     MProg.lockAt (tr₁ ++ tr₂) st (tr₁.length + k) =
@@ -571,23 +608,27 @@ theorem MProg.lockAt_append_right {NW W : Nat} (tr₁ tr₂ : MProg W) (st : BvW
   unfold MProg.lockAt
   rw [List.take_length_add_append, MProg.lockRun_append]
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockAt_cons_succ {NW W : Nat} (x : MItem W) (tr : MProg W)
     (st : BvWorkgroupState NW W) (k : Nat) :
     MProg.lockAt (x :: tr) st (k + 1) = MProg.lockAt tr (MProg.lockRun [x] st) k := by
   unfold MProg.lockAt
   rw [List.take_succ_cons, MProg.lockRun_cons]
 
+omit [OpLean.Lang.HwFp] in
 /-- At the end of a trace, the segment index is the number of barriers of the trace. -/
 theorem MProg.epochOf_length {W : Nat} (tr : MProg W) :
     MProg.epochOf tr tr.length = (tr.filter MItem.isBarrier).length := by
   unfold MProg.epochOf
   rw [List.take_length]
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.epochOf_append_left {W : Nat} (tr₁ tr₂ : MProg W) {k : Nat}
     (hk : k ≤ tr₁.length) : MProg.epochOf (tr₁ ++ tr₂) k = MProg.epochOf tr₁ k := by
   unfold MProg.epochOf
   rw [List.take_append_of_le_length hk]
 
+omit [OpLean.Lang.HwFp] in
 /-- Past a prefix, the segment index is the number of barriers of the prefix plus the segment
 index in the rest. -/
 theorem MProg.epochOf_append_right {W : Nat} (tr₁ tr₂ : MProg W) (k : Nat) :
@@ -597,6 +638,7 @@ theorem MProg.epochOf_append_right {W : Nat} (tr₁ tr₂ : MProg W) (k : Nat) :
   unfold MProg.epochOf
   rw [List.take_length_add_append, List.filter_append, List.length_append]
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.epochOf_cons_succ {W : Nat} (x : MItem W) (tr : MProg W) (k : Nat) :
     MProg.epochOf (x :: tr) (k + 1) = (if x.isBarrier then 1 else 0) + MProg.epochOf tr k := by
   unfold MProg.epochOf
@@ -605,12 +647,14 @@ theorem MProg.epochOf_cons_succ {W : Nat} (x : MItem W) (tr : MProg W) (k : Nat)
   · rw [List.length_cons, Nat.add_comm]
   · rw [Nat.zero_add]
 
+omit [OpLean.Lang.HwFp] in
 /-- An operation at the head does not change segment indices. -/
 theorem MProg.epochOf_cons_op_succ {W : Nat} (o : WaveOp W) (tr : MProg W) (k : Nat) :
     MProg.epochOf (MItem.op o :: tr) (k + 1) = MProg.epochOf tr k := by
   rw [MProg.epochOf_cons_succ]
   exact Nat.zero_add _
 
+omit [OpLean.Lang.HwFp] in
 /-- A barrier at the head adds one to every later segment index. -/
 theorem MProg.epochOf_cons_barrier_succ {W : Nat} (tr : MProg W) (k : Nat) :
     MProg.epochOf (MItem.barrier :: tr) (k + 1) = MProg.epochOf tr k + 1 := by

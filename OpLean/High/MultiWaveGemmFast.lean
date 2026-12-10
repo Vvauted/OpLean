@@ -20,6 +20,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 set_option maxHeartbeats 800000 in
 /-- **Unrestricted `BitVec 16` End-to-End Theorem for `multiWaveWmmaGemm128FastRdna3Verified`**:
 Proves under schedule-universal `BvWgExec` (all `8!` wave interleavings) for arbitrary `BitVec 16`
@@ -74,7 +76,8 @@ theorem multiWaveWmmaGemm128FastRdna3_wg_refines_hbm
     (hBoundA : 2 * ((128 * wgY + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 2) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 2) + 16)) < 2 ^ 32)
     (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32) :
+    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot) :
     ∃ stF : BvWorkgroupState 8 32,
       BvWgExec multiWaveWmmaGemm128FastRdna3Verified.compiled
         (abiInitBvWorkgroupState 8 32 multiWaveWmmaGemm128FastRdna3Verified.kernel.abi hbmInit kernarg

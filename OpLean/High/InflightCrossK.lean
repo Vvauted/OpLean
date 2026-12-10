@@ -40,6 +40,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. The constant domain -/
 
 /-- Known scalar registers (index, value) and the condition flag if known. -/
@@ -83,6 +85,7 @@ def kStep (k : KState) (ins : Cdna3Instr) : KState :=
   | _ => { kn := k.kn.filter (fun e => !instrWritesSgpr ins e.1),
            sc := if instrWritesScc ins then none else k.sc }
 
+omit [OpLean.Lang.HwFp] in
 theorem knGet_mem {kn : List (Nat × BitVec 32)} {r : Nat} {u : BitVec 32}
     (h : knGet kn r = some u) : (r, u) ∈ kn := by
   unfold knGet at h
@@ -99,6 +102,7 @@ theorem knGet_mem {kn : List (Nat × BitVec 32)} {r : Nat} {u : BitVec 32}
       subst he; subst h
       exact hm
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_knIns {r : Nat} {v : BitVec 32} :
     ∀ {l : List (Nat × BitVec 32)} {e : Nat × BitVec 32}, e ∈ knIns r v l → e = (r, v) ∨ e ∈ l
   | [], e, h => by simp [knIns] at h; exact Or.inl h
@@ -114,6 +118,7 @@ theorem mem_knIns {r : Nat} {v : BitVec 32} :
           · exact Or.inl h
           · exact Or.inr (List.mem_cons_of_mem _ h)
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_knSet {kn : List (Nat × BitVec 32)} {r s : Nat} {v u : BitVec 32}
     (h : (s, u) ∈ knSet kn r v) : (s = r ∧ u = v) ∨ ((s, u) ∈ kn ∧ s ≠ r) := by
   rcases mem_knIns h with h | h
@@ -122,6 +127,7 @@ theorem mem_knSet {kn : List (Nat × BitVec 32)} {r s : Nat} {v u : BitVec 32}
     rw [List.mem_filter] at h
     exact Or.inr ⟨h.1, by simpa using h.2⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_knKill {kn : List (Nat × BitVec 32)} {r s : Nat} {u : BitVec 32}
     (h : (s, u) ∈ knKill kn r) : (s, u) ∈ kn ∧ s ≠ r := by
   unfold knKill at h
@@ -132,6 +138,7 @@ theorem mem_knKill {kn : List (Nat × BitVec 32)} {r s : Nat} {u : BitVec 32}
 def KCorrW {W : Nat} (k : KState) (v : BvWaveState W) : Prop :=
   (∀ r u, (r, u) ∈ k.kn → v.sgprs r = u) ∧ (∀ b, k.sc = some b → v.scc = b)
 
+omit [OpLean.Lang.HwFp] in
 theorem kCorrW_set {W : Nat} {kn : List (Nat × BitVec 32)} {v : BvWaveState W}
     (h : ∀ r u, (r, u) ∈ kn → v.sgprs r = u) (dst : Nat) (x : BitVec 32) :
     ∀ r u, (r, u) ∈ knSet kn dst x → bvSetIdx v.sgprs dst x r = u := by
@@ -140,6 +147,7 @@ theorem kCorrW_set {W : Nat} {kn : List (Nat × BitVec 32)} {v : BvWaveState W}
   · exact bvSetIdx_same _ _ _
   · rw [bvSetIdx_of_ne _ _ (by simpa using hne)]; exact h r u hm
 
+omit [OpLean.Lang.HwFp] in
 theorem kCorrW_kill {W : Nat} {kn : List (Nat × BitVec 32)} {v : BvWaveState W}
     (h : ∀ r u, (r, u) ∈ kn → v.sgprs r = u) (dst : Nat) (x : BitVec 32) :
     ∀ r u, (r, u) ∈ knKill kn dst → bvSetIdx v.sgprs dst x r = u := by
@@ -204,6 +212,7 @@ theorem kStep_corr {W : Nat} (ins : Cdna3Instr) {k : KState} {v : BvWaveState W}
 
 /-! ## 2. One lock-step step -/
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaves_ctrl_eq {NW W : Nat} (o : WaveOp W)
     (ho : ∀ v, (o.step v).sgprs = v.sgprs ∧ (o.step v).scc = v.scc) :
     ∀ (l : List (Fin NW)) (st : BvWorkgroupState NW W) (w : Fin NW),
@@ -330,6 +339,7 @@ def crossOk (prog : Cdna3Program) : Bool := crossCheck prog || crossCheckK prog
 
 /-! ## 4. Soundness -/
 
+omit [OpLean.Lang.HwFp] in
 theorem xkCheck_spec {prog : Cdna3Program} {inv : List (List XKState)}
     (h : xkCheck prog inv = true) :
     XKState.init ∈ inv.getD 0 [] ∧
@@ -470,6 +480,7 @@ theorem crossCheckK_drfInflight {NW W : Nat} {prog : Cdna3Program} (hc : crossCh
     DrfInflightAlongLockstep prog.arch σ st₀ :=
   crossBarrierSufficient NW W prog.arch σ st₀ (crossCheckK_sound hc hP hNW hw) hdrf
 
+omit [OpLean.Lang.HwFp] in
 theorem crossOk_of_crossCheck {prog : Cdna3Program} (h : crossCheck prog = true) :
     crossOk prog = true := by
   simp [crossOk, h]

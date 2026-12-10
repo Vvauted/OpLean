@@ -35,6 +35,9 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. Epochs -/
 
 theorem cfgItem_isBarrier {W : Nat} (i : Cdna3Instr) :
@@ -51,6 +54,7 @@ theorem instrEpochOf_eq_epochOf {W : Nat} (σ : List Cdna3Instr) (k : Nat) :
   intro x _
   simp [Function.comp, cfgItem_isBarrier]
 
+omit [OpLean.Lang.HwFp] in
 theorem instrEpochOf_succ (σ : List Cdna3Instr) (j : Nat) :
     instrEpochOf σ (j + 1) = instrEpochOf σ j + if σ[j]? = some .sBarrier then 1 else 0 := by
   unfold instrEpochOf
@@ -62,12 +66,14 @@ theorem instrEpochOf_succ (σ : List Cdna3Instr) (j : Nat) :
       · subst hi; simp
       · simp [hi]
 
+omit [OpLean.Lang.HwFp] in
 theorem instrEpochOf_mono (σ : List Cdna3Instr) {j j' : Nat} (h : j ≤ j') :
     instrEpochOf σ j ≤ instrEpochOf σ j' := by
   induction h with
   | refl => exact Nat.le_refl _
   | step _ ih => rw [instrEpochOf_succ]; omega
 
+omit [OpLean.Lang.HwFp] in
 theorem instrEpochOf_lt_of_barrier (σ : List Cdna3Instr) {b j : Nat}
     (hb : σ[b]? = some .sBarrier) (h : b < j) : instrEpochOf σ b < instrEpochOf σ j := by
   have h1 := instrEpochOf_succ σ b
@@ -75,6 +81,7 @@ theorem instrEpochOf_lt_of_barrier (σ : List Cdna3Instr) {b j : Nat}
   have h2 := instrEpochOf_mono σ (show b + 1 ≤ j from h)
   omega
 
+omit [OpLean.Lang.HwFp] in
 /-- If the epoch grows between `k` and `s`, the last barrier before `s` lies in `[k, s)`. -/
 theorem exists_last_barrier (σ : List Cdna3Instr) {k : Nat} :
     ∀ s, instrEpochOf σ k < instrEpochOf σ s →
@@ -92,19 +99,23 @@ theorem exists_last_barrier (σ : List Cdna3Instr) {k : Nat} :
 
 /-! ## 2. `CrossBarrierSufficient` -/
 
+omit [OpLean.Lang.HwFp] in
 theorem isPlainGlobalLoad_fp {W : Nat} {i : Cdna3Instr} (h : isPlainGlobalLoad i = true)
     (p : BvWavePriv W) (a : Nat) (x : BitVec 64) :
     ¬ (instrFp i p).ldsR a ∧ ¬ (instrFp i p).ldsW a ∧ ¬ (instrFp i p).hbmW x := by
   cases i <;> simp_all [isPlainGlobalLoad, instrFp, MemFp.empty]
 
+omit [OpLean.Lang.HwFp] in
 theorem isGlobalStore_of_hbmW {W : Nat} {i : Cdna3Instr} {p : BvWavePriv W} {x : BitVec 64}
     (h : (instrFp i p).hbmW x) : isGlobalStore i = true := by
   cases i <;> simp_all [instrFp, MemFp.empty, isGlobalStore]
 
+omit [OpLean.Lang.HwFp] in
 theorem isGlobalStore_of_plain {i : Cdna3Instr} (h : isPlainGlobalLoad i = true) :
     isGlobalStore i = false := by
   cases i <;> simp_all [isPlainGlobalLoad, isGlobalStore]
 
+omit [OpLean.Lang.HwFp] in
 theorem conflict_plain_left {W : Nat} {i : Cdna3Instr} (h : isPlainGlobalLoad i = true)
     (p : BvWavePriv W) {b : MemFp} (hc : MemFp.Conflict (instrFp i p) b) : ∃ x, b.hbmW x := by
   rcases hc with ⟨x, hw, _⟩ | ⟨x, _, hr⟩ | ⟨x, hw, _⟩ | ⟨x, hw, _⟩
@@ -113,6 +124,7 @@ theorem conflict_plain_left {W : Nat} {i : Cdna3Instr} (h : isPlainGlobalLoad i 
   · exact absurd hw (isPlainGlobalLoad_fp h p 0 x).2.2
   · exact ⟨x, hw⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem conflict_plain_right {W : Nat} {i : Cdna3Instr} (h : isPlainGlobalLoad i = true)
     (p : BvWavePriv W) {a : MemFp} (hc : MemFp.Conflict a (instrFp i p)) : ∃ x, a.hbmW x := by
   rcases hc with ⟨x, _, hr⟩ | ⟨x, hw, _⟩ | ⟨x, hw, _⟩ | ⟨x, hw, _⟩
@@ -123,11 +135,14 @@ theorem conflict_plain_right {W : Nat} {i : Cdna3Instr} (h : isPlainGlobalLoad i
   · exact ⟨x, hw⟩
   · exact absurd hw (isPlainGlobalLoad_fp h p 0 x).2.2
 
+omit [OpLean.Lang.HwFp] in
 theorem instrFp_sBarrier {W : Nat} (p : BvWavePriv W) : instrFp .sBarrier p = MemFp.empty := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem not_conflict_empty_left (b : MemFp) : ¬ MemFp.Conflict MemFp.empty b := by
   simp [MemFp.Conflict, MemFp.empty]
 
+omit [OpLean.Lang.HwFp] in
 theorem not_conflict_empty_right (a : MemFp) : ¬ MemFp.Conflict a MemFp.empty := by
   simp [MemFp.Conflict, MemFp.empty]
 
@@ -161,6 +176,7 @@ theorem drf_noConflict {NW W : Nat} {σ : List Cdna3Instr} {st₀ : BvWorkgroupS
   · exact A.2 x hw hr
   · exact B.2 x hw (Or.inl hr)
 
+omit [OpLean.Lang.HwFp] in
 /-- What `crossBarrierOk` says about one crossing instruction. -/
 theorem crossBarrierOk_spec {arch : String} {σ : List Cdna3Instr}
     (hok : crossBarrierOk arch σ = true) {k : Nat} {i : Cdna3Instr} (hi : σ[k]? = some i)
@@ -208,10 +224,12 @@ theorem crossBarrierSufficient : CrossBarrierSufficient := by
 /-- Some entry of `t` carries tag `k`. -/
 def HasTag (t : TagQueues) (k : Nat) : Prop := ∃ e ∈ t.all, e.idx = k
 
+omit [OpLean.Lang.HwFp] in
 theorem tagBefore_zero (arch : String) (t : TagQueues) (j₀ : Nat) (σ : List Cdna3Instr) :
     tagBefore arch t j₀ σ 0 = t := by
   cases σ <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem tagBefore_succ (arch : String) :
     ∀ (σ : List Cdna3Instr) (t : TagQueues) (j₀ i : Nat) (hi : i < σ.length),
       tagBefore arch t j₀ σ (i + 1) = tagStep arch (tagBefore arch t j₀ σ i) (j₀ + i) σ[i]
@@ -224,6 +242,7 @@ theorem tagBefore_succ (arch : String) :
       congr 1
       omega
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_removedTags {b a : TagQueues} {k : Nat} :
     k ∈ removedTags b a ↔ HasTag b k ∧ ¬ HasTag a k := by
   unfold removedTags HasTag
@@ -235,6 +254,7 @@ theorem mem_removedTags {b a : TagQueues} {k : Nat} :
   · rintro ⟨⟨e, he, rfl⟩, hn⟩
     exact ⟨e, he, fun ⟨e', he', h'⟩ => hn ⟨e', he', h'⟩, rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_flightEndsAux (arch : String) :
     ∀ (σ : List Cdna3Instr) (t : TagQueues) (j₀ k j : Nat),
       (k, j) ∈ flightEndsAux arch t j₀ σ ↔
@@ -259,6 +279,7 @@ theorem mem_flightEndsAux (arch : String) :
             right
             exact ⟨i, by simp at hi; omega, by omega, by simpa [tagBefore] using hk⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem mem_tagWaitLgkm {k : Nat} {q : List TagEntry} {e : TagEntry}
     (h : e ∈ tagWaitLgkm k q) : e ∈ q := by
   unfold tagWaitLgkm at h
@@ -268,6 +289,7 @@ theorem mem_tagWaitLgkm {k : Nat} {q : List TagEntry} {e : TagEntry}
     · exact h
     · exact List.mem_of_mem_drop h
 
+omit [OpLean.Lang.HwFp] in
 theorem tagStep_sub {arch : String} {t : TagQueues} {j : Nat} {ins : Cdna3Instr} {e : TagEntry}
     (h : e ∈ (tagStep arch t j ins).all) :
     e ∈ t.all ∨ (e = ⟨j, ins⟩ ∧ (hwQueue? arch ins).isSome) := by
@@ -294,6 +316,7 @@ theorem tagStep_sub {arch : String} {t : TagQueues} {j : Nat} {ins : Cdna3Instr}
     · rcases h with (h | h) | h | h <;> simp [h]
     · exact Or.inl h
 
+omit [OpLean.Lang.HwFp] in
 theorem tagStep_push {arch : String} {t : TagQueues} {j : Nat} {ins : Cdna3Instr}
     (h : (hwQueue? arch ins).isSome) : (⟨j, ins⟩ : TagEntry) ∈ (tagStep arch t j ins).all := by
   unfold tagStep
@@ -311,11 +334,13 @@ variable (arch : String) (σ : List Cdna3Instr)
 /-- Tag state before index `j` of `σ`. -/
 abbrev tq (j : Nat) : TagQueues := tagBefore arch {} 0 σ j
 
+omit [OpLean.Lang.HwFp] in
 theorem tq_succ {j : Nat} (hj : j < σ.length) :
     tq arch σ (j + 1) = tagStep arch (tq arch σ j) j σ[j] := by
   simp only [tq]
   rw [tagBefore_succ arch σ {} 0 j hj, Nat.zero_add]
 
+omit [OpLean.Lang.HwFp] in
 /-- Every tagged entry was issued earlier, by the instruction at its tag, a memory instruction. -/
 theorem tq_entry : ∀ j, j ≤ σ.length → ∀ e ∈ (tq arch σ j).all,
     e.idx < j ∧ σ[e.idx]? = some e.ins ∧ (hwQueue? arch e.ins).isSome
@@ -327,6 +352,7 @@ theorem tq_entry : ∀ j, j ≤ σ.length → ∀ e ∈ (tq arch σ j).all,
         exact ⟨by omega, h2, h3⟩
       · exact ⟨Nat.lt_succ_self j, List.getElem?_eq_getElem _, hq⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Entries older than `b` are only removed, never added, after `b`. -/
 theorem tq_mono {b : Nat} : ∀ j, b ≤ j → j ≤ σ.length → ∀ e ∈ (tq arch σ j).all, e.idx < b →
     e ∈ (tq arch σ b).all := by
@@ -341,6 +367,7 @@ theorem tq_mono {b : Nat} : ∀ j, b ≤ j → j ≤ σ.length → ∀ e ∈ (tq
       · exact ih (by omega) e he hlt
       · rw [he'] at hlt; simp only at hlt; omega
 
+omit [OpLean.Lang.HwFp] in
 /-- The flight end of `k`: `k` itself, the step removing tag `k`, or `σ.length` for a memory
 instruction whose tag is never removed. -/
 theorem flightEnd_cases (k : Nat) :
@@ -381,6 +408,7 @@ theorem flightEnd_cases (k : Nat) :
       simp only [Nat.zero_add] at hr ⊢
       exact ⟨hi, (mem_removedTags.1 hr).1, (mem_removedTags.1 hr).2⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- An instruction is pending at every barrier inside its flight interval. -/
 theorem pending_at_barrier {k b : Nat} (hkb : k ≤ b) (hbF : b < flightEnd arch σ k)
     (hb : σ[b]? = some .sBarrier) :
@@ -522,6 +550,7 @@ def XCorr (x : XState) (t : TagQueues) : Prop :=
   x.lgkm = t.lgkm.map (fun e => isSmemInstr e.ins) ∧
   x.vs = t.vs.length
 
+omit [OpLean.Lang.HwFp] in
 theorem xWaitLgkm_map (k : Nat) (q : List TagEntry) :
     xWaitLgkm k (q.map (fun e => isSmemInstr e.ins)) =
       (tagWaitLgkm k q).map (fun e => isSmemInstr e.ins) := by
@@ -537,6 +566,7 @@ theorem xWaitLgkm_map (k : Nat) (q : List TagEntry) :
         simpa [List.any_map] using ha
       simp only [ha, this, Bool.false_eq_true, ite_false, List.map_drop, List.length_map]
 
+omit [OpLean.Lang.HwFp] in
 theorem xCorr_step {arch : String} {x : XState} {t : TagQueues} (j : Nat) (ins : Cdna3Instr)
     (h : XCorr x t) : XCorr (xStep arch x ins) (tagStep arch t j ins) := by
   obtain ⟨h1, h2, h3⟩ := h
@@ -546,6 +576,7 @@ theorem xCorr_step {arch : String} {x : XState} {t : TagQueues} (j : Nat) (ins :
   · simp only [h1, h2, h3, List.length_drop, and_self]
   · split <;> rename_i hq <;> simp [h1, h2, h3, hq]
 
+omit [OpLean.Lang.HwFp] in
 theorem xTraceOk_spec {arch : String} :
     ∀ (σ : List Cdna3Instr) (x : XState), xTraceOk arch x σ = true →
       ∀ j (hj : j < σ.length), xOk ((σ.take j).foldl (xStep arch) x) σ[j] = true
@@ -564,21 +595,25 @@ variable (arch : String) (σ : List Cdna3Instr)
 /-- Abstract state before index `j`. -/
 abbrev xs (j : Nat) : XState := (σ.take j).foldl (xStep arch) XState.init
 
+omit [OpLean.Lang.HwFp] in
 theorem xs_succ {j : Nat} (hj : j < σ.length) :
     xs arch σ (j + 1) = xStep arch (xs arch σ j) σ[j] := by
   simp only [xs]
   rw [List.take_add_one, List.foldl_append, List.getElem?_eq_getElem hj]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem xs_corr : ∀ j, j ≤ σ.length → XCorr (xs arch σ j) (tq arch σ j)
   | 0, _ => by simp [xs, tq, tagBefore_zero, XCorr, XState.init]
   | j + 1, hj => by
       rw [xs_succ arch σ (by omega), tq_succ arch σ (by omega)]
       exact xCorr_step j _ (xs_corr j (by omega))
 
+omit [OpLean.Lang.HwFp] in
 theorem isBarrierInstr_iff (ins : Cdna3Instr) : isBarrierInstr ins = true ↔ ins = .sBarrier := by
   cases ins <;> simp [isBarrierInstr]
 
+omit [OpLean.Lang.HwFp] in
 /-- After a barrier with a nonempty `vm` queue, the flag stays set until the next barrier. -/
 theorem xs_dirty {b s : Nat} (hb : σ[b]? = some .sBarrier) (hbs : b < s) (hs : s ≤ σ.length)
     (he : instrEpochOf σ (b + 1) = instrEpochOf σ s) (hvm : (xs arch σ b).vm ≠ []) :
@@ -612,6 +647,7 @@ theorem xs_dirty {b s : Nat} (hb : σ[b]? = some .sBarrier) (hbs : b < s) (hs : 
         exact ih (by omega)
   exact key s hbs (Nat.le_refl s)
 
+omit [OpLean.Lang.HwFp] in
 /-- **Trace soundness.** The abstract bookkeeping accepting `σ` implies `crossBarrierOk`. -/
 theorem crossBarrierOk_of_xTraceOk (h : xTraceOk arch XState.init σ = true) :
     crossBarrierOk arch σ = true := by
@@ -681,6 +717,7 @@ end TraceSound
 
 /-! ## 6. Lock-step walks follow the checked CFG -/
 
+omit [OpLean.Lang.HwFp] in
 theorem xCheck_spec {prog : Cdna3Program} {inv : List (List XState)}
     (h : xCheck prog inv = true) :
     XState.init ∈ inv.getD 0 [] ∧

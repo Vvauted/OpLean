@@ -47,6 +47,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Generic `HWgExec` → `LockTraceCert` → `InflightFtRun vk.emitted` Bridge
 -- ===========================================================================
@@ -112,6 +114,9 @@ end OpLean.High
 namespace OpLean.High.Auto
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite
+
+
+variable [OpLean.Lang.HwFp]
 
 /-- **Symbolic-evaluation soundness, multi-wave, emitted-binary in-flight level.** -/
 theorem symWg_emitted_inflight_refines_hbm {NW : Nat} (hk : HKernel) (vk : VerifiedKernel)
@@ -188,6 +193,9 @@ namespace OpLean.High.Examples
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- 1/16 Class S: `multi_wave_fma_reduce_rdna3` (`vk.emitted`, 4 waves, in-flight + HBM frame). -/
 theorem multiWaveFmaReduceRdna3_emitted_inflight_refines_hbm
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -222,8 +230,8 @@ theorem multiWaveFmaReduceRdna3_emitted_inflight_refines_hbm
   oplean_word_emitted_inflight_auto multiWaveFmaReduceRdna3HK multiWaveFmaReduceRdna3Verified
     multiWaveFmaReduceRdna3_gInflightCheck
   have hF : ∀ j < 4 * 32,
-      f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 128 0 j))
-                     (hbmInit (hElemAddr64 (ptrs 1) wgX 128 0 j)))
+      f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 128 0 j))
+             (hbmInit (hElemAddr64 (ptrs 1) wgX 128 0 j))
              (hbmInit (hElemAddr64 (ptrs 2) wgX 128 0 j)) =
         natToF32Bits (aNat j * bNat j + cNat j) := fun j hj => by
     rw [hInitA j hj, hInitB j hj, hInitC j hj]
@@ -240,6 +248,9 @@ end OpLean.High.Examples
 namespace OpLean.High.Suite
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 /-- 2/16 Class S: `exp_sum_norm_64_wg2_fp32_rdna3` (`vk.emitted`, 2 waves, in-flight + HBM frame). -/
 theorem expSumNorm64Wg2Fp32Rdna3_emitted_inflight_refines_hbm
@@ -483,8 +494,8 @@ theorem wg8WaveAxpyFp32Rdna3_emitted_inflight_refines_hbm
           (BitVec.ofNat 32 wgX) (BitVec.ofNat 32 wgY) (BitVec.ofNat 32 wgZ)) stF →
       (∀ w : Fin 8, ∀ l : Fin 32,
         stF.hbm (hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) =
-          f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 256 0 (w.val * 32 + l.val)))
-                         (hbmInit (hElemAddr64 (ptrs 1) wgX 256 0 (w.val * 32 + l.val))))
+          f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 256 0 (w.val * 32 + l.val)))
+                 (hbmInit (hElemAddr64 (ptrs 1) wgX 256 0 (w.val * 32 + l.val)))
                  (hbmInit (hElemAddr64 (ptrs 2) wgX 256 0 (w.val * 32 + l.val)))) ∧
       (∀ a : BitVec 64,
         (∀ (w : Fin 8) (l : Fin 32), a ≠ hElemAddr64 (ptrs 3) wgX 256 0 (w.val * 32 + l.val)) →

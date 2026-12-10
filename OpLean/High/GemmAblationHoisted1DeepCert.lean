@@ -21,32 +21,42 @@ namespace OpLean.High
 
 open OpLean.Lang
 
+
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 16384 in
 theorem gemm128Ablation2x4Hoisted1Deep_encode_ok :
     checkProgramEncodeBool gemm128Ablation2x4Hoisted1DeepVerified.compiled = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem gemm128Ablation2x4Hoisted1Deep_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCert gemm128Ablation2x4Hoisted1DeepVerified noteBytes) :=
   verifiedKernel_elfCo_sound gemm128Ablation2x4Hoisted1DeepVerified noteBytes
     gemm128Ablation2x4Hoisted1Deep_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 16384 in
 theorem gemm128Ablation2x4Hoisted1Deep_opt_encode_ok :
     checkProgramEncodeBool gemm128Ablation2x4Hoisted1DeepVerified.compiledOptimized = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem gemm128Ablation2x4Hoisted1Deep_opt_elfCo_vertical_sound (noteBytes : ByteArray) :
     Nonempty (VerticalElfCoCertOptimized gemm128Ablation2x4Hoisted1DeepVerified noteBytes) :=
   verifiedKernel_elfCo_sound_opt gemm128Ablation2x4Hoisted1DeepVerified noteBytes
     gemm128Ablation2x4Hoisted1Deep_opt_encode_ok (by decide) (Or.inl rfl)
 
+omit [OpLean.Lang.HwFp] in
 theorem gemm128Ablation2x4Hoisted1Deep_barrier_discipline_ok :
     gemm128Ablation2x4Hoisted1DeepHK.body.checkBarrierDiscipline = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem gemm128Ablation2x4Hoisted1Deep_smem_layout_safe :
     SmemLayoutSafe gemm128Ablation2x4Hoisted1DeepHK.smemTiles 8 gemm128Ablation2x4Hoisted1DeepHK.body = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 theorem gemm128Ablation2x4Hoisted1Deep_hbm_epoch_safe :
     gemm128Ablation2x4Hoisted1DeepHK.body.checkSameEpochHbmSafe = true := by decide
 

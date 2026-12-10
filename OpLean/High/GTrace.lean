@@ -37,19 +37,25 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Lock-Step Runs of Traces
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_nil {NW W : Nat} (st : BvWorkgroupState NW W) :
     MProg.lockRun ([] : MProg W) st = st := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_cons_barrier {NW W : Nat} (tr : MProg W) (st : BvWorkgroupState NW W) :
     MProg.lockRun (MItem.barrier :: tr) st = MProg.lockRun tr st := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_barrier {NW W : Nat} (st : BvWorkgroupState NW W) :
     MProg.lockRun ([MItem.barrier] : MProg W) st = st := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_append {NW W : Nat} (tr₁ tr₂ : MProg W) (st : BvWorkgroupState NW W) :
     MProg.lockRun (tr₁ ++ tr₂) st = MProg.lockRun tr₂ (MProg.lockRun tr₁ st) := by
   induction tr₁ generalizing st with
@@ -59,11 +65,13 @@ theorem MProg.lockRun_append {NW W : Nat} (tr₁ tr₂ : MProg W) (st : BvWorkgr
       | op o => exact ih (applyWaves o.lift (List.finRange NW) st)
       | barrier => exact ih st
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_cons {NW W : Nat} (x : MItem W) (tr : MProg W)
     (st : BvWorkgroupState NW W) :
     MProg.lockRun (x :: tr) st = MProg.lockRun tr (MProg.lockRun [x] st) :=
   MProg.lockRun_append [x] tr st
 
+omit [OpLean.Lang.HwFp] in
 /-- Applying an operation wave by wave along a list is one `execWgEpoch` along that list. -/
 private theorem applyWaves_lift {NW W : Nat} (o : WaveOp W) (l : List (Fin NW))
     (st : BvWorkgroupState NW W) :
@@ -72,15 +80,18 @@ private theorem applyWaves_lift {NW W : Nat} (o : WaveOp W) (l : List (Fin NW))
   | nil => rfl
   | cons w l ih => exact ih (applyWaveResult st w (o.step (waveView st w)))
 
+omit [OpLean.Lang.HwFp] in
 /-- The lock-step run of a single operation is one barrier epoch along the wave order
 `0, …, NW - 1`. -/
 theorem MProg.lockRun_op {NW W : Nat} (o : WaveOp W) (st : BvWorkgroupState NW W) :
     MProg.lockRun [MItem.op o] st = execWgEpoch (fun _ => o.step) (List.finRange NW) st :=
   applyWaves_lift o (List.finRange NW) st
 
+omit [OpLean.Lang.HwFp] in
 private theorem validWaveSchedule_finRange (NW : Nat) : ValidWaveSchedule NW (List.finRange NW) :=
   ⟨List.nodup_finRange NW, List.mem_finRange⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- A wave-private pseudo-operation updates every wave's private state and nothing else. -/
 theorem MProg.lockRun_privOp {NW W : Nat} (f : BvWavePriv W → BvWavePriv W)
     (st : BvWorkgroupState NW W) :
@@ -99,20 +110,24 @@ def privBumpIter {W : Nat} (iter : Nat) (p : BvWavePriv W) : BvWavePriv W :=
   { p with sgprs := bvSetIdx p.sgprs iter (p.sgprs iter + 1#32)
            scc := decide (2 ^ 32 ≤ (p.sgprs iter).toNat + 1) }
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_setScc {NW W : Nat} (b : Bool) (st : BvWorkgroupState NW W) :
     MProg.lockRun [MItem.op (privOp (privSetScc b))] st = setAllWavesScc st b :=
   MProg.lockRun_privOp (privSetScc b) st
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_bumpIter {NW W : Nat} (iter : Nat) (st : BvWorkgroupState NW W) :
     MProg.lockRun [MItem.op (privOp (privBumpIter iter))] st = bumpAllWavesIter st iter :=
   MProg.lockRun_privOp (privBumpIter iter) st
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_cons_setScc {NW W : Nat} (b : Bool) (tr : MProg W)
     (st : BvWorkgroupState NW W) :
     MProg.lockRun (MItem.op (privOp (privSetScc b)) :: tr) st =
       MProg.lockRun tr (setAllWavesScc st b) := by
   rw [MProg.lockRun_cons, MProg.lockRun_setScc]
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockRun_cons_bumpIter {NW W : Nat} (iter : Nat) (tr : MProg W)
     (st : BvWorkgroupState NW W) :
     MProg.lockRun (MItem.op (privOp (privBumpIter iter)) :: tr) st =
@@ -528,6 +543,7 @@ private structure EpochInv {NW W : Nat} (st : BvWorkgroupState NW W)
   ldsOwned : ∀ w a, S w → OwnedLds w a → cur.lds a = ldsOut w a
   ldsFrame : ∀ a, (∀ w, S w → ¬ OwnedLds w a) → cur.lds a = st.lds a
 
+omit [OpLean.Lang.HwFp] in
 private theorem EpochInv.congr {NW W : Nat} {st : BvWorkgroupState NW W}
     {OwnedHbm : Fin NW → BitVec 64 → Prop} {OwnedLds : Fin NW → Nat → Prop}
     {privOut : Fin NW → BvWavePriv W}
@@ -538,6 +554,7 @@ private theorem EpochInv.congr {NW W : Nat} {st : BvWorkgroupState NW W}
   obtain rfl : S = S' := funext fun u => propext (h u)
   exact inv
 
+omit [OpLean.Lang.HwFp] in
 /-- One more wave runs: the epoch invariant is preserved. The hypothesis `hWaves` says what the
 step `f` of wave `w` does from any shared memory that agrees with the initial one outside the
 regions owned by the other waves. -/
@@ -589,6 +606,7 @@ private theorem EpochInv.step {NW W : Nat} {st : BvWorkgroupState NW W}
   · intro a hno
     exact (hfL a (hno w (Or.inl rfl))).trans (inv.ldsFrame a (fun u hu => hno u (Or.inr hu)))
 
+omit [OpLean.Lang.HwFp] in
 /-- Closed form of one barrier epoch of the single-wave step `f` under any valid wave schedule,
 when the waves write pairwise-disjoint owned regions of global memory and LDS. -/
 private theorem execWgEpoch_owned {NW W : Nat} (f : BvWaveState W → BvWaveState W)
@@ -765,6 +783,7 @@ private theorem execWgEpoch_hbmWriteAtomic {NW W : Nat} {s : GStmt} {ins : Cdna3
   rw [heq]
   exact hPost _ hHin hHout
 
+omit [OpLean.Lang.HwFp] in
 private theorem execWgEpoch_finRange_id {NW W : Nat} (f : BvWaveState W → BvWaveState W)
     (hf : ∀ ws, f ws = ws) (st : BvWorkgroupState NW W) :
     execWgEpoch (fun _ => f) (List.finRange NW) st = st := by

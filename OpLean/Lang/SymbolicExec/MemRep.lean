@@ -418,7 +418,7 @@ theorem wmmaExtractColTile16_of_loads
 
 /-- End-to-end RDNA3 `v_wmma_f32_16x16x16_bf16` dot-product theorem over `Bf16RowTile16Rep` and
 `Bf16ColTile16Rep`, reducing hardware accumulator state directly to IEEE-754 `natToF32Bits`. -/
-theorem wmmaDot_of_bf16Tiles
+theorem wmmaDot_of_bf16Tiles [HwFp]
     (st0 : BvWaveState 32) (aPtr bPtr : BitVec 64) (hbmInit : BitVec 64 → BitVec 32)
     (A B : Fin 16 → Fin 16 → Nat)
     (hA_val : ∀ r k : Fin 16, A r k < 256)
@@ -443,8 +443,9 @@ theorem wmmaDot_of_bf16Tiles
       (((((((st4.updVgpr 24 fun _ => 0#32).updVgpr 25 fun _ => 0#32).updVgpr
         26 fun _ => 0#32).updVgpr 27 fun _ => 0#32).updVgpr 28 fun _ => 0#32).updVgpr
         29 fun _ => 0#32).updVgpr 30 fun _ => 0#32).updVgpr 31 fun _ => 0#32)
-    (row col : Fin 16) (rowVal colVal : Nat) (hr : rowVal = row.val) (hc : colVal = col.val) :
-    wmmaDot16Bf16F32
+    (row col : Fin 16) (rowVal colVal : Nat) (hr : rowVal = row.val) (hc : colVal = col.val)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
+    HwFp.wmmaDot
       (fun k : Fin 16 => wmmaExtractBf16 stAcc.vgprs rowVal 8 k.val)
       (fun k : Fin 16 => wmmaExtractBf16 stAcc.vgprs colVal 16 k.val) 0#32 =
       natToF32Bits ((List.finRange 16).foldl (fun s k => s + A row k * B k col) 0) := by
@@ -469,12 +470,12 @@ theorem wmmaDot_of_bf16Tiles
         repeat rw [updVgpr_vgprs_ne _ _ (by omega)])
       col k
   rw [haFun, hbFun, hzero]
-  simpa [Nat.zero_add] using wmmaDot16Bf16F32_nat (A row) (fun k => B k col) 0
+  simpa [Nat.zero_add] using hW (A row) (fun k => B k col) 0
     (hA_val row) (fun k => hB_val k col) (by simpa [Nat.zero_add] using hAcc row col)
 
 /-- General RDNA3 `v_wmma_f32_16x16x16_bf16` dot-product accumulation lemma starting from an arbitrary
 non-negative integer FP32 accumulator `natToF32Bits c0` and register-resident BF16 operand tiles. -/
-theorem wmmaDot_of_loadedRegs
+theorem wmmaDot_of_loadedRegs [HwFp]
     (vgprs : Fin 32 → Nat → BitVec 32) (baseA baseB : Nat)
     (A B : Fin 16 → Fin 16 → Nat) (c0 : Nat)
     (hA_val : ∀ r k : Fin 16, A r k < 256)
@@ -490,8 +491,9 @@ theorem wmmaDot_of_loadedRegs
           (natToBf16Bits (B ⟨2 * p.val, by omega⟩ c))
           (natToBf16Bits (B ⟨2 * p.val + 1, by omega⟩ c)))
     (row col : Fin 16)
-    (hAcc : c0 + (List.finRange 16).foldl (fun s k => s + A row k * B k col) 0 < 2 ^ 24) :
-    wmmaDot16Bf16F32
+    (hAcc : c0 + (List.finRange 16).foldl (fun s k => s + A row k * B k col) 0 < 2 ^ 24)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
+    HwFp.wmmaDot
       (fun k : Fin 16 => wmmaExtractBf16 vgprs row.val baseA k.val)
       (fun k : Fin 16 => wmmaExtractBf16 vgprs col.val baseB k.val) (natToF32Bits c0) =
       natToF32Bits (c0 + (List.finRange 16).foldl (fun s k => s + A row k * B k col) 0) := by
@@ -532,7 +534,7 @@ theorem wmmaDot_of_loadedRegs
       rw [hkeq]
       simp [hpar, unpackBf16Hi_packBf16Pair]
   rw [haFun, hbFun]
-  exact wmmaDot16Bf16F32_nat (A row) (fun k => B k col) c0 (hA_val row) (fun k => hB_val k col) hAcc
+  exact hW (A row) (fun k => B k col) c0 (hA_val row) (fun k => hB_val k col) hAcc
 
 end OpLean.Lang
 

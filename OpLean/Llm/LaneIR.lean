@@ -35,6 +35,8 @@ namespace OpLean.Llm
 
 open OpLean OpLean.Lang OpLean.AMDGPU OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Syntax and lane semantics
 -- ===========================================================================
@@ -165,6 +167,7 @@ structure LMatch (nT nU : Nat) (env : LEnv) (st : LState) (bv : BvWaveState 32) 
     bvAddr64 (bv.sgprs (physPtrSaddr t)) (bv.sgprs (physPtrSaddr t + 1)) = env.ptrs t
   u32s_eq : ∀ j, j < nU → bv.sgprs (20 + j) = env.u32s j
 
+omit [OpLean.Lang.HwFp] in
 theorem LSrc.lower_eval {nT nU : Nat} {env : LEnv} {st : LState} {bv : BvWaveState 32}
     (h : LMatch nT nU env st bv) (s : LSrc) (hs : s.wf nU = true) (l : Fin 32) :
     bvEvalValuSrc bv l s.lower = s.eval env st.regs l := by
@@ -187,11 +190,13 @@ theorem LSrc.lower_eval {nT nU : Nat} {env : LEnv} {st : LState} {bv : BvWaveSta
       simp only [LSrc.lower, LSrc.eval, bvEvalValuSrc, bvReadSpanDword, GRegSpan.v, Nat.add_zero]
       exact h.wgY_eq l
 
+omit [OpLean.Lang.HwFp] in
 theorem map_lower_getD (srcs : List LSrc) (i : Nat) :
     (srcs.map LSrc.lower)[i]?.getD (.imm 0) = (srcs[i]?.getD (.imm 0)).lower := by
   rw [List.getElem?_map]
   cases srcs[i]? <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem getD_wf {nU : Nat} (srcs : List LSrc) (h : srcs.all (LSrc.wf nU) = true) (i : Nat) :
     (srcs[i]?.getD (.imm 0)).wf nU = true := by
   cases hi : srcs[i]? with

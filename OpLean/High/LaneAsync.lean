@@ -36,6 +36,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. `SInv` Preservation & `TraceTaggedS` Basics
 -- ===========================================================================
@@ -45,6 +47,7 @@ private def OpKeepsBase (o : WaveOp 32) : Prop :=
   (∃ b, o = privOp (privSetScc b)) ∨
   (∃ it, o = privOp (privBumpIter it) ∧ loopCtrOk it = true)
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeepsBase_sgpr {ins : Cdna3Instr} (h : instrKeepsBase ins = true)
     {s : Nat} (h1 : 2 ≤ s) (h2 : s < 36) : instrWritesSgpr ins s = false := by
   simp only [instrKeepsBase, Bool.and_eq_true, List.all_eq_true] at h
@@ -52,6 +55,7 @@ private theorem instrKeepsBase_sgpr {ins : Cdna3Instr} (h : instrKeepsBase ins =
   rw [show 2 + (s - 2) = s by omega] at this
   simpa using this
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeepsBase_vgpr0 {ins : Cdna3Instr} (h : instrKeepsBase ins = true) :
     instrWritesVgpr ins 0 = false := by
   simp only [instrKeepsBase, Bool.and_eq_true] at h
@@ -73,12 +77,14 @@ private theorem opKeepsBase_pres_vgpr0 {o : WaveOp 32} (h : OpKeepsBase o)
   · exact privOp_setScc_pres_vgpr b l 0 c
   · exact privOp_bumpIter_pres_vgpr it l 0 c
 
+omit [OpLean.Lang.HwFp] in
 theorem SInv.setScc {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64}
     {u32s : Nat → BitVec 32} {wgX : Nat} {st : BvWorkgroupState NW 32}
     (h : SInv hk NW ptrs u32s wgX st) (b : Bool) :
     SInv hk NW ptrs u32s wgX (setAllWavesScc st b) :=
   ⟨h.wgX_eq, h.ptrs_eq, h.u32s_eq, h.lane_eq⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem SInv.bump {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64}
     {u32s : Nat → BitVec 32} {wgX : Nat} {st : BvWorkgroupState NW 32}
     (hU : hk.u32Params.length ≤ 16) {it : Nat} (hit : 36 ≤ it)
@@ -127,17 +133,20 @@ theorem SInv.lockRun_of_checkAll {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVe
     SInv hk NW ptrs u32s wgX (MProg.lockRun tr st) :=
   SInv.lockRun_of_ops hU tr (fun o ho => hT.ops_checkAll hC o ho) hm
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTaggedS.single {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64} {wgX : Nat}
     {o : WaveOp 32} {τ : STag} {st : BvWorkgroupState NW 32}
     (h : τ.FpOk hk NW ptrs wgX o st) :
     TraceTaggedS hk NW ptrs wgX [MItem.op o] st [STagItem.op τ] :=
   .op h .nil
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTaggedS.barrier_single {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64}
     {wgX : Nat} {st : BvWorkgroupState NW 32} :
     TraceTaggedS hk NW ptrs wgX [MItem.barrier] st [STagItem.barrier] :=
   .barrier .nil
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTaggedS.append {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64} {wgX : Nat}
     {tr₁ tr₂ : MProg 32} {st : BvWorkgroupState NW 32} {tags₁ tags₂ : List STagItem}
     (h₁ : TraceTaggedS hk NW ptrs wgX tr₁ st tags₁)
@@ -152,6 +161,7 @@ theorem TraceTaggedS.append {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64}
       rw [MProg.lockRun_cons] at h₂
       exact .op hok (ih h₂)
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTaggedS.of_emptyFp {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64} {wgX : Nat}
     (tr : MProg 32) (st : BvWorkgroupState NW 32)
     (h : ∀ o : WaveOp 32, MItem.op o ∈ tr → ∀ p, o.fp p = MemFp.empty) :
@@ -166,6 +176,7 @@ theorem TraceTaggedS.of_emptyFp {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec
           exact .op (fun w => h o List.mem_cons_self _)
             (ih _ (fun o' ho p => h o' (List.mem_cons_of_mem _ ho) p))
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTaggedS.getElem?_op {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64} {wgX : Nat}
     {tr : MProg 32} {st : BvWorkgroupState NW 32} {tags : List STagItem}
     (h : TraceTaggedS hk NW ptrs wgX tr st tags) {k : Nat} {o : WaveOp 32}
@@ -192,6 +203,7 @@ theorem TraceTaggedS.getElem?_op {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVe
           rw [List.take_succ_cons, MProg.lockRun_cons]
           exact h2
 
+omit [OpLean.Lang.HwFp] in
 theorem TraceTaggedS.getElem?_barrier_iff {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec 64}
     {wgX : Nat} {tr : MProg 32} {st : BvWorkgroupState NW 32} {tags : List STagItem}
     (h : TraceTaggedS hk NW ptrs wgX tr st tags) (k : Nat) :
@@ -207,6 +219,7 @@ theorem TraceTaggedS.getElem?_barrier_iff {hk : HKernel} {NW : Nat} {ptrs : Nat 
       | zero => simp
       | succ k => simpa using ih k
 
+omit [OpLean.Lang.HwFp] in
 theorem sTagsOk_append {ph₁ ph₂ ph₃ : SPhase} {xs ys : List STagItem}
     (h₁ : sTagsOk ph₁ xs = some ph₂) (h₂ : sTagsOk ph₂ ys = some ph₃) :
     sTagsOk ph₁ (xs ++ ys) = some ph₃ := by
@@ -223,6 +236,7 @@ theorem sTagsOk_append {ph₁ ph₂ ph₃ : SPhase} {xs ys : List STagItem}
           rw [hs] at h₁
           exact ih h₁
 
+omit [OpLean.Lang.HwFp] in
 private theorem sTagsOk_map_priv {tr : MProg 32} (hNoBar : MItem.barrier ∉ tr) (ph : SPhase) :
     sTagsOk ph
       (tr.map (fun x => match x with | .barrier => STagItem.barrier | .op _ => STagItem.op .priv)) =
@@ -260,6 +274,7 @@ private theorem privStmt_traced {hk : HKernel} {NW : Nat} {ptrs : Nat → BitVec
 -- 2. Leaf Lemmas: `emitGlobalTileAddr`, `loadTile`, `storeTile`, `tileMap`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem tensorByteShift_b32_eq_two {tensors : List TensorLayout} {tid : Nat}
     (hAll : tensors.all (fun t => t.elemBytes == 4) = true) (hTid : tid < tensors.length) :
     tensorByteShift tensors tid .b32 = 2 := by
@@ -270,74 +285,90 @@ private theorem tensorByteShift_b32_eq_two {tensors : List TensorLayout} {tid : 
   rw [List.getElem?_eq_getElem hTid]
   simp [heb4, TensorLayout.elemShift]
 
+omit [OpLean.Lang.HwFp] in
 private theorem nat_and_31_lt16 {n : Nat} (hn : n < 16) : n &&& 31 = n := by
   have hfin : ∀ k : Fin 16, k.val &&& 31 = k.val := by decide
   exact hfin ⟨n, hn⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem wfForRefinement_u32Len {hk : HKernel} {NW W : Nat}
     (hwf : hk.wfForRefinement NW W = true) : hk.u32Params.length ≤ 16 := by
   simp only [HKernel.wfForRefinement, Bool.and_eq_true, decide_eq_true_eq] at hwf
   exact hwf.1.1.1.1.1.1.1.1.1.2
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_letScalar_movk (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (dst imm a b : Nat) :
     (GStmt.letScalar dst (.movk imm) a b).checkAll P Pit = P (.sMovkI32 dst imm) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_letScalar_shl (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (dst sh a b : Nat) :
     (GStmt.letScalar dst (.shl sh) a b).checkAll P Pit = P (.sLshlB32 dst a sh) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_valuOp (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (dst : GRegSpan) (op : GValuOp) (srcs : List GValuSrc) (fl : Nat) :
     (GStmt.valuOp dst op srcs fl).checkAll P Pit = P (.vAluOp op dst srcs) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_valu (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (dst : GRegSpan) (op : GValuOp) (srcs : List GRegSpan) (fl : Nat) :
     (GStmt.valu dst op srcs fl).checkAll P Pit = P (.vAlu op dst srcs) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_ldsRead (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (dst : GRegSpan) (addr off : Nat) (w : GWidth) (sw : GSwizzle) (rep : Nat) :
     (GStmt.ldsRead dst addr off w sw rep).checkAll P Pit = P (.dsRead w dst addr off) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_ldsWrite (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (addr : Nat) (src : GRegSpan) (off : Nat) (w : GWidth) (sw : GSwizzle) (rep : Nat) :
     (GStmt.ldsWrite addr src off w sw rep).checkAll P Pit = P (.dsWrite w addr src off) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_globalLoad (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (dst : GRegSpan) (va sa off : Nat) (w : GWidth) (tx el : Nat) :
     (GStmt.globalLoad dst va sa off w tx el).checkAll P Pit = P (.globalLoad w dst va sa off) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem checkAll_globalStore (P : Cdna3Instr → Bool) (Pit : Nat → Bool)
     (src : GRegSpan) (va sa off : Nat) (w : GWidth) (tx el : Nat) :
     (GStmt.globalStore src va sa off w tx el).checkAll P Pit = P (.globalStore w src va sa off) := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[local simp] private theorem spanWritesReg_sgpr_v (base cnt r : Nat) :
     spanWritesReg .sgpr (GRegSpan.v base cnt) cnt r = false := rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem spanWritesReg_vgpr_lt (base cnt r : Nat) (h : r < base) :
     spanWritesReg .vgpr (GRegSpan.v base cnt) cnt r = false := by
   unfold spanWritesReg GRegSpan.v
   have h1 : decide (base ≤ r) = false := decide_eq_false (by omega)
   simp [h1]
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeepsBase_vAlu_ge8 (op : GValuOp) (r : Nat) (hr : 8 ≤ r)
     (srcs : List GRegSpan) : instrKeepsBase (.vAlu op (GRegSpan.v r 1) srcs) = true := by
   have hv0 : spanWritesReg .vgpr (GRegSpan.v r 1) 1 0 = false :=
     spanWritesReg_vgpr_lt r 1 0 (by omega)
   simp [instrKeepsBase, instrWritesSgpr, instrWritesVgpr, hv0]
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeepsBase_vAluOp_ge1 (op : GValuOp) (r : Nat) (hr : 1 ≤ r)
     (srcs : List GValuSrc) : instrKeepsBase (.vAluOp op (GRegSpan.v r 1) srcs) = true := by
   have hv0 : spanWritesReg .vgpr (GRegSpan.v r 1) 1 0 = false :=
     spanWritesReg_vgpr_lt r 1 0 (by omega)
   simp [instrKeepsBase, instrWritesSgpr, instrWritesVgpr, hv0]
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeepsBase_sDst_ge36_movk (dst : Nat) (hd : 36 ≤ dst) (imm : Nat) :
     instrKeepsBase (.sMovkI32 dst imm) = true := by
   simp only [instrKeepsBase, Bool.and_eq_true, List.all_eq_true, List.mem_range,
     instrWritesSgpr, instrWritesVgpr, Bool.not_eq_true']
   exact ⟨fun _ _ => beq_false_of_ne (by omega), trivial⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeepsBase_sDst_ge36_lshl (dst : Nat) (hd : 36 ≤ dst) (src sh : Nat) :
     instrKeepsBase (.sLshlB32 dst src sh) = true := by
   simp only [instrKeepsBase, Bool.and_eq_true, List.all_eq_true, List.mem_range,
@@ -1033,17 +1064,20 @@ theorem HStmt.scalarWg_traced {hk : HKernel} {NW : Nat}
 -- 5. Epoch Phase Soundness & `TraceTaggedS.drf`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem epochOf_le_succ_s {W : Nat} (p : MProg W) (k : Nat) :
     MProg.epochOf p k ≤ MProg.epochOf p (k + 1) := by
   simp only [MProg.epochOf, List.take_add_one, List.filter_append, List.length_append]
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem epochOf_mono_s {W : Nat} (p : MProg W) {a b : Nat} (h : a ≤ b) :
     MProg.epochOf p a ≤ MProg.epochOf p b := by
   induction h with
   | refl => exact Nat.le_refl _
   | step _ ih => exact Nat.le_trans ih (epochOf_le_succ_s p _)
 
+omit [OpLean.Lang.HwFp] in
 private theorem epochOf_noBarrier_s {W : Nat} (p : MProg W) {k₁ k₂ j : Nat}
     (hE : MProg.epochOf p k₁ = MProg.epochOf p k₂) (h1 : k₁ ≤ j) (h2 : j < k₂) :
     p[j]? ≠ some .barrier := by
@@ -1053,6 +1087,7 @@ private theorem epochOf_noBarrier_s {W : Nat} (p : MProg W) {k₁ k₂ j : Nat}
   have e3 := epochOf_mono_s p (show j + 1 ≤ k₂ from h2)
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem sTagsOk_drop {ph phF : SPhase} {tags : List STagItem}
     (hOk : sTagsOk ph tags = some phF) :
     ∀ k : Nat, ∃ phK, sTagsOk phK (tags.drop k) = some phF := by
@@ -1070,6 +1105,7 @@ private theorem sTagsOk_drop {ph phF : SPhase} {tags : List STagItem}
               rw [hs] at hOk
               simpa using ih hOk
 
+omit [OpLean.Lang.HwFp] in
 private theorem sTagsOk_wroteLds_no_read :
     ∀ (xs : List STagItem) {phF : SPhase},
       sTagsOk .wroteLds xs = some phF →
@@ -1090,6 +1126,7 @@ private theorem sTagsOk_wroteLds_no_read :
               exact sTagsOk_wroteLds_no_read rest hOk k'
                 (fun i hi => by simpa using hNo (i + 1) (by omega))
 
+omit [OpLean.Lang.HwFp] in
 private theorem sTagsOk_readLds_no_write :
     ∀ (xs : List STagItem) {phF : SPhase},
       sTagsOk .readLds xs = some phF →
@@ -1110,6 +1147,7 @@ private theorem sTagsOk_readLds_no_write :
               exact sTagsOk_readLds_no_write rest hOk k'
                 (fun i hi => by simpa using hNo (i + 1) (by omega))
 
+omit [OpLean.Lang.HwFp] in
 private theorem sameEpoch_no_lds_rw {tags : List STagItem} {ph₀ phF : SPhase}
     (hOk : sTagsOk ph₀ tags = some phF) {k₁ k₂ : Nat} (hle : k₁ ≤ k₂)
     (hNo : ∀ j, k₁ ≤ j → j < k₂ → tags[j]? ≠ some .barrier) :
@@ -1168,11 +1206,13 @@ private theorem sameEpoch_no_lds_rw {tags : List STagItem} {ph₀ phF : SPhase}
               exact sTagsOk_readLds_no_write rest hDrop (k₂ - k₁ - 1) hRestNo
                 (hRestGet.trans h2)
 
+omit [OpLean.Lang.HwFp] in
 private theorem flat_idx_unique_32 {NW : Nat} (u₁ u₂ : Fin NW) (l₁ l₂ : Fin 32)
     (heq : u₁.val * 32 + l₁.val = u₂.val * 32 + l₂.val) : u₁ = u₂ := by
   apply Fin.ext
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem elemAddr64_inj_32 {wgX NW i₁ i₂ : Nat} (base : BitVec 64)
     (hi₁ : i₁ < NW * 32) (hi₂ : i₂ < NW * 32)
     (hBound : 4 * (wgX * (NW * 32) + NW * 32) < 2 ^ 32)
@@ -1333,6 +1373,7 @@ private theorem gtrace_foldl_sLoads_waveView {NW W : Nat} :
       rw [hRest w, MProg.lockRun_append, waveView_lockRun_private_instr ins hnm, hins]
       rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem physPtrSaddr_bounds {i : Nat} (_hi : i < 8) :
     physPtrSaddr i < 20 ∧ physPtrSaddr i + 1 < 20 := by
   unfold physPtrSaddr; omega

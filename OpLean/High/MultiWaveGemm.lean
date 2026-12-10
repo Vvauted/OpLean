@@ -25,6 +25,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Multi-Wave Bit-Exact Refinement Helpers (Shared by 64×64 & 128×128)
 -- ===========================================================================
@@ -35,6 +37,7 @@ private def mwTileDotSum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) : Nat 
       (fun s' k => s' + Amat r (16 * t + k.val) * BmatT c (16 * t + k.val)) 0)
     0
 
+omit [OpLean.Lang.HwFp] in
 private lemma mwTileDotSum_succ (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
     mwTileDotSum Amat BmatT (m + 1) r c =
       mwTileDotSum Amat BmatT m r c +
@@ -42,6 +45,7 @@ private lemma mwTileDotSum_succ (Amat BmatT : Nat → Nat → Nat) (m r c : Nat)
           (fun s' k => s' + Amat r (16 * m + k.val) * BmatT c (16 * m + k.val)) 0 := by
   simp [mwTileDotSum, List.range_succ]
 
+omit [OpLean.Lang.HwFp] in
 private lemma mwTileDotSum_le_mono (Amat BmatT : Nat → Nat → Nat) (m n r c : Nat)
     (hmn : m ≤ n) :
     mwTileDotSum Amat BmatT m r c ≤ mwTileDotSum Amat BmatT n r c := by
@@ -52,6 +56,7 @@ private lemma mwTileDotSum_le_mono (Amat BmatT : Nat → Nat → Nat) (m n r c :
       rw [← Nat.add_assoc, mwTileDotSum_succ]
       exact Nat.le_trans (ih (by omega)) (Nat.le_add_right _ _)
 
+omit [OpLean.Lang.HwFp] in
 private lemma mwRange_foldl_add_split (f : Nat → Nat) (a b : Nat) :
     (List.range (a + b)).foldl (fun s k => s + f k) 0 =
       (List.range a).foldl (fun s k => s + f k) 0 +
@@ -62,6 +67,7 @@ private lemma mwRange_foldl_add_split (f : Nat → Nat) (a b : Nat) :
       rw [← Nat.add_assoc, List.range_succ, List.foldl_concat, List.range_succ, List.foldl_concat, ih]
       omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma mwRange_foldl_eq_sum_fin (f : Nat → Nat) (n : Nat) :
     (List.range n).foldl (fun s k => s + f k) 0 = ∑ k : Fin n, f k.val := by
   induction n with
@@ -70,6 +76,7 @@ private lemma mwRange_foldl_eq_sum_fin (f : Nat → Nat) (n : Nat) :
       rw [List.range_succ, List.foldl_concat, ih, Fin.sum_univ_castSucc]
       rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma mwFinRange16_foldl_eq_range (f : Nat → Nat) :
     (List.finRange 16).foldl (fun s k => s + f k.val) 0 =
       (List.range 16).foldl (fun s k => s + f k) 0 := by
@@ -82,6 +89,7 @@ private lemma mwFinRange16_foldl_eq_range (f : Nat → Nat) :
     | cons x rest ih => simp [ih]
   rw [h1, hMap]
 
+omit [OpLean.Lang.HwFp] in
 private lemma mwTileDotSum_eq_sum (Amat BmatT : Nat → Nat → Nat) (m r c : Nat) :
     mwTileDotSum Amat BmatT m r c =
       ∑ k : Fin (16 * m), Amat r k.val * BmatT c k.val := by
@@ -93,6 +101,7 @@ private lemma mwTileDotSum_eq_sum (Amat BmatT : Nat → Nat → Nat) (m r c : Na
         mwRange_foldl_add_split _ (16 * m) 16,
         mwFinRange16_foldl_eq_range (fun k => Amat r (16 * m + k) * BmatT c (16 * m + k))]
 
+omit [OpLean.Lang.HwFp] in
 private lemma loadFromSmem_wg_extractBf16
     (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (tileIdx kTile ld : Nat) (M : Nat → Nat → Nat)
@@ -163,6 +172,7 @@ private lemma loadFromSmem_wg_extractBf16
     have hkeq : 2 * (8 * kTile + k.val / 2) + 1 = 16 * kTile + k.val := by omega
     rw [hkeq]
 
+omit [OpLean.Lang.HwFp] in
 private lemma fragOffLt512 (hb : Nat) (l : Fin 32) {d : Nat} (hd : d < 4) :
     matSmemFragOff hb l + 4 * d < 512 := by
   have hl := l.isLt
@@ -174,6 +184,7 @@ private lemma fragOffLt512 (hb : Nat) (l : Fin 32) {d : Nat} (hd : d < 4) :
   simp only [matSmemFragOff]
   omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma stagePair_lds_A {NW : Nat} (lds0 : Nat → BitVec 32)
     (offA offB : Nat) (hDisj : offA + 512 * NW ≤ offB ∨ offB + 512 * NW ≤ offA)
     (valsA valsB : Fin NW → Fin 32 → Nat → BitVec 32)
@@ -213,6 +224,7 @@ private lemma stageToSmem_wg_loadPair {NW : Nat} {hk : HKernel}
   dsimp only [HWgMatrixState.readTile] at *
   simpa [hSmem0, hSmem1, HWgMatrixState.readTile] using hQ
 
+omit [OpLean.Lang.HwFp] in
 private lemma mw_bv64_add_ofNat_inj {base : BitVec 64} {a b : Nat}
     (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
     (h : base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b) : a = b := by
@@ -223,6 +235,7 @@ private lemma mw_bv64_add_ofNat_inj {base : BitVec 64} {a b : Nat}
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
   exact hto
 
+omit [OpLean.Lang.HwFp] in
 private lemma mw_mul_add_eq_inj {a b c d n : Nat} (hb : b < n) (hd : d < n)
     (h : a * n + b = c * n + d) : a = c ∧ b = d := by
   have hn : 0 < n := Nat.lt_of_le_of_lt (Nat.zero_le _) hb
@@ -233,6 +246,7 @@ private lemma mw_mul_add_eq_inj {a b c d n : Nat} (hb : b < n) (hd : d < n)
          Nat.mul_add_div hn, Nat.div_eq_of_lt hd, Nat.add_zero] at hdiv
   exact ⟨hq, by subst hq; omega⟩
 
+omit [OpLean.Lang.HwFp] in
 private lemma matStoreWgHbm_add_outside {NW : Nat} (hbm0 : BitVec 64 → BitVec 32)
     (ptr : BitVec 64) (wgX wgY N : Nat) (lay lay0 : MatrixTileSpec)
     (accVals : Fin NW → Fin 32 → Nat → BitVec 32)
@@ -284,6 +298,7 @@ private lemma matStoreWgHbm_add_outside {NW : Nat} (hbm0 : BitVec 64 → BitVec 
   · exact hrNe hmR
   · exact hcNe hmC
 
+omit [OpLean.Lang.HwFp] in
 private lemma mw_subtile_disj_addr {NW : Nat} (ptrC : BitVec 64) (wgX wgY N : Nat)
     (lay layOther : MatrixTileSpec)
     (_hRowPos : 0 < lay.waveRowsPerWave) (_hColPos : 0 < lay.waveColsPerWave)
@@ -452,7 +467,8 @@ private lemma mw64_wmma_frag_step
         (16 * (4 * wgX + (2 * (w.val % 2) + sc)) + wmmaColOf l)))
     (hTot : mwTileDotSum Amat BmatT (kTile + 1)
         (16 * (4 * wgY + (2 * (w.val / 2) + sr)) + wmmaRowOf l ele)
-        (16 * (4 * wgX + (2 * (w.val % 2) + sc)) + wmmaColOf l) < 2 ^ 24) :
+        (16 * (4 * wgX + (2 * (w.val % 2) + sc)) + wmmaColOf l) < 2 ^ 24)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     wmmaTileStep vregs fragA fragB acc l ele =
       natToF32Bits (mwTileDotSum Amat BmatT (kTile + 1)
         (16 * (4 * wgY + (2 * (w.val / 2) + sr)) + wmmaRowOf l ele)
@@ -525,7 +541,8 @@ theorem multiWaveWmmaGemm64Rdna3_execWP
     (hBoundA : 2 * ((64 * wgY + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((64 * wgX + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN64 : 64 * wgX + 64 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32) :
+    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     HWgMatrixExecWP multiWaveWmmaGemm64Rdna3HK 4 multiWaveWmmaGemm64Rdna3HK.body
       { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
         loopIters := fun _ => 0#32,
@@ -1400,7 +1417,8 @@ theorem multiWaveWmmaGemm64Rdna3_wg_refines_hbm
     (hBoundA : 2 * ((64 * wgY + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((64 * wgX + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN64 : 64 * wgX + 64 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32) :
+    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     ∃ stF : BvWorkgroupState 4 32,
       BvWgExec multiWaveWmmaGemm64Rdna3Verified.compiled
         (abiInitBvWorkgroupState 4 32 multiWaveWmmaGemm64Rdna3Verified.kernel.abi hbmInit kernarg
@@ -1473,7 +1491,8 @@ private lemma mw128_wmma_frag_step
         (16 * (8 * wgX + (2 * (w.val % 4) + sc)) + wmmaColOf l)))
     (hTot : mwTileDotSum Amat BmatT (kTile + 1)
         (16 * (8 * wgY + (4 * (w.val / 4) + sr)) + wmmaRowOf l ele)
-        (16 * (8 * wgX + (2 * (w.val % 4) + sc)) + wmmaColOf l) < 2 ^ 24) :
+        (16 * (8 * wgX + (2 * (w.val % 4) + sc)) + wmmaColOf l) < 2 ^ 24)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     wmmaTileStep vregs fragA fragB acc l ele =
       natToF32Bits (mwTileDotSum Amat BmatT (kTile + 1)
         (16 * (8 * wgY + (4 * (w.val / 4) + sr)) + wmmaRowOf l ele)
@@ -1546,7 +1565,8 @@ theorem multiWaveWmmaGemm128Rdna3_execWP
     (hBoundA : 2 * ((128 * wgY + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32) :
+    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     HWgMatrixExecWP multiWaveWmmaGemm128Rdna3HK 8 multiWaveWmmaGemm128Rdna3HK.body
       { hbm := hbmInit, lds := fun _ => 0#32, wgX := wgX, wgY := wgY, ptrs := ptrs, u32s := u32s,
         loopIters := fun _ => 0#32,
@@ -2505,7 +2525,8 @@ theorem multiWaveWmmaGemm128Rdna3_wg_refines_hbm
     (hBoundA : 2 * ((128 * wgY + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32) :
+    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     ∃ stF : BvWorkgroupState 8 32,
       BvWgExec multiWaveWmmaGemm128Rdna3Verified.compiled
         (abiInitBvWorkgroupState 8 32 multiWaveWmmaGemm128Rdna3Verified.kernel.abi hbmInit kernarg

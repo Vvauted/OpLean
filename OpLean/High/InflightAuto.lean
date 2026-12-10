@@ -43,6 +43,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 2. The Check
 -- ===========================================================================
@@ -58,6 +60,7 @@ def HKernel.inflightCheck (hk : HKernel) (NW : Nat) : Bool :=
   hk.cfgAsyncCheck NW && progInflightWf (compileKernel (lowerHKernel hk)) &&
     wgpTailCheck (compileKernel (lowerHKernel hk)) && crossCheck (compileKernel (lowerHKernel hk))
 
+omit [OpLean.Lang.HwFp] in
 theorem HKernel.inflightCheck_sound {hk : HKernel} {NW : Nat} (h : hk.inflightCheck NW = true) :
     hk.cfgAsyncCheck NW = true ∧ progInflightWf (compileKernel (lowerHKernel hk)) = true ∧
       wgpTailCheck (compileKernel (lowerHKernel hk)) = true ∧
@@ -66,6 +69,7 @@ theorem HKernel.inflightCheck_sound {hk : HKernel} {NW : Nat} (h : hk.inflightCh
   simp only [Bool.and_eq_true] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Assemble `HKernel.inflightCheck` from its four parts. -/
 theorem HKernel.inflightCheck_of {hk : HKernel} {NW : Nat} (hC : hk.cfgAsyncCheck NW = true)
     (hW : progInflightWf (compileKernel (lowerHKernel hk)) = true)
@@ -81,6 +85,7 @@ theorem HKernel.inflightCheck_gkernel {hk : HKernel} {NW : Nat} (h : hk.inflight
   obtain ⟨hC, hW, hG, hX⟩ := HKernel.inflightCheck_sound h
   exact HKernel.cfgAsyncCheck_gkernelInflightCheck hC hW hG hX
 
+omit [OpLean.Lang.HwFp] in
 /-- Scoreboard safety of the compiled program from any verified kernel of `hk`. -/
 theorem cfgSafe_of_verified {hk : HKernel} (vk : VerifiedKernel) (hVk : vk.kernel = lowerHKernel hk) :
     CfgSafe (compileKernel (lowerHKernel hk)).toSbCfg := by
@@ -89,6 +94,7 @@ theorem cfgSafe_of_verified {hk : HKernel} (vk : VerifiedKernel) (hVk : vk.kerne
   rw [hVk] at h
   exact h
 
+omit [OpLean.Lang.HwFp] in
 /-- Scoreboard safety of the compiled program from the `checkSyncAuto` fact that
 `compileToVerifiedKernel` takes. -/
 theorem cfgSafe_of_checkSyncAuto {hk : HKernel} {postS : AbsScoreboard}

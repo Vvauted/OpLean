@@ -23,6 +23,8 @@ namespace OpLean.High
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 abbrev fGmemA (s : Nat) : TileReg := .vec (26 * s) 4
 abbrev fGmemB (s : Nat) : TileReg := .vec (1 + 26 * s) 4
 abbrev fFragA (sr : Nat) : TileReg := .vec (18 + 2 * sr) 8
@@ -63,19 +65,24 @@ abbrev FastMidAccInv (wgX wgY : Nat) (Amat BmatT : Nat → Nat → BitVec 16)
   FastAccTileOk wgX wgY Amat BmatT (fAcc 0 2) 0 2 kComp st ∧ FastAccTileOk wgX wgY Amat BmatT (fAcc 0 3) 0 3 kComp st ∧
   FastAccTileOk wgX wgY Amat BmatT (fAcc 1 2) 1 2 kComp st ∧ FastAccTileOk wgX wgY Amat BmatT (fAcc 1 3) 1 3 kComp st
 
+omit [OpLean.Lang.HwFp] in
 lemma fSelRow (w : Fin 8) (sr : Nat) : evalSmemWaveSel w.val (.waveRow 1 2 sr) = 2 * (w.val / 2) + sr := by
   have hSh : ∀ x : Fin 8, x.val >>> 1 = x.val / 2 := by decide
   simp only [evalSmemWaveSel, hSh w]; omega
 
+omit [OpLean.Lang.HwFp] in
 lemma fSelCol (w : Fin 8) (sc : Nat) : evalSmemWaveSel w.val (.waveCol 1 4 sc) = 4 * (w.val % 2) + sc := by
   have hAn : ∀ x : Fin 8, x.val &&& 1 = x.val % 2 := by decide
   simp only [evalSmemWaveSel, hAn w]; omega
 
+omit [OpLean.Lang.HwFp] in
 lemma fastSmemOffA (s : Nat) (hs : s < 2) : (lookupSmemTile multiWaveSmemTiles128 0).stageOffset s = 4096 * s := by
   match s with | 0 => decide | 1 => decide | _ + 2 => omega
+omit [OpLean.Lang.HwFp] in
 lemma fastSmemOffB (s : Nat) (hs : s < 2) : (lookupSmemTile multiWaveSmemTiles128 1).stageOffset s = 8192 + 4096 * s := by
   match s with | 0 => decide | 1 => decide | _ + 2 => omega
 
+omit [OpLean.Lang.HwFp] in
 lemma mw128FastLayoutC_grid (sr sc : Nat) (w : Fin 8) (_hsr : sr < 2) (_hsc : sc < 4) :
     waveGridRow w.val (mw128FastLayoutC sr sc) = 2 * (w.val / 2) + sr ∧
     waveGridCol w.val (mw128FastLayoutC sr sc) = 4 * (w.val % 2) + sc := by
@@ -240,6 +247,7 @@ lemma fastStageBody_ok (hk : HKernel) (hSmem : hk.smemTiles = multiWaveSmemTiles
   · intro w; rename_i st1 _ _ _ _; rw [show st1.wgX = wgX by wg_meta, congrArg BitVec.toNat (by wg_meta : st1.u32s 0 = st0.u32s 0), hU320, show st1.loopIters 0 = BitVec.ofNat 32 i by wg_meta, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hiLt]; exact ctx.boundB' w _ hkLoadLe
   · intro w; rw [hWgY, hU320, hIter, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hiLt]; exact ctx.boundA' w _ hkLoadLe
 
+omit [OpLean.Lang.HwFp] in
 lemma fastPrologGmem (hbmInit : BitVec 64 → BitVec 32) (ptrA ptrB : BitVec 64)
     (wgX wgY K kt : Nat) (gA gB : TileReg) (stPreA stA stPreB stB stE : HWgMatrixState 8)
     (hVrA : ∀ w l d, d < 4 → stE.vregs w l (tileRegBase gA + d) = stA.vregs w l (tileRegBase gA + d))
@@ -253,6 +261,7 @@ lemma fastPrologGmem (hbmInit : BitVec 64 → BitVec 32) (ptrA ptrB : BitVec 64)
   · rw [hVrA w l d hd, hPA w l d hd]; simp [hMA.1, hMA.2.1, hMA.2.2.1, hMA.2.2.2]
   · rw [hVrB w l d hd, hPB w l d hd]; simp [hMB.1, hMB.2.1, hMB.2.2.1, hMB.2.2.2]
 
+omit [OpLean.Lang.HwFp] in
 lemma fastLayoutOk (wgX wgY : Nat) :
     (∀ sr sc, sr < 2 → sc < 4 → (mw128FastLayoutC sr sc).waveRowsPerWave = 2 ∧ (mw128FastLayoutC sr sc).waveColsPerWave = 4 ∧ 0 < (mw128FastLayoutC sr sc).waveRowDiv ∧ (mw128FastLayoutC sr sc).subTileRow = sr ∧ (mw128FastLayoutC sr sc).subTileCol = sc) ∧
     (∀ sr sc (w : Fin 8), sr < 2 → sc < 4 → 16 * (8 * wgY + waveGridRow w.val (mw128FastLayoutC sr sc)) + 16 ≤ 128 * wgY + 128) ∧
@@ -517,6 +526,7 @@ def mkFastAcc8Seq (stepFn : TileReg → HStmt) : HStmt :=
 abbrev ScratchValOk (s : TileReg) (c : BitVec 32) (st : HWgMatrixState 8) : Prop :=
   ∀ w : Fin 8, ∀ l : Fin 32, ∀ ele < 8, st.vregs w l (tileRegBase s + ele) = c
 
+omit [OpLean.Lang.HwFp] in
 private lemma scratchTile_disjoint_acc {s : TileReg}
     (hs : ¬s.isAccum ∧ (s.id = 0 ∨ (18 ≤ s.id ∧ s.id ≤ 36)) ∧ s.dwords = 8) :
     ∀ d < s.dwords, tileRegBase s + d < 16 ∨ 80 ≤ tileRegBase s + d := by
@@ -529,6 +539,7 @@ private lemma scratchTile_disjoint_acc {s : TileReg}
   · left; omega
   · right; omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma fAcc_base_eq (sr sc : Nat) (hsr : sr < 2) (hsc : sc < 4) :
     tileRegBase (fAcc sr sc) = 16 + 8 * (4 * sr + sc) := by
   simp only [tileRegBase, fAcc, TileReg.acc, ↓reduceIte]
@@ -550,6 +561,7 @@ lemma fastAcc_preserve_of_scratch {wgX wgY kComp : Nat} {Amat BmatT f}
          mk (by omega) (by omega) hAcc.2.2.2.2.1, mk (by omega) (by omega) hAcc.2.2.2.2.2.1,
          mk (by omega) (by omega) hAcc.2.2.2.2.2.2.1, mk (by omega) (by omega) hAcc.2.2.2.2.2.2.2⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma hWriteSpan_disjoint_eq (vregs : Fin 32 → Nat → BitVec 32)
     (base count r : Nat) (vals : Fin 32 → Nat → BitVec 32) (l : Fin 32)
     (hDis : ∀ d < count, r ≠ base + d) :
@@ -872,14 +884,17 @@ lemma tileMapElem_acc8_binary_self_ok (hk : HKernel) (op : HMapOp)
      fun w l e he => by rw [hFr8 1 2 (by omega) (by omega) (by decide) w l e he]; exact hN12 w l e he,
      hN13⟩
 
+omit [OpLean.Lang.HwFp] in
 private lemma collectPipelinedLoopLims_stores (ps : List String) (u32s : Nat → BitVec 32)
     (lims : Nat → BitVec 32) :
     collectPipelinedLoopLims ps u32s mkFastGemm128Stores lims = lims := rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma findParamIdx_KH (extraU32Params : List String) :
     findParamIdx? (["K", "N", "KH"] ++ extraU32Params) "KH" = some 2 := by
   simp [findParamIdx?, List.zipIdx]
 
+omit [OpLean.Lang.HwFp] in
 private lemma collectPipelinedLoopLims_fastBody (gridName : String) (extraU32Params : List String)
     (epilogue? : Option HStmt) (u32s : Nat → BitVec 32)
     (hEpLims : ∀ ep, epilogue? = some ep →

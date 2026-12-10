@@ -39,6 +39,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. The Check
 -- ===========================================================================
@@ -49,6 +51,7 @@ def HKernel.cfgAsyncCheck (hk : HKernel) (NW : Nat) : Bool :=
   hk.asyncCheck NW && (compileKernel (lowerHKernel hk)).ctrlPure &&
     (lowerHKernel hk).body.checkAll instrCtrlPure (fun _ => true)
 
+omit [OpLean.Lang.HwFp] in
 theorem HKernel.cfgAsyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.cfgAsyncCheck NW = true) :
     hk.asyncCheck NW = true ∧ (compileKernel (lowerHKernel hk)).ctrlPure = true ∧
       (lowerHKernel hk).body.checkAll instrCtrlPure (fun _ => true) = true := by
@@ -56,6 +59,7 @@ theorem HKernel.cfgAsyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.cfgAsyncCh
   simp only [Bool.and_eq_true] at h
   exact ⟨h.1.1, h.1.2, h.2⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Assemble `HKernel.cfgAsyncCheck` from its three parts. -/
 theorem HKernel.cfgAsyncCheck_of {hk : HKernel} {NW : Nat} (hA : hk.asyncCheck NW = true)
     (hC : (compileKernel (lowerHKernel hk)).ctrlPure = true)
@@ -163,6 +167,7 @@ theorem lockRun_sEndpgm {NW W : Nat} (st : BvWorkgroupState NW W) :
   rw [MProg.lockRun_instrOp_private _ rfl]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- The exit block of a compiled kernel holds `s_endpgm`. -/
 theorem cfgInstrAt_compileKernel_exit (k : GKernel) :
     cfgInstrAt (compileKernel k) (compileStmtLen k.body, 0) = some .sEndpgm := by
@@ -312,11 +317,13 @@ theorem strongIR_wgMatrix_to_elfCo_opt_cfgAsync_sound {NW : Nat} (hk : HKernel)
 
 open OpLean.High.Examples
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem gemm128Ablation2x4Hoisted1Deep_cfgAsyncCheck :
     gemm128Ablation2x4Hoisted1DeepHK.cfgAsyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128FastRdna3_cfgAsyncCheck :
@@ -449,6 +456,7 @@ theorem gemm128Epilogue_cfgAsync_refines_hbm_bv {hk : HKernel}
 -- 6.1 `multiWaveWmmaGemm128ReluRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ReluRdna3_cfgAsyncCheck :
@@ -497,6 +505,7 @@ theorem multiWaveWmmaGemm128ReluRdna3_cfgAsync_refines_hbm_bv
 -- 6.2 `multiWaveWmmaGemm128ScaleRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ScaleRdna3_cfgAsyncCheck :
@@ -545,6 +554,7 @@ theorem multiWaveWmmaGemm128ScaleRdna3_cfgAsync_refines_hbm_bv
 -- 6.3 `multiWaveWmmaGemm128BiasAddRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128BiasAddRdna3_cfgAsyncCheck :
@@ -591,6 +601,7 @@ theorem multiWaveWmmaGemm128BiasAddRdna3_cfgAsync_refines_hbm_bv
 -- 6.4 `multiWaveWmmaGemm128ScaleReluRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ScaleReluRdna3_cfgAsyncCheck :
@@ -639,6 +650,7 @@ theorem multiWaveWmmaGemm128ScaleReluRdna3_cfgAsync_refines_hbm_bv
 -- 6.5 `multiWaveWmmaGemm128AffineRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128AffineRdna3_cfgAsyncCheck :
@@ -685,6 +697,7 @@ theorem multiWaveWmmaGemm128AffineRdna3_cfgAsync_refines_hbm_bv
 -- 6.6 `multiWaveWmmaGemm128AffineReluRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128AffineReluRdna3_cfgAsyncCheck :
@@ -733,6 +746,7 @@ theorem multiWaveWmmaGemm128AffineReluRdna3_cfgAsync_refines_hbm_bv
 -- 6.7 `multiWaveWmmaGemm128Exp2Rdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128Exp2Rdna3_cfgAsyncCheck :
@@ -779,6 +793,7 @@ theorem multiWaveWmmaGemm128Exp2Rdna3_cfgAsync_refines_hbm_bv
 -- 6.8 `multiWaveWmmaGemm128SquareRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128SquareRdna3_cfgAsyncCheck :
@@ -827,6 +842,7 @@ theorem multiWaveWmmaGemm128SquareRdna3_cfgAsync_refines_hbm_bv
 -- 6.9 `multiWaveWmmaGemm128ClampLowRdna3HK`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128ClampLowRdna3_cfgAsyncCheck :

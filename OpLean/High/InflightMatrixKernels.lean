@@ -36,61 +36,75 @@ open OpLean.AMDGPU
 open OpLean.High.Examples
 open OpLean.High.CrossCertsU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Decidable `cfgAsyncCheckG`, `progInflightWf`, and `wgpTailCheck`
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem multiWaveWmmaGemm64Rdna3_cfgAsyncCheckG :
     multiWaveWmmaGemm64Rdna3HK.cfgAsyncCheckG 4 = true := by decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem multiWaveWmmaGemm64Rdna3_progInflightWf :
     progInflightWf (compileKernel (lowerHKernel multiWaveWmmaGemm64Rdna3HK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem multiWaveWmmaGemm64Rdna3_wgpTailCheck :
     wgpTailCheck (compileKernel (lowerHKernel multiWaveWmmaGemm64Rdna3HK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem multiWaveWmmaGemm128Rdna3_cfgAsyncCheckG :
     multiWaveWmmaGemm128Rdna3HK.cfgAsyncCheckG 8 = true := by decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem multiWaveWmmaGemm128Rdna3_progInflightWf :
     progInflightWf (compileKernel (lowerHKernel multiWaveWmmaGemm128Rdna3HK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem multiWaveWmmaGemm128Rdna3_wgpTailCheck :
     wgpTailCheck (compileKernel (lowerHKernel multiWaveWmmaGemm128Rdna3HK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem gemm128Ablation2x4Unhoisted_cfgAsyncCheckG :
     gemm128Ablation2x4UnhoistedHK.cfgAsyncCheckG 8 = true := by decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem gemm128Ablation2x4Unhoisted_progInflightWf :
     progInflightWf (compileKernel (lowerHKernel gemm128Ablation2x4UnhoistedHK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem gemm128Ablation2x4Unhoisted_wgpTailCheck :
     wgpTailCheck (compileKernel (lowerHKernel gemm128Ablation2x4UnhoistedHK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem flashAttn2Rdna3_cfgAsyncCheckG :
     flashAttn2Rdna3HK.cfgAsyncCheckG 4 = true := by decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem flashAttn2Rdna3_progInflightWf :
     progInflightWf (compileKernel (lowerHKernel flashAttn2Rdna3HK)) = true := by
   decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 32768 in
 theorem flashAttn2Rdna3_wgpTailCheck :
     wgpTailCheck (compileKernel (lowerHKernel flashAttn2Rdna3HK)) = true := by
@@ -100,6 +114,7 @@ theorem flashAttn2Rdna3_wgpTailCheck :
 -- 2. Arithmetic Store-Site Bounds (`HStoreBoundsOk`)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm64Rdna3_storeSites :
     multiWaveWmmaGemm64Rdna3HK.body.storeSites =
       [(2, 1, mw64LayoutC 0 0), (2, 1, mw64LayoutC 0 1),
@@ -127,6 +142,7 @@ theorem gemm64_storeBounds (u32s : Nat → BitVec 32) (wgX wgY : Nat)
       (show 16 * (4 * wgY) + 16 * (2 * (w.val / 2) + sr) + 16 ≤ 64 * wgY + 64 by omega)
     omega
 
+omit [OpLean.Lang.HwFp] in
 theorem multiWaveWmmaGemm128Rdna3_storeSites :
     multiWaveWmmaGemm128Rdna3HK.body.storeSites =
       [(2, 1, mw128LayoutC 0 0), (2, 1, mw128LayoutC 0 1),
@@ -156,15 +172,18 @@ theorem mw128_storeBounds (u32s : Nat → BitVec 32) (wgX wgY : Nat)
       (show 16 * (8 * wgY) + 16 * (4 * (w.val / 4) + sr) + 16 ≤ 128 * wgY + 128 by omega)
     omega
 
+omit [OpLean.Lang.HwFp] in
 theorem gemm128Ablation2x4Unhoisted_storeSites :
     gemm128Ablation2x4UnhoistedHK.body.storeSites =
       multiWaveWmmaGemm128FastRdna3HK.body.storeSites := by decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 theorem flashAttn2Rdna3_storeSites :
     flashAttn2Rdna3HK.body.storeSites =
       [(3, 1, fa2LayoutO 0), (3, 1, fa2LayoutO 1),
        (3, 1, fa2LayoutO 2), (3, 1, fa2LayoutO 3)] := by decide +kernel
 
+omit [OpLean.Lang.HwFp] in
 private theorem fa2_bound_aux (X wv d : Nat) (hwv : wv < 4) (hd : d < 4)
     (hB : 4 * ((X + 64) * 64 + 64) < 2 ^ 32) :
     4 * ((X + 16 * wv + 16) * 64 + (0 + 16 * d + 16)) < 2 ^ 32 := by
@@ -231,7 +250,8 @@ theorem multiWaveWmmaGemm64Rdna3_emitted_inflight_refines_hbm
     (hBoundA : 2 * ((64 * wgY + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((64 * wgX + 64) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN64 : 64 * wgX + 64 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32) :
+    (hBoundC : 4 * ((64 * wgY + 64) * (u32s 1).toNat + (64 * wgX + 64)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot) :
     ∀ stF : BvWorkgroupState 4 32,
       InflightFtRun multiWaveWmmaGemm64Rdna3Verified.emitted
         (abiLaunchBvWorkgroupState multiWaveWmmaGemm64Rdna3Verified.emitted.userSgprPad 4 32
@@ -284,7 +304,8 @@ theorem multiWaveWmmaGemm128Rdna3_emitted_inflight_refines_hbm
     (hBoundA : 2 * ((128 * wgY + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hBoundB : 2 * ((128 * wgX + 128) * (u32s 0).toNat + (16 * (2 * (u32s 2).toNat + 1) + 16)) < 2 ^ 32)
     (hN128 : 128 * wgX + 128 ≤ (u32s 1).toNat)
-    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32) :
+    (hBoundC : 4 * ((128 * wgY + 128) * (u32s 1).toNat + (128 * wgX + 128)) < 2 ^ 32)
+    (hW : WmmaIntExact HwFp.wmmaDot) :
     ∀ stF : BvWorkgroupState 8 32,
       InflightFtRun multiWaveWmmaGemm128Rdna3Verified.emitted
         (abiLaunchBvWorkgroupState multiWaveWmmaGemm128Rdna3Verified.emitted.userSgprPad 8 32

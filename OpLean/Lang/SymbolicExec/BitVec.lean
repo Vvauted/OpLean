@@ -54,7 +54,7 @@ def BvWaveState.updVgprRange {W : Nat} (st : BvWaveState W) (vbase count : Nat)
     (fun cur d => { cur with vgprs := bvSetLaneReg cur.vgprs (vbase + d) (fun l => vals l d) })
     st
 
-def BvWaveState.updWmma {W : Nat} (st : BvWaveState W) (vdst srcA srcB accSrc : GRegSpan) :
+def BvWaveState.updWmma {W : Nat} [HwFp] (st : BvWaveState W) (vdst srcA srcB accSrc : GRegSpan) :
     BvWaveState W :=
   execWmma16x16x16Bf16 st vdst srcA srcB accSrc
 
@@ -296,11 +296,14 @@ private theorem bvWriteSpanDwords_vgpr_eq {W : Nat} (st : BvWaveState W) (sp : G
     subst hsp
     rfl
 
+section UpdWmma1
+variable [HwFp]
+
 theorem updWmma_vgprs_in (st : BvWaveState 32) {vdst srcA srcB accSrc : GRegSpan}
     (hvd : vdst.kind = .vgpr) {r : Nat} (hlo : vdst.base ≤ r) (hhi : r < vdst.base + 8)
     (l : Fin 32) :
     (st.updWmma vdst srcA srcB accSrc).vgprs l r =
-      wmmaDot16Bf16F32
+      HwFp.wmmaDot
         (fun k => wmmaExtractBf16 st.vgprs (wmmaRowOf l (r - vdst.base)) srcA.base k.val)
         (fun k => wmmaExtractBf16 st.vgprs (wmmaColOf l) srcB.base k.val)
         (bvReadSpanDword st accSrc l (r - vdst.base)) := by
@@ -323,7 +326,7 @@ theorem updWmma_vgprs_out {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc 
 theorem updWmma_vgprs_in_v (st : BvWaveState 32) {b c : Nat} {srcA srcB accSrc : GRegSpan}
     {r : Nat} (hlo : b ≤ r) (hhi : r < b + 8) (l : Fin 32) :
     (st.updWmma (GRegSpan.v b c) srcA srcB accSrc).vgprs l r =
-      wmmaDot16Bf16F32
+      HwFp.wmmaDot
         (fun k => wmmaExtractBf16 st.vgprs (wmmaRowOf l (r - b)) srcA.base k.val)
         (fun k => wmmaExtractBf16 st.vgprs (wmmaColOf l) srcB.base k.val)
         (bvReadSpanDword st accSrc l (r - b)) :=
@@ -380,6 +383,8 @@ theorem updWmma_scc {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GReg
   by_cases hW : W = 32
   · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_scc ..
   · simp [hW]
+
+end UpdWmma1
 
 theorem updHbm_hbm {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) (a : BitVec 64) :
     (st.updHbm m).hbm a = m a := rfl
@@ -489,6 +494,9 @@ theorem updVgprRange_kernarg_fn {W : Nat} (st : BvWaveState W) (vbase cnt : Nat)
     (st.updVgprRange vbase cnt vals).kernarg = st.kernarg :=
   (updVgprRange_foldl_fields vbase vals (List.range cnt) st).2.2.2.2.1
 
+section UpdWmma2
+variable [HwFp]
+
 theorem updWmma_sgprs_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc : GRegSpan}
     (hvd : vdst.kind = .vgpr) :
     (st.updWmma vdst srcA srcB accSrc).sgprs = st.sgprs := by
@@ -528,6 +536,8 @@ theorem updWmma_kernarg_fn {W : Nat} (st : BvWaveState W) {vdst srcA srcB accSrc
   by_cases hW : W = 32
   · subst hW; dsimp only; rw [bvWriteSpanDwords_vgpr_eq st vdst hvd]; exact updVgprRange_kernarg_fn ..
   · simp [hW]
+
+end UpdWmma2
 
 theorem updHbm_sgprs_fn {W : Nat} (st : BvWaveState W) (m : BitVec 64 → BitVec 32) :
     (st.updHbm m).sgprs = st.sgprs := rfl
@@ -630,6 +640,8 @@ theorem abiInitBvWaveState_sgprs_ge5 {W : Nat} (abi : GAbiConfig) (hbm : BitVec 
       Or.inr (by cases abi.enableWgIdX <;> cases abi.enableWgIdY <;> simp <;> omega)⟩))
 
 -- Instruction-to-combinator equivalence lemmas (BEFORE sealing upd* @[irreducible]):
+section ExecBvInstrComb
+variable [HwFp]
 
 theorem execBvInstr_sMovB32 {W : Nat} (st : BvWaveState W) (dst src0 : Nat) :
     execBvInstr (.sMovB32 dst src0) st = st.updSgpr dst (st.sgprs src0) := rfl
@@ -637,6 +649,7 @@ theorem execBvInstr_sMovB32 {W : Nat} (st : BvWaveState W) (dst src0 : Nat) :
 theorem execBvInstr_sMovkI32 {W : Nat} (st : BvWaveState W) (dst imm16 : Nat) :
     execBvInstr (.sMovkI32 dst imm16) st = st.updSgpr dst ((BitVec.ofNat 16 imm16).signExtend 32) := rfl
 
+omit [HwFp] in
 /-- `s_movk_i32` with an immediate below `0x8000` (sign bit clear) loads the immediate itself. -/
 @[simp, roof_simps] theorem bv_signExtend_ofNat16_lt (k : Nat) (h : k < 32768) :
     (BitVec.ofNat 16 k).signExtend 32 = BitVec.ofNat 32 k := by
@@ -731,12 +744,15 @@ theorem execBvInstr_dsWrite {W : Nat} (st : BvWaveState W) (w : GWidth) (addr : 
 theorem execBvInstr_vWmma {W : Nat} (st : BvWaveState W) (m : String) (vdst srcA srcB accSrc : GRegSpan) :
     execBvInstr (.vWmma m vdst srcA srcB accSrc) st = st.updWmma vdst srcA srcB accSrc := rfl
 
+omit [HwFp] in
 theorem updScc_eq_record {W : Nat} (st : BvWaveState W) (b : Bool) :
     st.updScc b = { st with scc := b } := rfl
 
 theorem execBvInstr_sAddImm1U32_eq {W : Nat} (st : BvWaveState W) (dst src0 : Nat) :
     execBvInstr (.sAddImm1U32 dst src0) st = (st.updSgpr dst (st.sgprs src0 + 1#32)).updScc
       (decide (2 ^ 32 ≤ (st.sgprs src0).toNat + 1)) := rfl
+
+end ExecBvInstrComb
 
 -- Seal all 8 state combinators @[irreducible] so Lean never unfolds state spines:
 attribute [irreducible]
@@ -809,6 +825,8 @@ namespace OpLean.Lang.SymbolicExec.BitVec
 
 open OpLean.Lang
 
+variable [HwFp]
+
 public meta section
 
 open Lean Meta Simp
@@ -840,7 +858,10 @@ simproc ↓ [roof_simps] stopBvUpdSgpr (BvWaveState.updSgpr _ _ _) := fun e => r
 simproc ↓ [roof_simps] stopBvUpdSgprRange (BvWaveState.updSgprRange _ _ _ _) := fun e => return .done { expr := e }
 simproc ↓ [roof_simps] stopBvUpdVgpr (BvWaveState.updVgpr _ _ _) := fun e => return .done { expr := e }
 simproc ↓ [roof_simps] stopBvUpdVgprRange (BvWaveState.updVgprRange _ _ _ _) := fun e => return .done { expr := e }
+section StopGuard
+attribute [local instance] refFp
 simproc ↓ [roof_simps] stopBvUpdWmma (BvWaveState.updWmma _ _ _ _ _) := fun e => return .done { expr := e }
+end StopGuard
 simproc ↓ [roof_simps] stopBvUpdHbm (BvWaveState.updHbm _ _) := fun e => return .done { expr := e }
 simproc ↓ [roof_simps] stopBvUpdLds (BvWaveState.updLds _ _) := fun e => return .done { expr := e }
 simproc ↓ [roof_simps] stopBvUpdScc (BvWaveState.updScc _ _) := fun e => return .done { expr := e }
@@ -884,11 +905,11 @@ simproc ↓ [roof_simps] reduceBvKernarg ((_ : BvWaveState _).kernarg _) := fun 
       let stepP ← mkAppM ``updVgprRange_kernarg #[st', vb, cnt, vals, off]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := st'
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let st' := args[1]!; let vd := args[2]!; let sa := args[3]!; let sb := args[4]!; let sc := args[5]!
+      let fp := args[1]!; let st' := args[2]!; let vd := args[3]!; let sa := args[4]!; let sb := args[5]!; let sc := args[6]!
       let some hvd ← mkVgprKindProof? vd | break
-      let stepP ← mkAppOptM ``updWmma_kernarg #[wArg, st', vd, sa, sb, sc, hvd, off]
+      let stepP ← mkAppOptM ``updWmma_kernarg #[fp, wArg, st', vd, sa, sb, sc, hvd, off]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := st'
     else if curSt.isAppOfArity ``BvWaveState.updHbm 3 then
@@ -956,12 +977,12 @@ simproc ↓ [roof_simps] reduceBvHbmFn ((_ : BvWaveState _).hbm) := fun e => do
       let stepP ← mkAppM ``updVgprRange_hbm_fn #[args[1]!, args[2]!, args[3]!, args[4]!]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := args[1]!
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let some hvd ← mkVgprKindProof? args[2]! | break
-      let stepP ← mkAppOptM ``updWmma_hbm_fn #[wArg, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, hvd]
+      let some hvd ← mkVgprKindProof? args[3]! | break
+      let stepP ← mkAppOptM ``updWmma_hbm_fn #[args[1]!, wArg, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, hvd]
       accProof ← some <$> bvChainEq accProof stepP
-      curSt := args[1]!
+      curSt := args[2]!
     else if curSt.isAppOfArity ``BvWaveState.updLds 3 then
       let args := curSt.getAppArgs
       let stepP ← mkAppM ``updLds_hbm_fn #[args[1]!, args[2]!]
@@ -1023,11 +1044,11 @@ simproc ↓ [roof_simps] reduceBvHbm ((_ : BvWaveState _).hbm _) := fun e => do
       let stepP ← mkAppM ``updVgprRange_hbm #[st', vb, cnt, vals, a]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := st'
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let st' := args[1]!; let vd := args[2]!; let sa := args[3]!; let sb := args[4]!; let sc := args[5]!
+      let fp := args[1]!; let st' := args[2]!; let vd := args[3]!; let sa := args[4]!; let sb := args[5]!; let sc := args[6]!
       let some hvd ← mkVgprKindProof? vd | break
-      let stepP ← mkAppOptM ``updWmma_hbm #[wArg, st', vd, sa, sb, sc, hvd, a]
+      let stepP ← mkAppOptM ``updWmma_hbm #[fp, wArg, st', vd, sa, sb, sc, hvd, a]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := st'
     else if curSt.isAppOfArity ``BvWaveState.updLds 3 then
@@ -1089,12 +1110,12 @@ simproc ↓ [roof_simps] reduceBvLdsFn ((_ : BvWaveState _).lds) := fun e => do
       let stepP ← mkAppM ``updVgprRange_lds_fn #[args[1]!, args[2]!, args[3]!, args[4]!]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := args[1]!
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let some hvd ← mkVgprKindProof? args[2]! | break
-      let stepP ← mkAppOptM ``updWmma_lds_fn #[wArg, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, hvd]
+      let some hvd ← mkVgprKindProof? args[3]! | break
+      let stepP ← mkAppOptM ``updWmma_lds_fn #[args[1]!, wArg, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, hvd]
       accProof ← some <$> bvChainEq accProof stepP
-      curSt := args[1]!
+      curSt := args[2]!
     else if curSt.isAppOfArity ``BvWaveState.updHbm 3 then
       let args := curSt.getAppArgs
       let stepP ← mkAppM ``updHbm_lds_fn #[args[1]!, args[2]!]
@@ -1156,11 +1177,11 @@ simproc ↓ [roof_simps] reduceBvLds ((_ : BvWaveState _).lds _) := fun e => do
       let stepP ← mkAppM ``updVgprRange_lds #[st', vb, cnt, vals, a]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := st'
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let st' := args[1]!; let vd := args[2]!; let sa := args[3]!; let sb := args[4]!; let sc := args[5]!
+      let fp := args[1]!; let st' := args[2]!; let vd := args[3]!; let sa := args[4]!; let sb := args[5]!; let sc := args[6]!
       let some hvd ← mkVgprKindProof? vd | break
-      let stepP ← mkAppOptM ``updWmma_lds #[wArg, st', vd, sa, sb, sc, hvd, a]
+      let stepP ← mkAppOptM ``updWmma_lds #[fp, wArg, st', vd, sa, sb, sc, hvd, a]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := st'
     else if curSt.isAppOfArity ``BvWaveState.updHbm 3 then
@@ -1220,12 +1241,12 @@ simproc ↓ [roof_simps] reduceBvScc ((_ : BvWaveState _).scc) := fun e => do
       let stepP ← mkAppM ``updVgprRange_scc #[args[1]!, args[2]!, args[3]!, args[4]!]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := args[1]!
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let some hvd ← mkVgprKindProof? args[2]! | break
-      let stepP ← mkAppOptM ``updWmma_scc #[wArg, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, hvd]
+      let some hvd ← mkVgprKindProof? args[3]! | break
+      let stepP ← mkAppOptM ``updWmma_scc #[args[1]!, wArg, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, hvd]
       accProof ← some <$> bvChainEq accProof stepP
-      curSt := args[1]!
+      curSt := args[2]!
     else if curSt.isAppOfArity ``BvWaveState.updHbm 3 then
       let args := curSt.getAppArgs
       let stepP ← mkAppM ``updHbm_scc #[args[1]!, args[2]!]
@@ -1300,12 +1321,12 @@ simproc ↓ [roof_simps] reduceBvSgprs ((_ : BvWaveState _).sgprs _) := fun e =>
       let stepP ← mkAppM ``updVgprRange_sgprs #[args[1]!, args[2]!, args[3]!, args[4]!, r0]
       accProof ← some <$> bvChainEq accProof stepP
       curSt := args[1]!
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let some hvd ← mkVgprKindProof? args[2]! | break
-      let stepP ← mkAppOptM ``updWmma_sgprs #[wArg, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, hvd, r0]
+      let some hvd ← mkVgprKindProof? args[3]! | break
+      let stepP ← mkAppOptM ``updWmma_sgprs #[args[1]!, wArg, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, hvd, r0]
       accProof ← some <$> bvChainEq accProof stepP
-      curSt := args[1]!
+      curSt := args[2]!
     else if curSt.isAppOfArity ``BvWaveState.updHbm 3 then
       let args := curSt.getAppArgs
       let stepP ← mkAppM ``updHbm_sgprs #[args[1]!, args[2]!, r0]
@@ -1445,9 +1466,9 @@ simproc ↓ [roof_simps] reduceBvVgprs ((_ : BvWaveState _).vgprs _ _) := fun e 
         let stepP ← mkAppOptM ``updVgprRange_vgprs_out #[wArg, st', vb, cnt, r0, vals, hout, l0]
         accProof ← some <$> bvChainEq accProof stepP
         curSt := st'
-    else if curSt.isAppOfArity ``BvWaveState.updWmma 6 then
+    else if curSt.isAppOfArity ``BvWaveState.updWmma 7 then
       let args := curSt.getAppArgs
-      let st' := args[1]!; let vd := args[2]!; let sa := args[3]!; let sb := args[4]!; let sc := args[5]!
+      let fp := args[1]!; let st' := args[2]!; let vd := args[3]!; let sa := args[4]!; let sb := args[5]!; let sc := args[6]!
       let some hvd ← mkVgprKindProof? vd | break
       let vdBaseE := mkProj ``GRegSpan 1 vd
       let some vdBaseVal ← evalNatLit? vdBaseE | break
@@ -1456,7 +1477,7 @@ simproc ↓ [roof_simps] reduceBvVgprs ((_ : BvWaveState _).vgprs _ _) := fun e 
         unless wVal == 32 do break
         let hlo ← mkDecideProof (← mkAppM ``LE.le #[vdBaseE, r0])
         let hhi ← mkDecideProof (← mkAppM ``LT.lt #[r0, ← mkAppM ``Nat.add #[vdBaseE, mkNatLit 8]])
-        let stepP ← mkAppOptM ``updWmma_vgprs_in #[st', vd, sa, sb, sc, hvd, r0, hlo, hhi, l0]
+        let stepP ← mkAppOptM ``updWmma_vgprs_in #[fp, st', vd, sa, sb, sc, hvd, r0, hlo, hhi, l0]
         accProof ← some <$> bvChainEq accProof stepP
         let rhs ← inferType stepP
         let some (_, _, targetRhs) := rhs.eq? | break
@@ -1464,7 +1485,7 @@ simproc ↓ [roof_simps] reduceBvVgprs ((_ : BvWaveState _).vgprs _ _) := fun e 
       else
         let hout ← mkDecideProof (← mkAppM ``Or #[← mkAppM ``LT.lt #[r0, vdBaseE],
           ← mkAppM ``LE.le #[← mkAppM ``Nat.add #[vdBaseE, mkNatLit 8], r0]])
-        let stepP ← mkAppOptM ``updWmma_vgprs_out #[wArg, st', vd, sa, sb, sc, hvd, r0, hout, l0]
+        let stepP ← mkAppOptM ``updWmma_vgprs_out #[fp, wArg, st', vd, sa, sb, sc, hvd, r0, hout, l0]
         accProof ← some <$> bvChainEq accProof stepP
         curSt := st'
     else if curSt.isAppOfArity ``BvWaveState.updSgpr 4 then
@@ -2100,7 +2121,7 @@ meta partial def bvWalk (cfg : BvExecConfig) (g : MVarId) : TacticM (Array MVarI
   let tgt := headBetaAllBv (← instantiateMVars (← g.getType))
   let g ← g.replaceTargetDefEq tgt
   let tgt := tgt.consumeMData
-  unless tgt.isAppOfArity ``OpLean.Lang.SymbolicExec.BitVec.RoofBvWP 7 do
+  unless tgt.isAppOfArity ``OpLean.Lang.SymbolicExec.BitVec.RoofBvWP 8 do
     let res ← bvSimpExpr cfg tgt
     if res.expr.isTrue then
       g.assign (← mkOfEqTrue (← res.getProof))
@@ -2110,8 +2131,8 @@ meta partial def bvWalk (cfg : BvExecConfig) (g : MVarId) : TacticM (Array MVarI
     if ← bvClosesWith cfg.disch g'.mvarId! then return #[]
     return #[g'.mvarId!]
   let args := tgt.getAppArgs
-  let s ← bvNormalizeStmtHead args[4]!
-  let g ← g.replaceTargetDefEq (mkAppN tgt.getAppFn (args.set! 4 s))
+  let s ← bvNormalizeStmtHead args[5]!
+  let g ← g.replaceTargetDefEq (mkAppN tgt.getAppFn (args.set! 5 s))
   match s.getAppFn.constName? with
   | some ``GStmt.predSplit => bvBranch cfg g ``OpLean.Lang.SymbolicExec.BitVec.roofBvWP_predSplit
   | some ``GStmt.ifScalar => bvBranch cfg g ``OpLean.Lang.SymbolicExec.BitVec.roofBvWP_ifScalar
@@ -2179,7 +2200,7 @@ end
 
 meta def toBvWP (g : MVarId) : MetaM MVarId := g.withContext do
   let tgt := (headBetaAllBv (← instantiateMVars (← g.getType))).consumeMData
-  if tgt.isAppOfArity ``OpLean.Lang.SymbolicExec.BitVec.RoofBvWP 7 then return g
+  if tgt.isAppOfArity ``OpLean.Lang.SymbolicExec.BitVec.RoofBvWP 8 then return g
   let s ← saveState
   try
     let [g'] ← g.apply (← mkConstWithFreshMVarLevels ``OpLean.Lang.SymbolicExec.BitVec.roofBvWP_init) | failure

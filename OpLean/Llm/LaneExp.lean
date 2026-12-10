@@ -28,6 +28,8 @@ namespace OpLean.Llm
 
 open OpLean OpLean.Lang OpLean.AMDGPU OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
 abbrev LVal := Fin 32 → BitVec 32
 
 -- ===========================================================================
@@ -179,18 +181,22 @@ def CtxOk (ctx : List Nat) (vals : List LVal) (r : Nat) (regs : Fin 32 → Nat �
   ∀ i, i < ctx.length → ctx[i]?.getD 0 < r ∧
     ∀ l, regs l (ctx[i]?.getD 0) = (vals[i]?.getD (fun _ => 0#32)) l
 
+omit [OpLean.Lang.HwFp] in
 theorem CtxOk.mono {ctx : List Nat} {vals : List LVal} {r r' : Nat} {regs : Fin 32 → Nat → BitVec 32}
     (h : CtxOk ctx vals r regs) (hr : r ≤ r') : CtxOk ctx vals r' regs :=
   ⟨h.1, fun i hi => ⟨Nat.lt_of_lt_of_le (h.2 i hi).1 hr, (h.2 i hi).2⟩⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem CtxOk.frame {ctx : List Nat} {vals : List LVal} {r : Nat} {regs regs' : Fin 32 → Nat → BitVec 32}
     (h : CtxOk ctx vals r regs) (hf : ∀ l x, x < r → regs' l x = regs l x) :
     CtxOk ctx vals r regs' :=
   ⟨h.1, fun i hi => ⟨(h.2 i hi).1, fun l => by rw [hf l _ (h.2 i hi).1]; exact (h.2 i hi).2 l⟩⟩
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem LSrc.eval_reg (env : LEnv) (regs : Fin 32 → Nat → BitVec 32) (l : Fin 32) (r : Nat) :
     (LSrc.reg r).eval env regs l = regs l r := rfl
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem LSrc.eval_imm (env : LEnv) (regs : Fin 32 → Nat → BitVec 32) (l : Fin 32) (k : Nat) :
     (LSrc.imm k).eval env regs l = BitVec.ofNat 32 k := rfl
 
@@ -198,6 +204,7 @@ def LSrc.regLe (r : Nat) : LSrc → Prop
   | .reg x => x ≤ r
   | _ => True
 
+omit [OpLean.Lang.HwFp] in
 theorem LSrc.eval_frame (env : LEnv) {r : Nat} {regs regs' : Fin 32 → Nat → BitVec 32}
     (s : LSrc) (hs : s.regLe r) (hf : ∀ l x, x ≤ r → regs' l x = regs l x) (l : Fin 32) :
     s.eval env regs' l = s.eval env regs l := by
@@ -205,6 +212,7 @@ theorem LSrc.eval_frame (env : LEnv) {r : Nat} {regs regs' : Fin 32 → Nat → 
   | reg x => exact hf l x hs
   | _ => rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem LSrc.regLe_mono {r r' : Nat} (s : LSrc) (hs : s.regLe r) (hr : r ≤ r') : s.regLe r' := by
   cases s with
   | reg x => exact Nat.le_trans hs hr
@@ -400,6 +408,7 @@ theorem compileE_spec (env : LEnv) (ctx : List Nat) (vals : List LVal) :
       simp only [LExp.scoped] at hsc
       exact compSwz_ok env ctx vals off a r _ (fun st' h => iha r st' hsc h) st hctx
 
+omit [OpLean.Lang.HwFp] in
 theorem CtxOk.push {ctx : List Nat} {vals : List LVal} {r x : Nat} {regs : Fin 32 → Nat → BitVec 32}
     (h : CtxOk ctx vals r regs) (v : LVal) (hx : x ≤ r) (hv : ∀ l, regs l x = v l) :
     CtxOk (ctx ++ [x]) (vals ++ [v]) (r + 1) regs := by

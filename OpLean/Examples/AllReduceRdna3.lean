@@ -32,6 +32,8 @@ open OpLean
 open OpLean.AMDGPU
 open OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 roof_kernel AllReduceRdna3 (N) where
   arch := "gfx1100"
   wavefront := 32
@@ -91,6 +93,7 @@ roof_kernel AllReduceRdna3 (N) where
 
 namespace AllReduceRdna3
 
+omit [OpLean.Lang.HwFp] in
 /-- Sound AMDGPU CFG scoreboard safety across `pred_split` branches (`gfx1100` Wave32, including `vscnt`). -/
 theorem sync_safe :
     GSyncTripleArch "gfx1100" emptyAbs AllReduceRdna3.body emptyAbs := by
@@ -99,16 +102,19 @@ theorem sync_safe :
     (by decide) ?_ (by decide)
   exact GSyncTripleArch.predSplit (by decide) (by roof_sync) (by roof_sync) (by decide) (by decide)
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified resource and swizzle safety for `gfx1100` Wave32. -/
 theorem layout_safe :
     GLayoutSafe AllReduceRdna3.body := by
   roof_layout using [AllReduceRdna3.kernel, AllReduceRdna3.body]
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified AMDHSA 40-byte kernarg ABI layout and workgroup/wavefront legality. -/
 theorem abi_valid :
     GAbiValid AllReduceRdna3.kernel := by
   roof_layout using [AllReduceRdna3.kernel]
 
+omit [OpLean.Lang.HwFp] in
 /-- Certified `16`-wave/SIMD occupancy (`vgpr := 8 ≤ 96`, `sgpr := 16 ≤ 106`, `agpr := 0`). -/
 theorem realizable_16waves :
     GRealizable AllReduceRdna3.kernel 16 := by
@@ -125,6 +131,7 @@ def costModel (env : String → Nat) : HardwareCost :=
     syncBarriers := 0
     span := 19 }
 
+omit [OpLean.Lang.HwFp] in
 theorem cost_bound (env : String → Nat) :
     GCostBound env AllReduceRdna3.body (costModel env) := by
   unfold costModel
@@ -152,12 +159,14 @@ theorem cost_bound (env : String → Nat) :
 @[inline] def laneByteAddr (basePtr : BitVec 64) (wgX : Nat) (l : Fin 32) : BitVec 64 :=
   basePtr + BitVec.ofNat 64 (4 * (wgX * 32 + l.val))
 
+omit [OpLean.Lang.HwFp] in
 private lemma laneOffset_bv32_to_64 {wgX : Nat} (hwg : wgX < 2 ^ 25) (l : Fin 32) :
     ((BitVec.ofNat 32 wgX <<< 5 + BitVec.ofNat 32 l.val) <<< ((2#32).toNat % 32)).zeroExtend 64 =
       BitVec.ofNat 64 (4 * (wgX * 32 + l.val)) := by
   have hl := l.isLt
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma laneByteAddr_inj (basePtr : BitVec 64) (wgX : Nat) :
     ∀ l₁ l₂ : Fin 32,
       laneByteAddr basePtr wgX l₁ = laneByteAddr basePtr wgX l₂ → l₁ = l₂ := by
@@ -225,8 +234,9 @@ def verified : VerifiedKernel where
   costSpec := costModel
   costProof := cost_bound
   SpecProp := _
-  specProof := allReduce_rdna3_bv_refines_hbm
+  specProof := @allReduce_rdna3_bv_refines_hbm
 
+omit [OpLean.Lang.HwFp] in
 /-- Machine-checked corollary: `verified.compiled` CFG is hazard-free (`CfgSafe`). -/
 theorem compiled_cfgSafe : CfgSafe verified.compiled.toSbCfg :=
   verified.compiled_cfgSafe

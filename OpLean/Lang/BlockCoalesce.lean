@@ -29,6 +29,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-- Drops a trailing `.sBranch nid` from an instruction list when the next sequential block is `nid`. -/
 def dropTrailingBranch (nid : Nat) : List Cdna3Instr → List Cdna3Instr
   | [] => []
@@ -53,6 +55,7 @@ def elideFallthroughBlocks : List Cdna3Block → List Cdna3Block
 def elideFallthrough (prog : Cdna3Program) : Cdna3Program :=
   { prog with blocks := elideFallthroughBlocks prog.blocks }
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthroughBlocks_length (blks : List Cdna3Block) :
     (elideFallthroughBlocks blks).length = blks.length := by
   match blks with
@@ -63,6 +66,7 @@ theorem elideFallthroughBlocks_length (blks : List Cdna3Block) :
       have ih := elideFallthroughBlocks_length (bNext :: rest)
       simpa using Nat.succ_inj.mpr ih
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthroughBlocks_getElem? (blks : List Cdna3Block) (i : Nat) :
     (elideFallthroughBlocks blks)[i]? =
       match blks[i]? with
@@ -81,6 +85,7 @@ theorem elideFallthroughBlocks_getElem? (blks : List Cdna3Block) (i : Nat) :
 -- Exact `CfgSafe` / `CfgRegSafe` Preservation Under Fallthrough Elision
 -- ---------------------------------------------------------------------------
 
+omit [OpLean.Lang.HwFp] in
 private lemma dropTrailingBranch_toSbOps (arch : String) (nid : Nat) (instrs : List Cdna3Instr) :
     ∃ (flag : Bool),
       instrs.map (Cdna3Instr.toSbOpFor arch) =
@@ -112,6 +117,7 @@ private lemma dropTrailingBranch_toSbOps (arch : String) (nid : Nat) (instrs : L
         x.toSbOpFor arch :: (dropTrailingBranch nid (y :: rest)).map (Cdna3Instr.toSbOpFor arch) from rfl]
       rw [ih, List.cons_append]
 
+omit [OpLean.Lang.HwFp] in
 private lemma foldl_stepNext_dropTrailingBranch (arch : String) (nid : Nat)
     (instrs : List Cdna3Instr) (st : ScoreboardState) :
     ((dropTrailingBranch nid instrs).map (Cdna3Instr.toSbOpFor arch)).foldl stepNext st =
@@ -120,6 +126,7 @@ private lemma foldl_stepNext_dropTrailingBranch (arch : String) (nid : Nat)
   rw [hEq, List.foldl_append]
   cases flag <;> simp [stepNext]
 
+omit [OpLean.Lang.HwFp] in
 private lemma sbTraceSafe_split_append {st st' : ScoreboardState} {xs ys : List SbOp}
     (h : SbTraceSafe st (xs ++ ys) st') :
     ∃ stMid, SbTraceSafe st xs stMid := by
@@ -132,6 +139,7 @@ private lemma sbTraceSafe_split_append {st st' : ScoreboardState} {xs ys : List 
           obtain ⟨stMid, hxr⟩ := ih hrest
           exact ⟨stMid, SbTraceSafe.cons hs hxr⟩
 
+omit [OpLean.Lang.HwFp] in
 private lemma sbTraceRegSafe_split_append {st st' : ScoreboardState} {xs ys : List SbOp}
     (h : SbTraceRegSafe st (xs ++ ys) st') :
     ∃ stMid, SbTraceRegSafe st xs stMid := by
@@ -144,6 +152,7 @@ private lemma sbTraceRegSafe_split_append {st st' : ScoreboardState} {xs ys : Li
           obtain ⟨stMid, hxr⟩ := ih hrest
           exact ⟨stMid, SbTraceRegSafe.cons hs hxr⟩
 
+omit [OpLean.Lang.HwFp] in
 private lemma cfgReachable_elideFallthrough_mp (prog : Cdna3Program) :
     ∀ pc st, CfgReachable (elideFallthrough prog).toSbCfg pc st → CfgReachable prog.toSbCfg pc st := by
   intro pc st hr
@@ -175,6 +184,7 @@ private lemma cfgReachable_elideFallthrough_mp (prog : Cdna3Program) :
           rw [hstEq]
           exact CfgReachable.step ih hbbOrig hsucc'
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthrough_preserves_cfgSafe {prog : Cdna3Program}
     (hsafe : CfgSafe prog.toSbCfg) : CfgSafe (elideFallthrough prog).toSbCfg := by
   intro pc st bb hreach hbb
@@ -199,6 +209,7 @@ theorem elideFallthrough_preserves_cfgSafe {prog : Cdna3Program}
           rw [hEq] at htr
           exact sbTraceSafe_split_append htr
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthrough_preserves_cfgRegSafe {prog : Cdna3Program}
     (hsafe : CfgRegSafe prog.toSbCfg) : CfgRegSafe (elideFallthrough prog).toSbCfg := by
   intro pc st bb hreach hbb
@@ -288,6 +299,7 @@ def EndsInTermOrBranch : List Cdna3Instr → Prop
 def ContiguousBlockIds (prog : Cdna3Program) : Prop :=
   ∀ i, i < prog.blocks.length → ∃ b, prog.blocks[i]? = some b ∧ b.id = i
 
+omit [OpLean.Lang.HwFp] in
 private lemma compileStmtAux_blocks_ids :
     ∀ (s : GStmt) (base exitId i : Nat),
       i < (compileStmtAux base exitId s).length →
@@ -503,6 +515,7 @@ private lemma compileStmtAux_blocks_ids :
       refine ⟨_, rfl, by simp, ?_⟩
       simp [branchEnd, EndsInTermOrBranch]
 
+omit [OpLean.Lang.HwFp] in
 theorem compileKernel_contiguous_and_terminated (k : GKernel) :
     ContiguousBlockIds (compileKernel k) ∧
     ∀ b ∈ (compileKernel k).blocks, EndsInTermOrBranch b.instrs := by

@@ -28,6 +28,8 @@ namespace OpLean.High.Auto
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite
 
+variable [OpLean.Lang.HwFp]
+
 /-- The symbolic environment of the initial `StrongIR` state of a kernel launch. -/
 abbrev initEnv (hbmInit : BitVec 64 → BitVec 32) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (wgX : Nat) : WEnv :=
@@ -194,12 +196,14 @@ theorem symWave_refines_hbm_tail (hk : HKernel) (vk : VerifiedKernel) {W : Nat} 
 -- 3. Spec-side rules (family rules R3/R5/I4 of the design)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 /-- `.sumU32` butterfly over exactly `n = 2^k` guarded lanes is the wrapped integer sum. -/
 theorem butterflyTree_sumU32_guard (f : Nat → BitVec 32) (k n t : Nat) (hn : 2 ^ k = n) (ht : t < n) :
     butterflyTree .sumU32 (fun i => if i < n then f i else 0#32) k t =
       BitVec.ofNat 32 ((List.range n).foldl (fun s i => s + (f i).toNat) 0) := by
   rw [butterflyTree_guard_elim .sumU32 f k n t hn ht, suiteButterflyU32_eq_bv f k t (hn ▸ ht), hn]
 
+omit [OpLean.Lang.HwFp] in
 /-- `.sumU32` butterfly at a workgroup thread index covering all `NW * W = 2^k` lanes. -/
 theorem butterflyTree_sumU32_wl {NW W : Nat} (f : Nat → BitVec 32) (k : Nat) (w : Fin NW) (l : Fin W)
     (hk : 2 ^ k = NW * W) :
@@ -207,6 +211,7 @@ theorem butterflyTree_sumU32_wl {NW W : Nat} (f : Nat → BitVec 32) (k : Nat) (
       BitVec.ofNat 32 ((List.range (2 ^ k)).foldl (fun s i => s + (f i).toNat) 0) :=
   suiteButterflyU32_eq_bv f k _ (hk ▸ wl_lt w l)
 
+omit [OpLean.Lang.HwFp] in
 /-- `.sumU32` butterfly at a lane index covering all `W = 2^k` lanes. -/
 theorem butterflyTree_sumU32_lane {W : Nat} (f : Nat → BitVec 32) (k : Nat) (l : Fin W)
     (hk : 2 ^ k = W) :
@@ -219,6 +224,7 @@ theorem butterflyTree_sumU32_lane {W : Nat} (f : Nat → BitVec 32) (k : Nat) (l
 -- 3b. Integer-corollary rules (family rule I4 of the design; used as one-line hints)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem foldl_add_le_self {n i : Nat} (f : Nat → Nat) (hi : i < n) :
     f i ≤ (List.range n).foldl (fun s j => s + f j) 0 := by
   have key : ∀ (xs : List Nat) (a : Nat), a ≤ xs.foldl (fun s j => s + f j) a := by
@@ -248,6 +254,7 @@ theorem butterflyTree_sum_nat_wl {NW W : Nat} (f : Nat → BitVec 32) (g : Nat �
     butterflyFloat_eq_nat .sum rfl g k (hk ▸ hSum) k (Nat.le_refl k) _ ht,
     bSumNat_eq_range_sum g k _ ht, hk]
 
+omit [OpLean.Lang.HwFp] in
 /-- Wrapped (`ofNat`) sums agree when the summands agree modulo `2^w`. -/
 theorem ofNat_foldl_congr (w n : Nat) (f g : Nat → Nat) (h : ∀ i < n, f i % 2 ^ w = g i % 2 ^ w) :
     BitVec.ofNat w ((List.range n).foldl (fun s i => s + f i) 0) =

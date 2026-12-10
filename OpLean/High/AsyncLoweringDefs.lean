@@ -31,6 +31,9 @@ the vocabulary:
 
 namespace OpLean.Lang
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- `true` if the structured program contains a `barrier` statement. -/
 def GStmt.hasBarrier : GStmt → Bool
   | .barrier => true
@@ -55,6 +58,9 @@ open OpLean.AMDGPU
 -- ===========================================================================
 -- 1. The Machine-Register Invariant
 -- ===========================================================================
+
+
+variable [OpLean.Lang.HwFp]
 
 /-- Register invariant of the lowered body of a hoisted cooperative-matrix kernel, for every wave
 of the workgroup: `s2`/`s3` hold the workgroup ids, the pointer registers hold the tensor base

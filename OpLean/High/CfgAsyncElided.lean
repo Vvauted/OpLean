@@ -34,6 +34,8 @@ elided code.
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. The Semantics
 -- ===========================================================================
@@ -96,6 +98,7 @@ def CfgFtAsyncRun {NW W : Nat} (prog : Cdna3Program) (st₀ stF : BvWorkgroupSta
 -- 2. Structural Lemmas
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem dropTrailingBranch_cases (nid : Nat) : ∀ l : List Cdna3Instr,
     dropTrailingBranch nid l = l ∨ l = dropTrailingBranch nid l ++ [.sBranch nid]
   | [] => Or.inl rfl
@@ -115,6 +118,7 @@ theorem dropTrailingBranch_cases (nid : Nat) : ∀ l : List Cdna3Instr,
       · left; rw [h]
       · right; rw [List.cons_append, ← h]
 
+omit [OpLean.Lang.HwFp] in
 theorem dropTrailingBranch_getElem?_some {nid i : Nat} {x : Cdna3Instr} {l : List Cdna3Instr}
     (h : (dropTrailingBranch nid l)[i]? = some x) : l[i]? = some x := by
   rcases dropTrailingBranch_cases nid l with e | e
@@ -123,6 +127,7 @@ theorem dropTrailingBranch_getElem?_some {nid i : Nat} {x : Cdna3Instr} {l : Lis
     calc l[i]? = (dropTrailingBranch nid l ++ [.sBranch nid])[i]? := congrArg (·[i]?) e
       _ = some x := by rw [List.getElem?_append_left hi]; exact h
 
+omit [OpLean.Lang.HwFp] in
 theorem dropTrailingBranch_getElem?_none {nid i : Nat} {x : Cdna3Instr} {l : List Cdna3Instr}
     (h₁ : l[i]? = some x) (h₂ : (dropTrailingBranch nid l)[i]? = none) : x = .sBranch nid := by
   rcases dropTrailingBranch_cases nid l with e | e
@@ -136,13 +141,16 @@ theorem dropTrailingBranch_getElem?_none {nid i : Nat} {x : Cdna3Instr} {l : Lis
     · obtain ⟨j, hj⟩ := Nat.exists_eq_succ_of_ne_zero hz
       rw [hj] at h₃; simp at h₃
 
+omit [OpLean.Lang.HwFp] in
 theorem endsInTermOrBranch_singleton {a : Cdna3Instr} (hE : EndsInTermOrBranch [a]) :
     a = .sEndpgm ∨ ∃ t, a = .sBranch t := by
   cases a <;> first | exact Or.inl rfl | exact Or.inr ⟨_, rfl⟩ | exact (hE : False).elim
 
+omit [OpLean.Lang.HwFp] in
 theorem endsInTermOrBranch_ne_nil {l : List Cdna3Instr} (hE : EndsInTermOrBranch l) : l ≠ [] := by
   rintro rfl; exact hE
 
+omit [OpLean.Lang.HwFp] in
 theorem endsInTermOrBranch_succ_isSome :
     ∀ {l : List Cdna3Instr} {i : Nat} {x : Cdna3Instr}, EndsInTermOrBranch l → l[i]? = some x →
       x ≠ .sEndpgm → (∀ t, x ≠ .sBranch t) → (l[i + 1]?).isSome = true
@@ -170,6 +178,7 @@ section Good
 variable {prog : Cdna3Program} (hT : ∀ b ∈ prog.blocks, EndsInTermOrBranch b.instrs)
 include hT
 
+omit [OpLean.Lang.HwFp] in
 theorem cfgGoodPos_target (t : Nat) : CfgGoodPos prog (t, 0) := by
   cases hb : prog.blocks[t]? with
   | none => exact Or.inl hb
@@ -181,6 +190,7 @@ theorem cfgGoodPos_target (t : Nat) : CfgGoodPos prog (t, 0) := by
     | nil => exact absurd hl hne
     | cons a r => simp
 
+omit [OpLean.Lang.HwFp] in
 theorem cfgGoodPos_next {p : CfgPos} {ins : Cdna3Instr} (h : cfgInstrAt prog p = some ins)
     (h1 : ins ≠ .sEndpgm) (h2 : ∀ t, ins ≠ .sBranch t) : CfgGoodPos prog (p.1, p.2 + 1) := by
   unfold cfgInstrAt at h
@@ -192,6 +202,7 @@ theorem cfgGoodPos_next {p : CfgPos} {ins : Cdna3Instr} (h : cfgInstrAt prog p =
   · cases h
 
 omit hT in
+omit [OpLean.Lang.HwFp] in
 theorem cfgSucc_cases {p q : CfgPos} {ins : Cdna3Instr} {b : Bool} (h : cfgSucc p ins b = some q) :
     q = (p.1, p.2 + 1) ∨ ∃ t, q = (t, 0) := by
   unfold cfgSucc at h
@@ -221,10 +232,12 @@ theorem cfgGoodPos_succ {p q : CfgPos} {ins : Cdna3Instr} {b : Bool}
 
 end Good
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthroughBlock_id (n : Option Nat) (b : Cdna3Block) :
     (elideFallthroughBlock n b).id = b.id := by
   cases n <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthrough_blocks_getElem? (prog : Cdna3Program) (b : Nat) :
     (elideFallthrough prog).blocks[b]? =
       (prog.blocks[b]?).map (elideFallthroughBlock (prog.blocks[b + 1]?.map (·.id))) := by
@@ -232,6 +245,7 @@ theorem elideFallthrough_blocks_getElem? (prog : Cdna3Program) (b : Nat) :
   rw [elideFallthroughBlocks_getElem?]
   cases prog.blocks[b]? <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthrough_cfgInstrAt_some {prog : Cdna3Program} {p : CfgPos} {ins : Cdna3Instr}
     (h : cfgInstrAt (elideFallthrough prog) p = some ins) : cfgInstrAt prog p = some ins := by
   unfold cfgInstrAt at h ⊢
@@ -247,6 +261,7 @@ theorem elideFallthrough_cfgInstrAt_some {prog : Cdna3Program} {p : CfgPos} {ins
       rw [hn] at h
       exact dropTrailingBranch_getElem?_some h
 
+omit [OpLean.Lang.HwFp] in
 theorem elideFallthrough_fallThrough {prog : Cdna3Program} {p : CfgPos} {blk : Cdna3Block}
     {x : Cdna3Instr} (hb : prog.blocks[p.1]? = some blk) (hx : cfgInstrAt prog p = some x)
     (hn : cfgInstrAt (elideFallthrough prog) p = none) :
@@ -266,6 +281,7 @@ theorem elideFallthrough_fallThrough {prog : Cdna3Program} {p : CfgPos} {blk : C
     refine ⟨nb.id, dropTrailingBranch_getElem?_none hx' hn', ?_⟩
     simp [cfgFtNext, elideFallthrough_blocks_getElem?, hb, hnx, elideFallthroughBlock_id]
 
+omit [OpLean.Lang.HwFp] in
 theorem applyWaveResult_waveView_self {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     applyWaveResult st w (waveView st w) = st := by
   cases st with
@@ -382,6 +398,9 @@ open OpLean.AMDGPU
 -- ===========================================================================
 -- 4. Generic and End-to-End Theorems
 -- ===========================================================================
+
+
+variable [OpLean.Lang.HwFp]
 
 /-- **Free-running fallthrough correctness from one check.** As `lowerHKernel_cfgAsync_of_check`,
 for every complete free-running run with sequential-PC fallthrough (`CfgFtAsyncRun`) of the

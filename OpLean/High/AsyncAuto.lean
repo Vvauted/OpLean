@@ -38,6 +38,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-- The two leaf lemmas, packaged for the structural induction. -/
 theorem leafLemmas_of_ctx {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {sites : List (Nat × Nat × MatrixTileSpec)} (env : HMatUnrollEnv NW sites)
@@ -59,6 +61,7 @@ def storeTensorOf : List (Nat × Nat × MatrixTileSpec) → Nat
 def singleStoreTensor (sites : List (Nat × Nat × MatrixTileSpec)) : Bool :=
   sites.all (·.1 == storeTensorOf sites)
 
+omit [OpLean.Lang.HwFp] in
 theorem singleStoreTensor_mem {sites : List (Nat × Nat × MatrixTileSpec)}
     (h : singleStoreTensor sites = true) {tid ld : Nat} {lay : MatrixTileSpec}
     (hm : (tid, ld, lay) ∈ sites) : tid = storeTensorOf sites := by
@@ -105,6 +108,7 @@ structure HKernel.AsyncFacts (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec
   single : singleStoreTensor hk.body.storeSites = true
   launch : hk.launchLayoutOk = true
 
+omit [OpLean.Lang.HwFp] in
 theorem HKernel.asyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.asyncCheck NW = true) :
     ∃ hs, hk.AsyncFacts NW hs := by
   unfold HKernel.asyncCheck at h
@@ -117,6 +121,7 @@ theorem HKernel.asyncCheck_sound {hk : HKernel} {NW : Nat} (h : hk.asyncCheck NW
     exact ⟨hs, ⟨hHoist, hwf, hSafe, hHbm, hLS, hAsync, hPro, hProBar, hU, hGt, hLe, hSingle,
       hLaunch⟩⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem HKernel.AsyncFacts.ctx {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     (F : hk.AsyncFacts NW hs) : AsyncCtx hk NW hs :=
   ⟨F.hoist, F.safe, F.u32Len, F.nwGt, F.nwLe⟩
@@ -156,11 +161,13 @@ def HMatUnrollEnv.ofSingleTensor {NW : Nat} (sites : List (Nat × Nat × MatrixT
     ⟨(hBounds tid ld lay hSite).1, (hBounds tid ld lay hSite).2,
       fun _ _ _ _ => singleStoreTensor_mem hSingle hSite⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem HStoreBoundsOk.mono {NW : Nat} {sites sites' : List (Nat × Nat × MatrixTileSpec)}
     {u32s : Nat → BitVec 32} {wgX wgY : Nat} (h : HStoreBoundsOk NW sites' u32s wgX wgY)
     (hSub : ∀ x ∈ sites, x ∈ sites') : HStoreBoundsOk NW sites u32s wgX wgY :=
   fun tid ld lay hSite => h tid ld lay (hSub _ hSite)
 
+omit [OpLean.Lang.HwFp] in
 /-- The store bounds of the `128×128` GEMM store geometry (the store sites of
 `multiWaveWmmaGemm128FastRdna3HK`, or any subset) follow from `hN128` and `hBoundC`. -/
 theorem gemm128_storeBounds {sites : List (Nat × Nat × MatrixTileSpec)}

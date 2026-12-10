@@ -36,6 +36,8 @@ namespace OpLean.High.Auto
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 /-- Uniform scratch-tile constant. -/
 inductive EpC where
   | u32 (p : Nat)
@@ -69,6 +71,7 @@ structure EpState where
 def scratchOk (s : TileReg) : Bool :=
   !s.isAccum && (s.id == 0 || (decide (18 ≤ s.id) && decide (s.id ≤ 36))) && s.dwords == 8
 
+omit [OpLean.Lang.HwFp] in
 theorem scratchOk_spec {s : TileReg} (h : scratchOk s = true) :
     ¬s.isAccum ∧ (s.id = 0 ∨ (18 ≤ s.id ∧ s.id ≤ 36)) ∧ s.dwords = 8 := by
   simp only [scratchOk, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq,
@@ -76,12 +79,14 @@ theorem scratchOk_spec {s : TileReg} (h : scratchOk s = true) :
   obtain ⟨⟨h1, h2⟩, h3⟩ := h
   exact ⟨by simp [h1], h2, h3⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem scratch_base {s : TileReg} (h : scratchOk s = true) : tileRegBase s = 8 + 4 * s.id := by
   have hs := scratchOk_spec h
   simp only [tileRegBase, hs.1, Bool.false_eq_true, ↓reduceIte]
   have hIdLt : s.id < 40 := by rcases hs.2.1 with h0 | h18 <;> omega
   rw [Nat.mod_eq_of_lt hIdLt]
 
+omit [OpLean.Lang.HwFp] in
 theorem scratch_outside_acc {s : TileReg} (h : scratchOk s = true) :
     ∀ d < 8, tileRegBase s + d < 16 ∨ 80 ≤ tileRegBase s + d := by
   intro d hd
@@ -121,6 +126,7 @@ def acc8Op? (s : HStmt) : Option AccOp :=
     | _ => []
   cands.find? (fun o => decide (s = o.toStmt))
 
+omit [OpLean.Lang.HwFp] in
 theorem acc8Op?_spec {s : HStmt} {o : AccOp} (h : acc8Op? s = some o) : s = o.toStmt := by
   unfold acc8Op? at h
   have := List.find?_some h
@@ -170,6 +176,7 @@ def EpAbs (a : EpState) (st : HWgMatrixState 8) : Prop :=
   FastAccTransformInv wgX wgY Amat BmatT kComp (a.acc.interp u32s) st ∧
   ∀ t k, lookupScratch a.scratch t = some k → scratchOk t = true ∧ ScratchValOk t (k.interp u32s) st
 
+omit [OpLean.Lang.HwFp] in
 theorem lookupScratch_setScratch {s t : TileReg} {k k' : EpC} {sc : List (TileReg × EpC)}
     (h : lookupScratch (setScratch s k sc) t = some k') :
     (s = t ∧ k' = k) ∨ (s ≠ t ∧ scratchDisjoint s t = true ∧ lookupScratch sc t = some k') := by

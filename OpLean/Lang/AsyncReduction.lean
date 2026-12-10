@@ -33,8 +33,11 @@ to a wave exactly as in the lock-step run at that wave's program counter.
 
 namespace OpLean.Lang
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. Unfolding the lock-step run -/
 
+omit [OpLean.Lang.HwFp] in
 theorem lockstepFrom_append {NW W : Nat} (xs ys : List (BvWgProgramOp NW W))
     (st : BvWorkgroupState NW W) :
     lockstepFrom (xs ++ ys) st = lockstepFrom ys (lockstepFrom xs st) := by
@@ -45,16 +48,19 @@ theorem lockstepFrom_append {NW W : Nat} (xs ys : List (BvWgProgramOp NW W))
       | atomic op => exact ih _
       | barrier => exact ih _
 
+omit [OpLean.Lang.HwFp] in
 /-- The lock-step state before item `0` is the initial state. -/
 theorem MProg.lockAt_zero {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W) :
     MProg.lockAt p st₀ 0 = st₀ := rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- Past the end of the trace the lock-step state is the final lock-step state. -/
 theorem MProg.lockAt_of_length_le {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W)
     {k : Nat} (hk : p.length ≤ k) : MProg.lockAt p st₀ k = MProg.lockRun p st₀ := by
   unfold MProg.lockAt
   rw [List.take_of_length_le hk]
 
+omit [OpLean.Lang.HwFp] in
 /-- The lock-step state after item `k` is one lock-step step of that item from the state before. -/
 theorem MProg.lockAt_succ {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W) {k : Nat}
     {x : MItem W} (hk : p[k]? = some x) :
@@ -64,6 +70,7 @@ theorem MProg.lockAt_succ {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState N
   simp only [Option.toList_some, List.map_append, List.map_cons, List.map_nil]
   exact lockstepFrom_append _ _ _
 
+omit [OpLean.Lang.HwFp] in
 /-- A barrier does not change the lock-step state. -/
 theorem MProg.lockAt_succ_barrier {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W)
     {k : Nat} (hk : p[k]? = some .barrier) :
@@ -71,6 +78,7 @@ theorem MProg.lockAt_succ_barrier {NW W : Nat} (p : MProg W) (st₀ : BvWorkgrou
   rw [MProg.lockAt_succ p st₀ hk]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- An operation item runs every wave once, in the canonical order. -/
 theorem MProg.lockAt_succ_op_eq {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W)
     {k : Nat} {o : WaveOp W} (hk : p[k]? = some (.op o)) :
@@ -79,6 +87,7 @@ theorem MProg.lockAt_succ_op_eq {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupS
   rw [MProg.lockAt_succ p st₀ hk]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem WaveOp.applyWaves_lift_kernarg {NW W : Nat} (o : WaveOp W) (ws : List (Fin NW))
     (st : BvWorkgroupState NW W) :
     (applyWaves o.lift ws st).kernarg = st.kernarg := by
@@ -86,6 +95,7 @@ theorem WaveOp.applyWaves_lift_kernarg {NW W : Nat} (o : WaveOp W) (ws : List (F
   | nil => rfl
   | cons w ws ih => exact ih _
 
+omit [OpLean.Lang.HwFp] in
 /-- Kernel arguments are read-only along the lock-step run. -/
 theorem MProg.lockRun_kernarg {NW W : Nat} (p : MProg W) (st : BvWorkgroupState NW W) :
     (MProg.lockRun p st).kernarg = st.kernarg := by
@@ -99,12 +109,14 @@ theorem MProg.lockRun_kernarg {NW W : Nat} (p : MProg W) (st : BvWorkgroupState 
           exact h
       | barrier => exact ih st
 
+omit [OpLean.Lang.HwFp] in
 theorem MProg.lockAt_kernarg {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W) (k : Nat) :
     (MProg.lockAt p st₀ k).kernarg = st₀.kernarg :=
   MProg.lockRun_kernarg _ _
 
 /-! ## 2. One lock-step step of a local operation without same-item conflicts -/
 
+omit [OpLean.Lang.HwFp] in
 /-- Invariant of the wave-by-wave execution of one item: `ws` are the waves still to run. -/
 private theorem applyWaves_lift_inv {NW W : Nat} (o : WaveOp W) (hLoc : o.Local)
     (S : BvWorkgroupState NW W)
@@ -213,6 +225,7 @@ private theorem applyWaves_lift_inv {NW W : Nat} (o : WaveOp W) (hLoc : o.Local)
         rw [hFrH a (hno w hwNot)]
         exact hHF a (fun u hu => hno u (hTail u hu))
 
+omit [OpLean.Lang.HwFp] in
 /-- Running a local operation on every wave, from a state `S` in which what one wave writes no
 other wave reads or writes (footprints at `S`): kernel arguments are unchanged, every wave's new
 private state and the values on its write footprint are what it computes from its own view of `S`,
@@ -240,6 +253,7 @@ theorem WaveOp.applyWaves_lift_finRange {NW W : Nat} (o : WaveOp W) (hLoc : o.Lo
     (fun u _ hu => absurd (List.mem_finRange u) hu) (fun _ _ => rfl)
     (fun u _ hu => absurd (List.mem_finRange u) hu) (fun _ _ => rfl)
 
+omit [OpLean.Lang.HwFp] in
 /-- One lock-step step under same-item data-race freedom: every wave's result is what it computes
 from its own view of the lock-step state before the item. With `S := MProg.lockAt p st₀ k` and
 `S' := MProg.lockAt p st₀ (k + 1)`: kernel arguments are unchanged; `S'.waves w` is the private
@@ -270,6 +284,7 @@ theorem MProg.lockAt_succ_op {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupStat
   rw [MProg.lockAt_succ_op_eq p st₀ hk]
   exact o.applyWaves_lift_finRange hoLoc _ hD
 
+omit [OpLean.Lang.HwFp] in
 /-- `MProg.lockAt_succ_op` with the same-item hypothesis discharged by `DrfAlongLockstep`. -/
 theorem MProg.lockAt_succ_op_of_drf {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W)
     (hDrf : DrfAlongLockstep p st₀) {k : Nat} {o : WaveOp W} (hk : p[k]? = some (.op o))
@@ -291,17 +306,20 @@ theorem MProg.lockAt_succ_op_of_drf {NW W : Nat} (p : MProg W) (st₀ : BvWorkgr
 
 /-! ## 3. Segments and program items -/
 
+omit [OpLean.Lang.HwFp] in
 /-- An operation item does not change the segment index. -/
 theorem MProg.epochOf_succ_op {W : Nat} (p : MProg W) {k : Nat} {o : WaveOp W}
     (hk : p[k]? = some (.op o)) : MProg.epochOf p (k + 1) = MProg.epochOf p k := by
   simp [MProg.epochOf, List.take_add_one, hk, List.filter_append, MItem.isBarrier]
 
+omit [OpLean.Lang.HwFp] in
 /-- A barrier starts the next segment. -/
 theorem MProg.epochOf_succ_barrier {W : Nat} (p : MProg W) {k : Nat}
     (hk : p[k]? = some .barrier) : MProg.epochOf p (k + 1) = MProg.epochOf p k + 1 := by
   simp [MProg.epochOf, List.take_add_one, hk, List.filter_append]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- An atomic item of the translated program is the lift of an operation item of the trace. -/
 theorem MProg.toProg_getElem?_atomic {NW W : Nat} (p : MProg W) {k : Nat}
     {op : BvWgWaveOp NW W} (h : (MProg.toProg (NW := NW) p)[k]? = some (.atomic op)) :
@@ -320,6 +338,7 @@ theorem MProg.toProg_getElem?_atomic {NW W : Nat} (p : MProg W) {k : Nat}
           exact h.symm
       | barrier => simp [MItem.toProgOp] at h
 
+omit [OpLean.Lang.HwFp] in
 /-- A barrier of the translated program is a barrier of the trace. -/
 theorem MProg.toProg_getElem?_barrier {NW W : Nat} (p : MProg W) {k : Nat}
     (h : (MProg.toProg (NW := NW) p)[k]? = some .barrier) : p[k]? = some .barrier := by
@@ -353,6 +372,7 @@ private structure AsyncInv {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState 
       ¬ (o.fp ((MProg.lockAt p st₀ k).waves u)).hbmW a) →
     wg.hbm a = (MProg.lockAt p st₀ (pcs w)).hbm a
 
+omit [OpLean.Lang.HwFp] in
 private theorem AsyncInv.init {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupState NW W) :
     AsyncInv p st₀ st₀ (fun _ : Fin NW => 0) where
   epoch _ _ := rfl
@@ -361,6 +381,7 @@ private theorem AsyncInv.init {NW W : Nat} (p : MProg W) (st₀ : BvWorkgroupSta
   lds _ _ _ := rfl
   hbm _ _ _ := rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- When all waves are at the same position, the asynchronous state is the lock-step state. -/
 private theorem AsyncInv.eq_lockAt {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState NW W}
     {pcs : Fin NW → Nat} (hNW : 0 < NW) (hDrf : DrfAlongLockstep p st₀)
@@ -405,6 +426,7 @@ private theorem AsyncInv.eq_lockAt {NW W : Nat} {p : MProg W} {st₀ wg : BvWork
   · funext w
     rw [hInv.waves w, hb w]
 
+omit [OpLean.Lang.HwFp] in
 /-- A wave executing its current operation preserves the invariant. -/
 private theorem AsyncInv.waveStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState NW W}
     {pcs : Fin NW → Nat} (hDrf : DrfAlongLockstep p st₀) (hInv : AsyncInv p st₀ wg pcs)
@@ -515,6 +537,7 @@ private theorem AsyncInv.waveStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkg
       rw [updatePc_ne _ _ hu, hFrH a hnw]
       exact hInv.hbm a u hP'
 
+omit [OpLean.Lang.HwFp] in
 /-- Passing a barrier preserves the invariant. -/
 private theorem AsyncInv.barrierStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWorkgroupState NW W}
     {pcs : Fin NW → Nat} (hNW : 0 < NW) (hDrf : DrfAlongLockstep p st₀)
@@ -530,6 +553,7 @@ private theorem AsyncInv.barrierStep {NW W : Nat} {p : MProg W} {st₀ wg : BvWo
       lds := fun a _ _ => by rw [← hEq]
       hbm := fun a _ _ => by rw [← hEq] }
 
+omit [OpLean.Lang.HwFp] in
 private theorem AsyncInv.step {NW W : Nat} {p : MProg W} {st₀ : BvWorkgroupState NW W}
     (hNW : 0 < NW) (hLoc : ∀ o : WaveOp W, MItem.op o ∈ p → o.Local)
     (hDrf : DrfAlongLockstep p st₀) {s s' : BvAsyncState NW W}
@@ -542,6 +566,7 @@ private theorem AsyncInv.step {NW W : Nat} {p : MProg W} {st₀ : BvWorkgroupSta
   | barrierStep pc hAt hAll =>
       exact hInv.barrierStep hNW hDrf (MProg.toProg_getElem?_barrier p hAt) hAll
 
+omit [OpLean.Lang.HwFp] in
 private theorem AsyncInv.exec {NW W : Nat} {p : MProg W} {st₀ : BvWorkgroupState NW W}
     (hNW : 0 < NW) (hLoc : ∀ o : WaveOp W, MItem.op o ∈ p → o.Local)
     (hDrf : DrfAlongLockstep p st₀) {s s' : BvAsyncState NW W}
@@ -553,6 +578,7 @@ private theorem AsyncInv.exec {NW W : Nat} {p : MProg W} {st₀ : BvWorkgroupSta
 
 /-! ## 5. Reduction theorem -/
 
+omit [OpLean.Lang.HwFp] in
 /-- **Asynchronous execution reduces to lock-step.** For a trace of local operations that is
 data-race free along its lock-step run, every complete asynchronous execution (per-wave program
 counters, arbitrary interleaving between barriers) ends in the lock-step final state. -/

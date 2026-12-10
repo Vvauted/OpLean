@@ -37,6 +37,8 @@ open OpLean.AMDGPU
 open OpLean.Lang
 open OpLean.Lang.SymbolicExec.BitVec
 
+variable [OpLean.Lang.HwFp]
+
 roof_kernel SwizzledTransposeMultiWaveRdna3 (M N) where
   arch := "gfx1100"
   wavefront := 32
@@ -111,6 +113,7 @@ roof_kernel SwizzledTransposeMultiWaveRdna3 (M N) where
 
 namespace SwizzledTransposeMultiWaveRdna3
 
+omit [OpLean.Lang.HwFp] in
 /-- Sound AMDGPU CFG scoreboard safety (`vmcnt`/`lgkmcnt`/`vscnt`) across both loops and barrier. -/
 theorem sync_safe :
     GSyncTripleArch "gfx1100" emptyAbs SwizzledTransposeMultiWaveRdna3.body emptyAbs := by
@@ -119,16 +122,19 @@ theorem sync_safe :
   · roof_sync
     roof_sync_loop emptyAbs
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified register, alignment, and zero-replay LDS swizzle safety (`gfx1100`). -/
 theorem layout_safe :
     GLayoutSafe SwizzledTransposeMultiWaveRdna3.body := by
   roof_layout using [SwizzledTransposeMultiWaveRdna3.kernel, SwizzledTransposeMultiWaveRdna3.body]
 
+omit [OpLean.Lang.HwFp] in
 /-- Verified AMDHSA 24-byte kernarg ABI and `(128, 1, 1)` 4-wave workgroup metadata. -/
 theorem abi_valid :
     GAbiValid SwizzledTransposeMultiWaveRdna3.kernel := by
   roof_layout using [SwizzledTransposeMultiWaveRdna3.kernel]
 
+omit [OpLean.Lang.HwFp] in
 /-- Certified `16`-wave/SIMD occupancy (`vgpr := 16`, `sgpr := 16`, `agpr := 0`). -/
 theorem realizable_16waves :
     GRealizable SwizzledTransposeMultiWaveRdna3.kernel 16 := by
@@ -144,6 +150,7 @@ def costModel (env : String → Nat) : HardwareCost :=
     syncBarriers := 1
     span := 771 }
 
+omit [OpLean.Lang.HwFp] in
 theorem cost_bound (env : String → Nat) :
     GCostBound env SwizzledTransposeMultiWaveRdna3.body (costModel env) := by
   unfold costModel
@@ -170,17 +177,21 @@ theorem cost_bound (env : String → Nat) :
 def tileOutAddrs64 (bm : Nat) (outPtr : BitVec 64) (ti tj : Nat) (a : BitVec 64) : Prop :=
   ∃ r c : Fin 64, a = outCellAddr64 outPtr bm ti tj r.val c.val
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_lt_64 {a b : Nat} (ha : a < 64) (hb : b < 64) : a ^^^ b < 64 :=
   Nat.xor_lt_two_pow (n := 6) ha hb
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_cancel_right {a b c : Nat} (h : a ^^^ c = b ^^^ c) : a = b := by
   have h1 := congrArg (· ^^^ c) h
   simpa [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero] using h1
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_cancel_left {a b c : Nat} (h : c ^^^ a = c ^^^ b) : a = b := by
   rw [Nat.xor_comm c a, Nat.xor_comm c b] at h
   exact xor_cancel_right h
 
+omit [OpLean.Lang.HwFp] in
 private lemma mod32_xor_lt (a b : Nat) : (a ^^^ b) % 32 = (a % 32) ^^^ (b % 32) := by
   apply Nat.eq_of_testBit_eq
   intro i
@@ -189,6 +200,7 @@ private lemma mod32_xor_lt (a b : Nat) : (a ^^^ b) % 32 = (a % 32) ^^^ (b % 32) 
     Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow]
   by_cases hi : i < 5 <;> simp [hi]
 
+omit [OpLean.Lang.HwFp] in
 private lemma swiz64_inj {r₁ c₁ r₂ c₂ : Nat}
     (_hr₁ : r₁ < 64) (hc₁ : c₁ < 64) (hr₂ : r₂ < 64) (hc₂ : c₂ < 64)
     (heq : swiz64 r₁ c₁ = swiz64 r₂ c₂) : r₁ = r₂ ∧ c₁ = c₂ := by
@@ -200,6 +212,7 @@ private lemma swiz64_inj {r₁ c₁ r₂ c₂ : Nat}
   have hxor : c₁ ^^^ (r₁ % 32) = c₂ ^^^ (r₁ % 32) := by omega
   exact ⟨rfl, xor_cancel_right hxor⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Zero LDS bank conflicts across all 32 lanes of every wave `w : Fin 4` during both
 the `load_64x64` swizzled write pass and the `store_64x64` swizzled read pass. -/
 theorem lds_conflict_free (w : Fin 4) (idx : Fin 64) :
@@ -238,6 +251,7 @@ theorem lds_conflict_free (w : Fin 4) (idx : Fin 64) :
     rw [hl1, hl2] at hmod
     exact Fin.ext (xor_cancel_left hmod)
 
+omit [OpLean.Lang.HwFp] in
 private lemma tile_cell_lt_2p32 (bm bn ti tj r c : Nat)
     (hti : ti < bm) (htj : tj < bn) (hr : r < 64) (hc : c < 64)
     (hdim : bm * bn < 2 ^ 18) :
@@ -253,27 +267,32 @@ private lemma tile_cell_lt_2p32 (bm bn ti tj r c : Nat)
     ring
   omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_shl6 (x : Nat) (hx : 64 * x < 2 ^ 32) :
     BitVec.ofNat 32 x <<< 6 = BitVec.ofNat 32 (64 * x) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_tid_and63 (w : Fin 4) (l : Fin 32) :
     63#32 &&& BitVec.ofNat 32 (w.val * 32 + l.val) = BitVec.ofNat 32 (32 * (w.val % 2) + l.val) := by
   have hw := w.isLt; have hl := l.isLt
   have hlt : w.val * 32 + l.val < 128 := by omega
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_tid_shr6 (w : Fin 4) (l : Fin 32) :
     BitVec.ofNat 32 (w.val * 32 + l.val) >>> ((6#32).toNat % 32) = BitVec.ofNat 32 (w.val / 2) := by
   have hw := w.isLt; have hl := l.isLt
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_lshl1_add_woff {k : Nat} (hk : k < 32) (w : Fin 4) :
     (BitVec.ofNat 32 k <<< ((1#32).toNat % 32)) + BitVec.ofNat 32 (w.val / 2) =
       BitVec.ofNat 32 (2 * k + w.val / 2) := by
   have hw := w.isLt
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_tile_off32 (rowBase rowOff stride colBase colOff : Nat)
     (hbound : 4 * ((rowBase + rowOff) * stride + colBase + colOff) < 2 ^ 32) :
     (((BitVec.ofNat 32 colBase +
@@ -282,6 +301,7 @@ private lemma bv32_tile_off32 (rowBase rowOff stride colBase colOff : Nat)
       BitVec.ofNat 32 (4 * ((rowBase + rowOff) * stride + (colBase + colOff))) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_tile_off_to64 (rowBase rowOff stride colBase colOff : Nat)
     (hbound : 4 * ((rowBase + rowOff) * stride + colBase + colOff) < 2 ^ 32) :
     ((((BitVec.ofNat 32 colBase +
@@ -290,10 +310,12 @@ private lemma bv32_tile_off_to64 (rowBase rowOff stride colBase colOff : Nat)
       BitVec.ofNat 64 (4 * ((rowBase + rowOff) * stride + (colBase + colOff))) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_and31_eq {r : Nat} (hr : r < 64) :
     31#32 &&& BitVec.ofNat 32 r = BitVec.ofNat 32 (r % 32) := by
   roof_bv_word
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_swiz64_bv {r c : Nat} (hr : r < 64) (hc : c < 64) :
     (((BitVec.ofNat 32 r <<< ((6#32).toNat % 32)) +
         (BitVec.ofNat 32 c ^^^ (31#32 &&& BitVec.ofNat 32 r))) <<< ((2#32).toNat % 32)) =
@@ -305,6 +327,7 @@ private lemma bv32_swiz64_bv {r c : Nat} (hr : r < 64) (hc : c < 64) :
   rw [hxor]
   roof_bv_word [swiz64]
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_swiz64_toNat {r c : Nat} (hr : r < 64) (hc : c < 64) :
     (((BitVec.ofNat 32 r <<< ((6#32).toNat % 32)) +
         (BitVec.ofNat 32 c ^^^ (31#32 &&& BitVec.ofNat 32 r))) <<< ((2#32).toNat % 32)).toNat =
@@ -313,6 +336,7 @@ private lemma bv32_swiz64_toNat {r c : Nat} (hr : r < 64) (hc : c < 64) :
   have hlt := show 4 * swiz64 r c < 2 ^ 32 by unfold swiz64; have := xor_lt_64 hc (by omega : r % 32 < 64); omega
   exact Nat.mod_eq_of_lt hlt
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b = c := by
   apply BitVec.eq_of_toNat_eq
   have h1 := congrArg BitVec.toNat h
@@ -320,6 +344,7 @@ private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b =
   have ha := a.isLt; have hb := b.isLt; have hc := c.isLt
   omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma outCellAddr64_inj (outPtr : BitVec 64) (bm ti tj r : Nat) (w : Fin 4)
     (hbound : ∀ l : Fin 32, 4 * ((tj * 64 + r) * (64 * bm) + ti * 64 + (32 * (w.val % 2) + l.val)) < 2 ^ 32) :
     ∀ l₁ l₂ : Fin 32,
@@ -391,6 +416,7 @@ structure WgStoreInv (bm bn : Nat) (inPtr outPtr : BitVec 64) (ti tj : Nat)
 private def ownedLoadLds (k : Nat) (w : Fin 4) (a : Nat) : Prop :=
   ∃ l : Fin 32, a = 4 * swiz64 (2 * k + w.val / 2) (32 * (w.val % 2) + l.val)
 
+omit [OpLean.Lang.HwFp] in
 private lemma ownedLoadLds_disj (k : Nat) (hk : k < 32) :
     ∀ w₁ w₂ : Fin 4, ∀ a, w₁ ≠ w₂ → ownedLoadLds k w₁ a → ¬ ownedLoadLds k w₂ a := by
   rintro w₁ w₂ a hne ⟨l₁, rfl⟩ ⟨l₂, heq⟩
@@ -403,6 +429,7 @@ private lemma ownedLoadLds_disj (k : Nat) (hk : k < 32) :
 private def ownedStoreHbm (outPtr : BitVec 64) (bm ti tj k : Nat) (w : Fin 4) (a : BitVec 64) : Prop :=
   ∃ l : Fin 32, a = outCellAddr64 outPtr bm ti tj (2 * k + w.val / 2) (32 * (w.val % 2) + l.val)
 
+omit [OpLean.Lang.HwFp] in
 private lemma ownedStoreHbm_disj (bm bn ti tj k : Nat) (outPtr : BitVec 64)
     (hti : ti < bm) (htj : tj < bn) (hk : k < 32) (hdim : bm * bn < 2 ^ 18) :
     ∀ w₁ w₂ : Fin 4, ∀ a, w₁ ≠ w₂ →
@@ -914,12 +941,14 @@ def verified : VerifiedKernel where
   costSpec := costModel
   costProof := cost_bound
   SpecProp := _
-  specProof := swizzledTranspose64_rdna3_wg_refines_hbm
+  specProof := @swizzledTranspose64_rdna3_wg_refines_hbm
 
+omit [OpLean.Lang.HwFp] in
 /-- Machine-checked corollary: `verified.compiled` CFG is hazard-free (`CfgSafe`). -/
 theorem compiled_cfgSafe : CfgSafe verified.compiled.toSbCfg :=
   verified.compiled_cfgSafe
 
+omit [OpLean.Lang.HwFp] in
 /-- Machine-checked corollary: `verified.compiledOptimized` (after verified fallthrough
 elision) is hazard-free (`CfgSafe`). -/
 theorem compiledOptimized_cfgSafe : CfgSafe verified.compiledOptimized.toSbCfg :=

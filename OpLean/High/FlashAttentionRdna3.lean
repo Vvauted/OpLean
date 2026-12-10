@@ -31,6 +31,8 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High.Examples
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Bit-Exact Pure FlashAttention-2 Specification & 16-Lane Butterfly Match
 -- ===========================================================================
@@ -50,6 +52,7 @@ open OpLean.High.Examples
   let v3 := faRowReduce16Step op 4 v2
   faRowReduce16Step op 8 v3 c
 
+omit [OpLean.Lang.HwFp] in
 private lemma dsSwizzleBitMode_mod16_all :
     ∀ x : Fin 32,
       (dsSwizzleBitMode 0x041F x.val = (x.val / 16) * 16 + ((x.val % 16) ^^^ 1) % 16) ∧
@@ -134,7 +137,7 @@ def fa2InitState : Fa2TileState where
 
 @[inline] def fa2Alpha (scaleLog2e : BitVec 32) (scoreFn : Nat → Nat → BitVec 32)
     (mPrev : Nat → Nat → BitVec 32) (row c : Nat) : BitVec 32 :=
-  f32Exp2 (f32Sub (mPrev row c) (fa2MNew scaleLog2e scoreFn mPrev row c))
+  HwFp.exp2 (f32Sub (mPrev row c) (fa2MNew scaleLog2e scoreFn mPrev row c))
 
 @[inline] def fa2OScaled (scaleLog2e : BitVec 32) (scoreFn : Nat → Nat → BitVec 32)
     (fa : Fa2TileState) (row d : Nat) : BitVec 32 :=
@@ -142,7 +145,7 @@ def fa2InitState : Fa2TileState where
 
 @[inline] def fa2PTile (scaleLog2e : BitVec 32) (scoreFn : Nat → Nat → BitVec 32)
     (mPrev : Nat → Nat → BitVec 32) (k row c : Nat) : BitVec 32 :=
-  f32Exp2 (f32Sub (fa2SScaled scaleLog2e scoreFn k row c)
+  HwFp.exp2 (f32Sub (fa2SScaled scaleLog2e scoreFn k row c)
                   (fa2MNew scaleLog2e scoreFn mPrev row c))
 
 @[inline] def fa2PRowSum (scaleLog2e : BitVec 32) (scoreFn : Nat → Nat → BitVec 32)
@@ -164,7 +167,7 @@ def fa2InitState : Fa2TileState where
 @[inline] def fa2AccumPVStep (VTmat : Nat → Nat → BitVec 16) (vtBlockBase kColBase : Nat)
     (pFn : Nat → Nat → Nat → BitVec 32) (oCur : Nat → Nat → BitVec 32)
     (t row d : Nat) : BitVec 32 :=
-  wmmaDot16Bf16F32
+  HwFp.wmmaDot
     (fun k => (pFn t row k.val).extractLsb' 16 16)
     (fun k => VTmat (vtBlockBase + d) (kColBase + 16 * t + k.val))
     (oCur row d)
@@ -194,11 +197,11 @@ def fa2Run (Qmat Kmat VTmat : Nat → Nat → BitVec 16) (scaleLog2e : BitVec 32
   | n + 1 => fa2Step Qmat Kmat VTmat scaleLog2e wgX wgY kvTiles n
       (fa2Run Qmat Kmat VTmat scaleLog2e wgX wgY kvTiles n)
 
-/-- Final normalized output `O[r, d] = f32Mul o[r, d] (f32Rcp l[r, d % 16])`. -/
+/-- Final normalized output `O[r, d] = f32Mul o[r, d] (HwFp.rcp l[r, d % 16])`. -/
 def fa2FinalOut (Qmat Kmat VTmat : Nat → Nat → BitVec 16) (scaleLog2e : BitVec 32)
     (wgX wgY kvTiles : Nat) (row d : Nat) : BitVec 32 :=
   let fa := fa2Run Qmat Kmat VTmat scaleLog2e wgX wgY kvTiles kvTiles
-  f32Mul (fa.o row d) (f32Rcp (fa.l row (d % 16)))
+  f32Mul (fa.o row d) (HwFp.rcp (fa.l row (d % 16)))
 
 -- ===========================================================================
 -- 2. Context, SMEM/LDS & Accumulator Invariants
@@ -224,34 +227,42 @@ private structure Fa2Ctx (hbmInit : BitVec 64 → BitVec 32)
   boundK : 2 * ((64 * (wgX * kvTiles + kvTiles) + 64) * 64 + 64) < 2 ^ 32
   boundVT : 2 * ((64 * wgX + 64) * (64 * kvTiles) + (64 * kvTiles + 16)) < 2 ^ 32
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2SmemOffQ (s : Nat) (hs : s < 4) :
     (lookupSmemTile fa2SmemTiles 0).stageOffset s = 2048 * s := by
   match s with | 0 => decide | 1 => decide | 2 => decide | 3 => decide | _ + 4 => omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2SmemOffK (s : Nat) (hs : s < 4) :
     (lookupSmemTile fa2SmemTiles 1).stageOffset s = 8192 + 2048 * s := by
   match s with | 0 => decide | 1 => decide | 2 => decide | 3 => decide | _ + 4 => omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2SmemOffV (s : Nat) (hs : s < 4) :
     (lookupSmemTile fa2SmemTiles 2).stageOffset s = 16384 + 2048 * s := by
   match s with | 0 => decide | 1 => decide | 2 => decide | 3 => decide | _ + 4 => omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2SmemOffP :
     (lookupSmemTile fa2SmemTiles 3).stageOffset 0 = 24576 := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2SelRow (w : Fin 4) : evalSmemWaveSel w.val (.waveRow 0 1 0) = w.val := by
   have hSh : ∀ x : Fin 4, x.val >>> 0 = x.val := by decide
   simp [evalSmemWaveSel, hSh w]
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2SelCol (w : Fin 4) (c : Nat) : evalSmemWaveSel w.val (.waveCol 0 1 c) = c := by
   have hAn : ∀ x : Fin 4, x.val &&& 0 = 0 := by decide
   simp [evalSmemWaveSel, hAn w]
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2LayoutO_grid (d : Nat) (w : Fin 4) :
     waveGridRow w.val (fa2LayoutO d) = w.val ∧ waveGridCol w.val (fa2LayoutO d) = d := by
   simp [waveGridRow, waveGridCol, fa2LayoutO, Nat.mod_one]
 
+omit [OpLean.Lang.HwFp] in
 private lemma matSmemFragOff_add_lt512 (hb : Nat) (l : Fin 32) {d : Nat} (hd : d < 4) :
     matSmemFragOff hb l + 4 * d < 512 := by
   have hAll : ∀ (b : Fin 2) (l' : Fin 32) (d' : Fin 4), matSmemFragOff b.val l' + 4 * d'.val < 512 := by
@@ -272,6 +283,7 @@ private def Fa2LdsBlockOk (hbmInit : BitVec 64 → BitVec 32) (ptr : BitVec 64)
                have := Nat.mod_lt hb (by omega : 0 < 2)
                omega⟩ + 4 * d))
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2LdsBlockOk_preserve {hbmInit : BitVec 64 → BitVec 32} {ptr : BitVec 64}
     {tileBase kBase ld baseOff : Nat} {lds1 lds0 : Nat → BitVec 32}
     (hOld : Fa2LdsBlockOk hbmInit ptr tileBase kBase ld baseOff lds0)
@@ -309,6 +321,7 @@ private abbrev Fa2ScoresMatch (sFn : Nat → Nat → Nat → BitVec 32) (st : HW
 -- 3. Modular Weakest-Precondition Phase Proofs
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private lemma fa2StageLds_split {baseOff : Nat}
     {lds0 lds1 lds2 lds3 lds4 : Nat → BitVec 32}
     (h1 : ∀ a, a < baseOff + 0 ∨ baseOff + 0 + 2048 ≤ a → lds1 a = lds0 a)
@@ -1260,7 +1273,7 @@ private lemma fa2AccumPV_wp {hbmInit ptrQ ptrK ptrVT wgX wgY kvTiles Qmat Kmat V
 private lemma fa2Epilogue_wp {hbmInit : BitVec 64 → BitVec 32} (ptrO : BitVec 64)
     (wgX wgY kvTiles : Nat) (valOut : Nat → Nat → BitVec 32) (fa : Fa2TileState)
     (hValEq : ∀ row d, row < 64 → d < 64 →
-      valOut (64 * (wgX * kvTiles + wgY) + row) d = f32Mul (fa.o row d) (f32Rcp (fa.l row (d % 16))))
+      valOut (64 * (wgX * kvTiles + wgY) + row) d = f32Mul (fa.o row d) (HwFp.rcp (fa.l row (d % 16))))
     (hBoundO : 4 * ((64 * (wgX * kvTiles + wgY) + 64) * 64 + 64) < 2 ^ 32)
     (st0 : HWgMatrixState 4)
     (hHbm : st0.hbm = hbmInit) (hX : st0.wgX = wgX) (hY : st0.wgY = wgY)
@@ -1310,7 +1323,7 @@ private lemma fa2Epilogue_wp {hbmInit : BitVec 64 → BitVec 32} (ptrO : BitVec 
       (∀ w l ele, ele < 8 → stA.vregs w l (tileRegBase (fa2AccO d) + ele) =
         fa.o (16 * w.val + wmmaRowOf l ele) (16 * d + wmmaColOf l)) →
       (∀ w l ele, ele < 8 → stA.vregs w l (tileRegBase fa2AccTmp + ele) =
-        f32Rcp (fa.l (16 * w.val + wmmaRowOf l ele) (wmmaColOf l))) →
+        HwFp.rcp (fa.l (16 * w.val + wmmaRowOf l ele) (wmmaColOf l))) →
       (∀ w l ele, ele < 8 → stB.vregs w l (tileRegBase (fa2AccO d) + ele) =
         bvEvalValuOp (lowerMapOp .fmul) (evalHTileSrc stA w l ele (.reg (fa2AccO d)))
           (evalHTileSrc stA w l ele (.reg fa2AccTmp)) 0#32) →
@@ -1326,7 +1339,7 @@ private lemma fa2Epilogue_wp {hbmInit : BitVec 64 → BitVec 32} (ptrO : BitVec 
     rw [hValEq _ _ hRowLt hColLt, hColMod, hMul w l ele hele]
     simp [evalHTileSrc, lowerMapOp, bvEvalValuOp, hOa w l ele hele, hTa w l ele hele]
   have hTmp1 : ∀ w l ele, ele < 8 → st1.vregs w l (tileRegBase fa2AccTmp + ele) =
-      f32Rcp (fa.l (16 * w.val + wmmaRowOf l ele) (wmmaColOf l)) := fun w l ele hele => by
+      HwFp.rcp (fa.l (16 * w.val + wmmaRowOf l ele) (wmmaColOf l)) := fun w l ele hele => by
     rw [hRcp w l ele hele]
     simp [evalHTileSrc, lowerMapOp, bvEvalValuOp, hL w l ele hele]
   have hN0 := mkNorm 0 (by decide) st1 st2 (fun w l ele hele => by rw [show st1.vregs w l _ = st0.vregs w l _ by wg_frame, hO0 w l ele hele]; simp) hTmp1 hOM0

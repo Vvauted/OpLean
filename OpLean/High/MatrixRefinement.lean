@@ -25,7 +25,7 @@ low-level RDNA3 (`gfx1100`) bit-vector lowering and hardware schedule (`BvCfgExe
    writeback, and `insertAutoSync` waits down to `BvCfgExec`.
 4. **Exact BF16 WMMA Numerical Bridge (`wmmaStep_nat_acc`)**: lifts bit-accurate
    `v_wmma_f32_16x16x16_bf16` execution directly to `Fin 16` inner products via
-   `wmmaDot16Bf16F32_nat`.
+   `WmmaIntExact`.
 -/
 
 @[expose] public section
@@ -35,6 +35,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Pure Address Maps, VGPR Bank Spans & XOR-Swizzle Bijection
 -- ===========================================================================
@@ -43,10 +45,12 @@ open OpLean.AMDGPU
 @[inline] def tileRegBase (tr : TileReg) : Nat :=
   if tr.isAccum then 16 + 8 * (tr.id % 28) else 8 + 4 * (tr.id % 40)
 
+omit [OpLean.Lang.HwFp] in
 lemma tileRegBase_eq_phys (tr : TileReg) :
     (physTileReg "gfx1100" tr).base = tileRegBase tr := by
   cases ha : tr.isAccum <;> simp [physTileReg, tileRegBase, ha, GRegSpan.v]
 
+omit [OpLean.Lang.HwFp] in
 lemma tileRegBase_ge8 (tr : TileReg) : 8 ≤ tileRegBase tr := by
   cases ha : tr.isAccum <;> simp [tileRegBase, ha]; all_goals omega
 
@@ -57,10 +61,12 @@ def hWriteSpan (vregs : Fin 32 → Nat → BitVec 32) (base count : Nat)
     (fun cur d => bvSetLaneReg cur (base + d) (fun l => vals l d))
     vregs
 
+omit [OpLean.Lang.HwFp] in
 lemma hWriteSpan_zero (vregs : Fin 32 → Nat → BitVec 32) (base : Nat)
     (vals : Fin 32 → Nat → BitVec 32) :
     hWriteSpan vregs base 0 vals = vregs := rfl
 
+omit [OpLean.Lang.HwFp] in
 private lemma hWriteSpan_fold_lt {W : Nat} (xs : List Nat) (vregs : Fin W → Nat → BitVec 32)
     (base : Nat) (vals : Fin W → Nat → BitVec 32) {l : Fin W} {r : Nat}
     (hr : ∀ d ∈ xs, r ≠ base + d) :
@@ -73,17 +79,20 @@ private lemma hWriteSpan_fold_lt {W : Nat} (xs : List Nat) (vregs : Fin W → Na
       rw [ih _ (fun d' hd' => hr d' (List.mem_cons_of_mem d hd'))]
       exact bvSetLaneReg_of_ne vregs (fun l' => vals l' d) (hr d List.mem_cons_self) l
 
+omit [OpLean.Lang.HwFp] in
 @[simp] lemma hWriteSpan_lt (vregs : Fin 32 → Nat → BitVec 32) {base count r : Nat}
     {vals : Fin 32 → Nat → BitVec 32} (l : Fin 32) (hr : r < base) :
     hWriteSpan vregs base count vals l r = vregs l r :=
   hWriteSpan_fold_lt (List.range count) vregs base vals (fun _ _ => by omega)
 
+omit [OpLean.Lang.HwFp] in
 @[simp] lemma hWriteSpan_ge (vregs : Fin 32 → Nat → BitVec 32) {base count r : Nat}
     {vals : Fin 32 → Nat → BitVec 32} (l : Fin 32) (hr : base + count ≤ r) :
     hWriteSpan vregs base count vals l r = vregs l r :=
   hWriteSpan_fold_lt (List.range count) vregs base vals fun d hd => by
     simp only [List.mem_range] at hd; omega
 
+omit [OpLean.Lang.HwFp] in
 private lemma hWriteSpan_fold_in {W : Nat} (xs : List Nat) (vregs : Fin W → Nat → BitVec 32)
     (base : Nat) (vals : Fin W → Nat → BitVec 32) (l : Fin W) {d : Nat}
     (hnodup : xs.Nodup) (hd : d ∈ xs) :
@@ -101,11 +110,13 @@ private lemma hWriteSpan_fold_in {W : Nat} (xs : List Nat) (vregs : Fin W → Na
         exact bvSetLaneReg_same vregs (base + d) _ l
       · exact ih _ hnodup.2 hrest
 
+omit [OpLean.Lang.HwFp] in
 @[simp] lemma hWriteSpan_in (vregs : Fin 32 → Nat → BitVec 32) {base count d : Nat}
     {vals : Fin 32 → Nat → BitVec 32} (l : Fin 32) (hd : d < count) :
     hWriteSpan vregs base count vals l (base + d) = vals l d :=
   hWriteSpan_fold_in (List.range count) vregs base vals l List.nodup_range (List.mem_range.mpr hd)
 
+omit [OpLean.Lang.HwFp] in
 lemma bvWriteSpanDwords_vgpr_eq {W : Nat} (st : BvWaveState W) (base : Nat)
     (vals : Fin W → Nat → BitVec 32) :
     ∀ ks : List Nat,
@@ -118,6 +129,7 @@ lemma bvWriteSpanDwords_vgpr_eq {W : Nat} (st : BvWaveState W) (base : Nat)
   | d :: rest => bvWriteSpanDwords_vgpr_eq
       { st with vgprs := bvSetLaneReg st.vgprs (base + d) (fun l => vals l d) } base vals rest
 
+omit [OpLean.Lang.HwFp] in
 lemma bvWriteSpanDwords_vgpr_summary (st : BvWaveState 32) (base count : Nat)
     (vals : Fin 32 → Nat → BitVec 32) :
     let stF := bvWriteSpanDwords st (GRegSpan.v base count) count vals
@@ -145,11 +157,13 @@ WMMA accumulator tile `(wgY, wgX)` with stride `ld`. -/
 @[inline] def matSmemFragOff (hb : Nat) (l : Fin 32) : Nat :=
   (l.val % 16) * 32 + ((hb % 2) ^^^ ((l.val % 16) % 2)) * 16
 
+omit [OpLean.Lang.HwFp] in
 private lemma xor_lt2 (a b : Nat) (ha : a < 2) (hb : b < 2) : a ^^^ b < 2 := by
   have ha01 : a = 0 ∨ a = 1 := by omega
   have hb01 : b = 0 ∨ b = 1 := by omega
   rcases ha01 with rfl | rfl <;> rcases hb01 with rfl | rfl <;> decide
 
+omit [OpLean.Lang.HwFp] in
 lemma matSmemWriteOff_inj (stageOff : Nat) :
     ∀ l₁ l₂ : Fin 32, ∀ d₁ d₂ : Nat, d₁ < 4 → d₂ < 4 →
       stageOff + matSmemWriteOff l₁ + 4 * d₁ = stageOff + matSmemWriteOff l₂ + 4 * d₂ →
@@ -173,6 +187,7 @@ lemma matSmemWriteOff_inj (stageOff : Nat) :
       simp_all <;> revert hCol <;> decide
   exact ⟨Fin.ext (by omega), hD⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma matSmemFragOff_eq_writeOff (hb : Nat) (l : Fin 32) :
     matSmemFragOff hb l = matSmemWriteOff ⟨2 * (l.val % 16) + hb % 2, by omega⟩ := by
   simp only [matSmemFragOff, matSmemWriteOff]
@@ -185,6 +200,7 @@ def stageToSmemLds (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin 32 → Nat → BitVec 32) : Nat → BitVec 32 :=
   bvWriteLanesNatWidth .b128 lds0 (fun l => stageOff + matSmemWriteOff l) srcVals
 
+omit [OpLean.Lang.HwFp] in
 lemma stageToSmemLds_read_frag (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin 32 → Nat → BitVec 32) (hb : Nat) (l : Fin 32) {d : Nat} (hd : d < 4) :
     stageToSmemLds lds0 stageOff srcVals (stageOff + matSmemFragOff hb l + 4 * d) =
@@ -192,6 +208,7 @@ lemma stageToSmemLds_read_frag (lds0 : Nat → BitVec 32) (stageOff : Nat)
   rw [matSmemFragOff_eq_writeOff hb l]
   exact bvWriteLanesNatWidth_b128_eq_of_inj lds0 _ srcVals (matSmemWriteOff_inj stageOff) _ hd
 
+omit [OpLean.Lang.HwFp] in
 lemma stageToSmemLds_outside (lds0 : Nat → BitVec 32) (stageOff : Nat)
     (srcVals : Fin 32 → Nat → BitVec 32) {a : Nat}
     (hout : a < stageOff ∨ stageOff + 512 ≤ a) :
@@ -218,6 +235,7 @@ def matStoreHbm (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (fun cur ele => matStoreEleHbm cur ptr wgX wgY ld ele (fun l => accVals l ele))
     hbm
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv64_add_ofNat_inj {base : BitVec 64} {a b : Nat}
     (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
     (heq : base + BitVec.ofNat 64 a = base + BitVec.ofNat 64 b) : a = b := by
@@ -228,6 +246,7 @@ private lemma bv64_add_ofNat_inj {base : BitVec 64} {a b : Nat}
   rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb] at hto
   exact hto
 
+omit [OpLean.Lang.HwFp] in
 private lemma matStoreByteOff_inj (wgX wgY ld : Nat) (hLd : 16 ≤ ld)
     (hBound : 4 * ((16 * wgY + 16) * ld + (16 * wgX + 16)) < 2 ^ 32)
     {e₁ e₂ : Nat} (he1 : e₁ < 8) (he2 : e₂ < 8) (l₁ l₂ : Fin 32)
@@ -259,6 +278,7 @@ private lemma matStoreByteOff_inj (wgX wgY ld : Nat) (hLd : 16 ≤ ld)
   have hLmod : l₁.val % 16 = l₂.val % 16 := by rw [hRowDiff] at heq; omega
   exact ⟨hE, Fin.ext (by omega)⟩
 
+omit [OpLean.Lang.HwFp] in
 private lemma matStoreEleHbm_outside (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld ele : Nat) (accVal : Fin 32 → BitVec 32) {a : BitVec 64}
     (hout : ∀ l : Fin 32, ptr + BitVec.ofNat 64 (matStoreByteOff wgX wgY ld ele l) ≠ a) :
@@ -270,6 +290,7 @@ private lemma matStoreEleHbm_outside (hbm : BitVec 64 → BitVec 32) (ptr : BitV
   subst hd0
   simpa using hout l
 
+omit [OpLean.Lang.HwFp] in
 private lemma matStoreEleHbm_at (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld ele : Nat) (hLd : 16 ≤ ld)
     (hBound : 4 * ((16 * wgY + 16) * ld + (16 * wgX + 16)) < 2 ^ 32)
@@ -297,6 +318,7 @@ private lemma matStoreEleHbm_at (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64
     exact lt_trans h32 (by decide)
   exact (matStoreByteOff_inj wgX wgY ld hLd hBound he he l₁ l₂ (bv64_add_ofNat_inj hm1 hm2 hEq)).2
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreHbm_in_tile (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld : Nat) (hLd : 16 ≤ ld)
     (hBound : 4 * ((16 * wgY + 16) * ld + (16 * wgX + 16)) < 2 ^ 32)
@@ -356,6 +378,7 @@ theorem matStoreHbm_in_tile (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
   have hFull := hstep (List.range 8) List.nodup_range (fun x hx => List.mem_range.mp hx) hbm
   simpa [matStoreHbm, List.mem_range.mpr heTarget] using hFull
 
+omit [OpLean.Lang.HwFp] in
 theorem matStoreHbm_outside (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64)
     (wgX wgY ld : Nat) (accVals : Fin 32 → Nat → BitVec 32) {a : BitVec 64}
     (hout : ∀ r c : Nat, r < 16 → c < 16 →
@@ -391,7 +414,7 @@ def wmmaTileStep (vregs : Fin 32 → Nat → BitVec 32) (srcA srcB accSrc : Tile
     let aRow : Fin 16 → BitVec 16 := fun k => wmmaExtractBf16 vregs row (8 + 4 * (srcA.id % 40)) k.val
     let bCol : Fin 16 → BitVec 16 := fun k => wmmaExtractBf16 vregs col (8 + 4 * (srcB.id % 40)) k.val
     let acc := vregs l (tileRegBase accSrc + ele)
-    wmmaDot16Bf16F32 aRow bCol acc
+    HwFp.wmmaDot aRow bCol acc
 
 /-- Logical execution state for high-level `"gfx1100"` matrix/tensor-core kernels (`W = 32`). -/
 structure HMatrixState where
@@ -626,13 +649,16 @@ end HMatrixExecWP
 -- 3. BitVec Proofs for ABI Prologue, Matrix Addressing, Swizzle & WMMA
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private lemma fin32_and_31 : ∀ k : Fin 32, (BitVec.ofNat 32 k.val).toNat &&& 31 = k.val := by
   decide
 
+omit [OpLean.Lang.HwFp] in
 private lemma bv32_imm_shift (k : Nat) (hk : k < 32) :
     (BitVec.ofNat 32 k).toNat &&& 31 = k :=
   fin32_and_31 ⟨k, hk⟩
 
+omit [OpLean.Lang.HwFp] in
 lemma bv32_ofNat_lt_eq (a b : Nat) (ha : a < 2 ^ 32) (hb : b < 2 ^ 32) :
     BitVec.ofNat 32 a < BitVec.ofNat 32 b ↔ a < b := by
   rw [BitVec.lt_def, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb]
@@ -1070,6 +1096,7 @@ lemma abi_init_matrix_prologue (hk : HKernel)
 
 -- ---- Single-instruction matrix op refinement helpers ----
 
+omit [OpLean.Lang.HwFp] in
 private lemma pow2_log2_le64 :
     ∀ n : Fin 65, isPow2Bool n.val = true → 2 ^ (Nat.log2 n.val &&& 31) = n.val := by
   decide
@@ -1116,6 +1143,7 @@ private lemma emitScalarMulConst_bvWP (dst src imm : Nat) (st₀ : BvWaveState 3
       · intro s hs hs39
         rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]
 
+omit [OpLean.Lang.HwFp] in
 lemma bv_shl_eq_mul_pow (x : BitVec 32) {k : Nat} (hk : k < 32) :
     x <<< k = x * BitVec.ofNat 32 (2 ^ k) := by
   apply BitVec.eq_of_toNat_eq
@@ -1652,6 +1680,7 @@ private lemma emitMatrixSmemFragAddr_bvWP (hb : Nat) (hHb : hb = 0 ∨ hb = 1)
       rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (hMod32_1 l)]
       simp [matSmemFragOff]
 
+omit [OpLean.Lang.HwFp] in
 lemma hWriteSpan_split4 (vregs : Fin 32 → Nat → BitVec 32) (base : Nat)
     (f0 f1 : Fin 32 → Nat → BitVec 32) :
     hWriteSpan (hWriteSpan vregs base 4 f0) (base + 4) 4 f1 =
@@ -1676,6 +1705,7 @@ lemma hWriteSpan_split4 (vregs : Fin 32 → Nat → BitVec 32) (base : Nat)
         simp
       · rw [hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega), hWriteSpan_ge _ l (by omega)]
 
+omit [OpLean.Lang.HwFp] in
 private lemma hWriteSpan_cons_zero (vregs : Fin 32 → Nat → BitVec 32) (base n : Nat) :
     hWriteSpan (hWriteSpan vregs base 1 (fun _ _ => 0#32)) (base + 1) n (fun _ _ => 0#32) =
       hWriteSpan vregs base (n + 1) (fun _ _ => 0#32) := by
@@ -1722,6 +1752,7 @@ private lemma emitZeroVgprSpan_bvWP : ∀ (n base : Nat) (bv₀ : BvWaveState 32
       rw [cv, cv0]
       simpa [bvEvalValuOp, bvEvalValuSrc] using hWriteSpan_cons_zero bv₀.vgprs base (n + 1)
 
+omit [OpLean.Lang.HwFp] in
 lemma hWriteSpan_congr (vregs : Fin 32 → Nat → BitVec 32) (base count : Nat)
     (f₁ f₂ : Fin 32 → Nat → BitVec 32)
     (h : ∀ l : Fin 32, ∀ d < count, f₁ l d = f₂ l d) :
@@ -2213,7 +2244,7 @@ private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
                 let bCol : Fin 16 → BitVec 16 :=
                   fun k => wmmaExtractBf16 (fun l r => bv₀.vgprs l r) col (8 + 4 * (srcB.id % 40)) k.val
                 let acc := bvReadSpanDword bv₀ (physContractAcc hk.arch accSrc) l ele
-                wmmaDot16Bf16F32 aRow bCol acc) =
+                HwFp.wmmaDot aRow bCol acc) =
               hWriteSpan bv₀.vgprs (tileRegBase accDst) 8 (wmmaTileStep st.vregs srcA srcB accSrc) := by
             apply hWriteSpan_congr
             intro l ele hEle
@@ -2656,7 +2687,8 @@ theorem wmmaStep_nat_acc (vregs : Fin 32 → Nat → BitVec 32) (srcA srcB accSr
     (hExtB : ∀ k : Fin 16,
       wmmaExtractBf16 vregs (wmmaColOf l) (8 + 4 * (srcB.id % 40)) k.val = natToBf16Bits (B k))
     (hAcc : vregs l (tileRegBase accSrc + ele) = natToF32Bits c0)
-    (hTot : c0 + (List.finRange 16).foldl (fun s k => s + A k * B k) 0 < 2 ^ 24) :
+    (hTot : c0 + (List.finRange 16).foldl (fun s k => s + A k * B k) 0 < 2 ^ 24)
+    (hW : WmmaIntExact HwFp.wmmaDot := by assumption) :
     wmmaTileStep vregs srcA srcB accSrc l ele =
       natToF32Bits (c0 + (List.finRange 16).foldl (fun s k => s + A k * B k) 0) := by
   simp only [wmmaTileStep]
@@ -2665,7 +2697,7 @@ theorem wmmaStep_nat_acc (vregs : Fin 32 → Nat → BitVec 32) (srcA srcB accSr
   have hBfn : (fun k : Fin 16 => wmmaExtractBf16 vregs (wmmaColOf l) (8 + 4 * (srcB.id % 40)) k.val) =
       (fun k => natToBf16Bits (B k)) := funext hExtB
   rw [hAfn, hBfn, hAcc]
-  exact wmmaDot16Bf16F32_nat A B c0 hA hB hTot
+  exact hW A B c0 hA hB hTot
 
 end OpLean.High
 

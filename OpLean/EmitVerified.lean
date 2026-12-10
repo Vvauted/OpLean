@@ -44,6 +44,8 @@ namespace OpLean.EmitVerified
 open OpLean.Lang
 open OpLeanTool
 
+attribute [local instance] refFp
+
 /-- Catalog of certified kernels built with `roof_kernel` and `VerifiedKernel`. -/
 def verifiedCatalog : List (String × VerifiedKernel) :=
   [ ("swizzled_transpose", OpLean.Examples.SwizzledTranspose.verified)

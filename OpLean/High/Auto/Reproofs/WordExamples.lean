@@ -22,6 +22,8 @@ original statement from it.
 namespace OpLean.High.Examples
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+variable [OpLean.Lang.HwFp]
+
 theorem dualPathReduceRdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches dualPathReduceRdna3HK ptrs u32s kernarg)
@@ -67,6 +69,9 @@ end OpLean.High.Examples
 namespace OpLean.High.Examples
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem multiWaveFmaReduceRdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches multiWaveFmaReduceRdna3HK ptrs u32s kernarg)
@@ -96,7 +101,7 @@ theorem multiWaveFmaReduceRdna3_auto
         (∀ (w : Fin 4) (l : Fin 32), a ≠ hElemAddr64 (ptrs 3) wgX 128 0 (w.val * 32 + l.val)) →
         stF.hbm a = hbmInit a) := by
   oplean_word_auto multiWaveFmaReduceRdna3HK multiWaveFmaReduceRdna3Verified
-  have hF : ∀ j < 4 * 32, f32Add (f32Mul (hbmInit (hElemAddr64 (ptrs 0) wgX 128 0 j)) (hbmInit (hElemAddr64 (ptrs 1) wgX 128 0 j))) (hbmInit (hElemAddr64 (ptrs 2) wgX 128 0 j)) = natToF32Bits (aNat j * bNat j + cNat j) := fun j hj => by
+  have hF : ∀ j < 4 * 32, f32Fma (hbmInit (hElemAddr64 (ptrs 0) wgX 128 0 j)) (hbmInit (hElemAddr64 (ptrs 1) wgX 128 0 j)) (hbmInit (hElemAddr64 (ptrs 2) wgX 128 0 j)) = natToF32Bits (aNat j * bNat j + cNat j) := fun j hj => by
     rw [hInitA j hj, hInitB j hj, hInitC j hj]
     exact f32Fma_nat _ _ _ (haLt j hj) (hbLt j hj) (Nat.lt_of_le_of_lt (foldl_add_le_self (fun j => aNat j * bNat j + cNat j) hj) hSumLt)
   by_cases hc : u32s 0 = 0#32
@@ -135,6 +140,9 @@ end OpLean.High.Examples
 
 namespace OpLean.High.Examples
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem predicatedTailReduceRdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)

@@ -1068,3 +1068,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.multiWaveWmmaGemm128Rdna3_emitted_inflight_refines_hbm
 #print axioms OpLean.High.gemm128Ablation2x4Unhoisted_emitted_inflight_refines_hbm_bv
 #print axioms OpLean.High.flashAttn2Rdna3_emitted_inflight_refines_hbm_bv
+
+-- Hardware FP parameterization ([HwFp]), single-rounding f32Fma, and WmmaIntExact consistency:
+#print axioms OpLean.Lang.f32AddMul_nat
+#print axioms OpLean.Lang.refFp_wmmaIntExact

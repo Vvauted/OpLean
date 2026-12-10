@@ -28,6 +28,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Generalized Body Check (`HStmt.asyncOkG`)
 -- ===========================================================================
@@ -61,12 +63,14 @@ def HStmt.asyncOkG (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec) :
 -- 2. Register Invariant Across Loop Headers & Latches (Parametric in `live`)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem MInv.setSccG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat}
     {live : Bool} {st : BvWorkgroupState NW 32} (h : MInv hk NW hs ptrs u32s wgX wgY live st)
     (b : Bool) : MInv hk NW hs ptrs u32s wgX wgY live (setAllWavesScc st b) :=
   ⟨h.wgX_eq, h.wgY_eq, h.ptrs_eq, h.u32s_eq, h.lane_eq, h.hoist⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem MInv.bumpG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat}
     {live : Bool} {st : BvWorkgroupState NW 32} (hU : hk.u32Params.length ≤ 16) {it : Nat}
@@ -437,6 +441,7 @@ theorem lockTraceCert_of_asyncCheckG {hk : HKernel} {NW : Nat} (hC : hk.asyncChe
   exact ⟨tr, hBody ▸ (GTrace.insertAutoSync_iff hk.arch (lowerHKernelRaw hk) _ tr).2 hT, hD,
     hstF, hm.hbm_eq, hm.lds_eq, hQ⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Assemble `GKernel.inflightCheck` from `HKernel.cfgAsyncCheckG` + CFG checks. -/
 theorem HKernel.cfgAsyncCheckG_gkernelInflightCheck {hk : HKernel} {NW : Nat}
     (hC : hk.cfgAsyncCheckG NW = true)

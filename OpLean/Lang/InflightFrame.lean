@@ -37,17 +37,21 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 /-! ## 1. Span writes, explicitly -/
 
 section SpanWrite
 
 variable {W : Nat}
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_range_succ {α : Type _} (f : α → Nat → α) (a : α) (n : Nat) :
     (List.range (n + 1)).foldl f a = f ((List.range n).foldl f a) n := by
   rw [List.range_succ, List.foldl_append]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteSpanDwords_vgprs (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) (l : Fin W) (r : Nat) :
     (bvWriteSpanDwords st sp n vals).vgprs l r =
@@ -72,6 +76,7 @@ theorem bvWriteSpanDwords_vgprs (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
       · show ((List.range n).foldl _ st).vgprs l r = _
         rw [ih]; simp [spanWritesReg]
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteSpanDwords_agprs (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) (l : Fin W) (r : Nat) :
     (bvWriteSpanDwords st sp n vals).agprs l r =
@@ -96,6 +101,7 @@ theorem bvWriteSpanDwords_agprs (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
       · show ((List.range n).foldl _ st).agprs l r = _
         rw [ih]; simp [spanWritesReg]
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteSpanDwords_sgprs (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) (s : Nat) :
     (bvWriteSpanDwords st sp n vals).sgprs s =
@@ -122,6 +128,7 @@ theorem bvWriteSpanDwords_sgprs (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
           simp only [this, Bool.false_eq_true, ↓reduceIte, spanWritesReg, beq_self_eq_true,
             Bool.true_and, Bool.and_eq_true, decide_eq_true_eq, hiff]
 
+omit [OpLean.Lang.HwFp] in
 /-- A span write preserves every observation that ignores the register files. -/
 theorem bvWriteSpanDwords_field {γ : Type _} (g : BvWaveState W → γ)
     (hv : ∀ (c : BvWaveState W) f, g { c with vgprs := f } = g c)
@@ -140,21 +147,25 @@ theorem bvWriteSpanDwords_field {γ : Type _} (g : BvWaveState W → γ)
       · exact (ha _ _).trans ih
       · exact (hs _ _).trans ih
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bvWriteSpanDwords_hbm' (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).hbm = st.hbm :=
   bvWriteSpanDwords_field (fun c => c.hbm) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
     _ _ _ _
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bvWriteSpanDwords_lds' (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).lds = st.lds :=
   bvWriteSpanDwords_field (fun c => c.lds) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
     _ _ _ _
 
+omit [OpLean.Lang.HwFp] in
 @[simp] theorem bvWriteSpanDwords_scc (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).scc = st.scc :=
   bvWriteSpanDwords_field (fun c => c.scc) (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
     _ _ _ _
 
+omit [OpLean.Lang.HwFp] in
 theorem bvLoadKernargs_sgprs (st : BvWaveState W) (sdst count sbase offset s : Nat) :
     (bvLoadKernargs st sdst count sbase offset).sgprs s =
       if sdst ≤ s ∧ s < sdst + count then
@@ -174,6 +185,7 @@ theorem bvLoadKernargs_sgprs (st : BvWaveState W) (sdst count sbase offset s : N
         have hiff : (sdst ≤ s ∧ s < sdst + (n + 1)) ↔ (sdst ≤ s ∧ s < sdst + n) := by omega
         simp only [this, Bool.false_eq_true, ↓reduceIte, hiff]
 
+omit [OpLean.Lang.HwFp] in
 theorem bvLoadKernargs_field {γ : Type _} (g : BvWaveState W → γ)
     (hs : ∀ (c : BvWaveState W) f, g { c with sgprs := f } = g c)
     (st : BvWaveState W) (sdst count sbase offset : Nat) :
@@ -185,6 +197,7 @@ theorem bvLoadKernargs_field {γ : Type _} (g : BvWaveState W → γ)
       rw [foldl_range_succ]
       exact (hs _ _).trans ih
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_congr_mem {α β : Type _} (f g : α → β → α) (l : List β)
     (h : ∀ a, ∀ b ∈ l, f a b = g a b) (a : α) : l.foldl f a = l.foldl g a := by
   induction l generalizing a with
@@ -194,6 +207,7 @@ private theorem foldl_congr_mem {α β : Type _} (f g : α → β → α) (l : L
       rw [h a b List.mem_cons_self]
       exact ih (fun a' b' hb' => h a' b' (List.mem_cons_of_mem b hb')) _
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteLanesWidth_congr (w : GWidth) (mem : BitVec 64 → BitVec 32)
     (base : Fin W → BitVec 64) (v₁ v₂ : Fin W → Nat → BitVec 32)
     (h : ∀ l d, d < w.dwords → v₁ l d = v₂ l d) :
@@ -204,6 +218,7 @@ theorem bvWriteLanesWidth_congr (w : GWidth) (mem : BitVec 64 → BitVec 32)
   have : (fun l => v₁ l d) = (fun l => v₂ l d) := funext fun l => h l d hd'
   simp only [this]
 
+omit [OpLean.Lang.HwFp] in
 theorem bvWriteLanesNatWidth_congr (w : GWidth) (mem : Nat → BitVec 32)
     (base : Fin W → Nat) (v₁ v₂ : Fin W → Nat → BitVec 32)
     (h : ∀ l d, d < w.dwords → v₁ l d = v₂ l d) :
@@ -258,11 +273,13 @@ def SbRegEq (p q : BvWavePriv W) (n : Nat) : Prop :=
 def RegsAgree (regs : List Nat) (p q : BvWavePriv W) : Prop :=
   ∀ n ∈ regs, SbRegEq p q n
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.vgpr {p q : BvWavePriv W} {r : Nat} (hr : r < 1000) (h : SbRegEq p q r)
     (l : Fin W) : p.vgprs l r = q.vgprs l r := by
   simp only [SbRegEq, hr, ↓reduceIte] at h
   exact h l
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.agpr {p q : BvWavePriv W} {r : Nat} (hr : r < 1000) (h : SbRegEq p q (1000 + r))
     (l : Fin W) : p.agprs l r = q.agprs l r := by
   have h1 : ¬ 1000 + r < 1000 := by omega
@@ -270,6 +287,7 @@ theorem SbRegEq.agpr {p q : BvWavePriv W} {r : Nat} (hr : r < 1000) (h : SbRegEq
   simp only [SbRegEq, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left] at h
   exact h l
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.sgpr {p q : BvWavePriv W} {s : Nat} (h : SbRegEq p q (2000 + s)) :
     p.sgprs s = q.sgprs s := by
   have h1 : ¬ 2000 + s < 1000 := by omega
@@ -277,6 +295,7 @@ theorem SbRegEq.sgpr {p q : BvWavePriv W} {s : Nat} (h : SbRegEq p q (2000 + s))
   simp only [SbRegEq, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left] at h
   exact h
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.refl (p : BvWavePriv W) (n : Nat) : SbRegEq p p n := by
   unfold SbRegEq; split
   · exact fun _ => rfl
@@ -284,6 +303,7 @@ theorem SbRegEq.refl (p : BvWavePriv W) (n : Nat) : SbRegEq p p n := by
     · exact fun _ => rfl
     · rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.symm {p q : BvWavePriv W} {n : Nat} (h : SbRegEq p q n) : SbRegEq q p n := by
   unfold SbRegEq at *
   by_cases h1 : n < 1000
@@ -292,6 +312,7 @@ theorem SbRegEq.symm {p q : BvWavePriv W} {n : Nat} (h : SbRegEq p q n) : SbRegE
     · simp only [h1, h2, ↓reduceIte] at *; exact fun l => (h l).symm
     · simp only [h1, h2, ↓reduceIte] at *; exact h.symm
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.trans {p q r : BvWavePriv W} {n : Nat} (h₁ : SbRegEq p q n)
     (h₂ : SbRegEq q r n) : SbRegEq p r n := by
   unfold SbRegEq at *
@@ -301,45 +322,53 @@ theorem SbRegEq.trans {p q r : BvWavePriv W} {n : Nat} (h₁ : SbRegEq p q n)
     · simp only [h1, h2, ↓reduceIte] at *; exact fun l => (h₁ l).trans (h₂ l)
     · simp only [h1, h2, ↓reduceIte] at *; exact h₁.trans h₂
 
+omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.mono {regs regs' : List Nat} {p q : BvWavePriv W} (h : RegsAgree regs p q)
     (hsub : ∀ n ∈ regs', n ∈ regs) : RegsAgree regs' p q :=
   fun n hn => h n (hsub n hn)
 
 /-! ### Reading through an agreement (states as `BvWaveState`) -/
 
+omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.vgprOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
     (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {r : Nat} (hr : r < 1000)
     (hm : r ∈ regs) (l : Fin W) : v₁.vgprs l r = v₂.vgprs l r :=
   (h r hm).vgpr hr l
 
+omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.agprOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
     (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {r : Nat} (hr : r < 1000)
     (hm : 1000 + r ∈ regs) (l : Fin W) : v₁.agprs l r = v₂.agprs l r :=
   (h _ hm).agpr hr l
 
+omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.sgprOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
     (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {s : Nat}
     (hm : 2000 + s ∈ regs) : v₁.sgprs s = v₂.sgprs s :=
   (h _ hm).sgpr
 
+omit [OpLean.Lang.HwFp] in
 theorem GRegSpan.mem_toSbRegs_vgpr {sp : GRegSpan} (hk : sp.kind = .vgpr) {i : Nat}
     (hi : i < sp.count) : sp.base + i ∈ sp.toSbRegs := by
   obtain ⟨kind, base, cnt⟩ := sp
   subst hk
   exact List.mem_map.2 ⟨i, List.mem_range.2 hi, by simp⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem GRegSpan.mem_toSbRegs_agpr {sp : GRegSpan} (hk : sp.kind = .agpr) {i : Nat}
     (hi : i < sp.count) : 1000 + (sp.base + i) ∈ sp.toSbRegs := by
   obtain ⟨kind, base, cnt⟩ := sp
   subst hk
   exact List.mem_map.2 ⟨i, List.mem_range.2 hi, by simp; omega⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem GRegSpan.mem_toSbRegs_sgpr {sp : GRegSpan} (hk : sp.kind = .sgpr) {i : Nat}
     (hi : i < sp.count) : 2000 + (sp.base + i) ∈ sp.toSbRegs := by
   obtain ⟨kind, base, cnt⟩ := sp
   subst hk
   exact List.mem_map.2 ⟨i, List.mem_range.2 hi, by simp; omega⟩
 
+omit [OpLean.Lang.HwFp] in
 /-- Dword `d < k` of a well-formed span agrees if the span's registers agree. -/
 theorem RegsAgree.spanOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
     (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {sp : GRegSpan} {k : Nat}
@@ -353,6 +382,7 @@ theorem RegsAgree.spanOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
       (hsub _ (GRegSpan.mem_toSbRegs_agpr rfl (by simp; omega))) l
   · exact h.sgprOf (hsub _ (GRegSpan.mem_toSbRegs_sgpr rfl (by simp; omega)))
 
+omit [OpLean.Lang.HwFp] in
 /-- A written dword of a well-formed span is encoded in the span's register list. -/
 theorem spanWritesReg_vgpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = true)
     (h : spanWritesReg .vgpr sp n r = true) : r < 1000 ∧ r ∈ sp.toSbRegs := by
@@ -366,6 +396,7 @@ theorem spanWritesReg_vgpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = tr
   have := GRegSpan.mem_toSbRegs_vgpr (sp := ⟨.vgpr, base, cnt⟩) rfl (i := r - base) (by simp; omega)
   simpa [show base + (r - base) = r by omega] using this
 
+omit [OpLean.Lang.HwFp] in
 theorem spanWritesReg_agpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = true)
     (h : spanWritesReg .agpr sp n r = true) : r < 1000 ∧ 1000 + r ∈ sp.toSbRegs := by
   rw [spanWritesReg_eq_true_iff] at h
@@ -378,6 +409,7 @@ theorem spanWritesReg_agpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = tr
   have := GRegSpan.mem_toSbRegs_agpr (sp := ⟨.agpr, base, cnt⟩) rfl (i := r - base) (by simp; omega)
   simpa [show base + (r - base) = r by omega] using this
 
+omit [OpLean.Lang.HwFp] in
 theorem spanWritesReg_sgpr_mem {sp : GRegSpan} {n s : Nat} (hwf : sp.sbWf n = true)
     (h : spanWritesReg .sgpr sp n s = true) : 2000 + s ∈ sp.toSbRegs := by
   rw [spanWritesReg_eq_true_iff] at h
@@ -438,6 +470,7 @@ theorem execBvInstr_scc_frame (ins : Cdna3Instr) (v : BvWaveState W)
     | exact bvLoadKernargs_field (fun c => c.scc) (fun _ _ => rfl) _ _ _ _ _
     | (unfold execWmma16x16x16Bf16; split <;> simp)
 
+omit [OpLean.Lang.HwFp] in
 /-- Under `instrInflightWf`, every vector register `execBvInstr` may write is encoded (below
 `1000`) in the write list of `toSbOpFor`. -/
 theorem instrWritesVgpr_mem {arch : String} {ins : Cdna3Instr} {r : Nat}
@@ -446,12 +479,14 @@ theorem instrWritesVgpr_mem {arch : String} {ins : Cdna3Instr} {r : Nat}
   cases ins <;> simp only [instrWritesVgpr] at h <;> (try exact absurd h Bool.false_ne_true) <;>
     (refine spanWritesReg_vgpr_mem ?_ h; simp_all [instrInflightWf, GRegSpan.vecWf])
 
+omit [OpLean.Lang.HwFp] in
 theorem instrWritesAgpr_mem {arch : String} {ins : Cdna3Instr} {r : Nat}
     (hwf : instrInflightWf arch ins = true) (h : instrWritesAgpr ins r = true) :
     r < 1000 ∧ 1000 + r ∈ instrWriteRegs arch ins := by
   cases ins <;> simp only [instrWritesAgpr] at h <;> (try exact absurd h Bool.false_ne_true) <;>
     (refine spanWritesReg_agpr_mem ?_ h; simp_all [instrInflightWf, GRegSpan.vecWf])
 
+omit [OpLean.Lang.HwFp] in
 theorem instrWritesSgpr_mem {arch : String} {ins : Cdna3Instr} {s : Nat}
     (hwf : instrInflightWf arch ins = true) (h : instrWritesSgpr ins s = true) :
     2000 + s ∈ instrWriteRegs arch ins := by
@@ -463,6 +498,7 @@ theorem instrWritesSgpr_mem {arch : String} {ins : Cdna3Instr} {s : Nat}
     | (simp only [beq_iff_eq] at h; subst h; exact List.mem_singleton.2 rfl)
     | (refine spanWritesReg_sgpr_mem ?_ h; simp_all [instrInflightWf, GRegSpan.vecWf])
 
+omit [OpLean.Lang.HwFp] in
 /-- Generic write-list frame: a register transformer that keeps every register outside the
 syntactic write sets keeps every scoreboard register outside the write list. -/
 theorem sbRegEq_of_frame {arch : String} {ins : Cdna3Instr} (hwf : instrInflightWf arch ins = true)
@@ -533,6 +569,7 @@ def instrWmmaSrcVgpr : Cdna3Instr → Bool
   | .vWmma _ _ a b _ => a.kind == .vgpr && b.kind == .vgpr
   | _ => true
 
+omit [OpLean.Lang.HwFp] in
 /-- `instrInflightWf` includes the `v_wmma` source-kind condition. -/
 theorem instrWmmaSrcVgpr_of_wf {arch : String} {ins : Cdna3Instr}
     (hwf : instrInflightWf arch ins = true) : instrWmmaSrcVgpr ins = true := by
@@ -571,10 +608,12 @@ local macro "rd_mem" : tactic =>
   `(tactic| (simp only [instrReadRegs, Cdna3Instr.toSbOpFor]; (try split) <;>
       simp [sbReadRegs] <;> omega))
 
+omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.sgpr_of_eq {p q : BvWavePriv W} {n s : Nat} (h : SbRegEq p q n)
     (hn : n = 2000 + s) : p.sgprs s = q.sgprs s := by
   subst hn; exact h.sgpr
 
+omit [OpLean.Lang.HwFp] in
 /-- The footprint depends only on the registers of the read list. -/
 theorem instrFp_congr {arch : String} {ins : Cdna3Instr} (hwf : instrInflightWf arch ins = true)
     {p₁ p₂ : BvWavePriv W} (hR : RegsAgree (instrReadRegs arch ins) p₁ p₂) :
@@ -617,6 +656,7 @@ theorem instrFp_congr {arch : String} {ins : Cdna3Instr} (hwf : instrInflightWf 
     simp only [instrFp, hv]
   all_goals rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem writtenAgree_span {ins : Cdna3Instr} {st₁ st₂ : BvWaveState W} {sp : GRegSpan}
     {n : Nat} {vals₁ vals₂ : Fin W → Nat → BitVec 32}
     (hvg : ∀ r, instrWritesVgpr ins r = spanWritesReg .vgpr sp n r)
@@ -646,6 +686,7 @@ private theorem writtenAgree_span {ins : Cdna3Instr} {st₁ st₂ : BvWaveState 
     · rfl
   scc := by simp [hsc]
 
+omit [OpLean.Lang.HwFp] in
 private theorem writtenAgree_sset {ins : Cdna3Instr} {st₁ st₂ : BvWaveState W} {dst : Nat}
     {a₁ a₂ : BitVec 32}
     (hvg : ∀ r, instrWritesVgpr ins r = false) (hag : ∀ r, instrWritesAgpr ins r = false)
@@ -660,6 +701,7 @@ private theorem writtenAgree_sset {ins : Cdna3Instr} {st₁ st₂ : BvWaveState 
     simp [ha]
   scc := hsc
 
+omit [OpLean.Lang.HwFp] in
 private theorem writtenAgree_ssetScc {ins : Cdna3Instr} {st₁ st₂ : BvWaveState W} {dst : Nat}
     {a₁ a₂ : BitVec 32} {c₁ c₂ : Bool}
     (hvg : ∀ r, instrWritesVgpr ins r = false) (hag : ∀ r, instrWritesAgpr ins r = false)
@@ -674,6 +716,7 @@ private theorem writtenAgree_ssetScc {ins : Cdna3Instr} {st₁ st₂ : BvWaveSta
     simp [ha]
   scc := hc
 
+omit [OpLean.Lang.HwFp] in
 private theorem writtenAgree_none {ins : Cdna3Instr} {u₁ u₂ : BvWaveState W}
     (hvg : ∀ r, instrWritesVgpr ins r = false) (hag : ∀ r, instrWritesAgpr ins r = false)
     (hsg : ∀ s, instrWritesSgpr ins s = false) (hsc : u₁.scc = u₂.scc) :
@@ -691,11 +734,13 @@ theorem bvEvalValuOp_congr (op : GValuOp) {a₀ a₁ a₂ b₀ b₁ b₂ : BitVe
     simp (config := { decide := true }) only [forall_const, false_implies] at h₀ h₁ h₂ <;>
     simp only [bvEvalValuOp, h₀, h₁, h₂]
 
+omit [OpLean.Lang.HwFp] in
 private theorem getD_mem_of_lt {α : Type _} {l : List α} {i : Nat} (hi : i < l.length) (d : α) :
     l[i]?.getD d ∈ l := by
   rw [List.getElem?_eq_getElem hi]
   exact List.getElem_mem hi
 
+omit [OpLean.Lang.HwFp] in
 private theorem wmmaExtractBf16_congr {g₁ g₂ : Fin 32 → Nat → BitVec 32} {lane base k : Nat}
     (h : ∀ l', g₁ l' (base + k / 2) = g₂ l' (base + k / 2)) :
     wmmaExtractBf16 g₁ lane base k = wmmaExtractBf16 g₂ lane base k := by
@@ -1003,6 +1048,7 @@ section NonMem
 
 variable {W : Nat}
 
+omit [OpLean.Lang.HwFp] in
 theorem instrTouchesMem_eq_false_of_hwQueue_none {arch : String} {ins : Cdna3Instr}
     (h : hwQueue? arch ins = none) : instrTouchesMem ins = false := by
   cases ins <;> first
@@ -1027,18 +1073,22 @@ section Decompose
 
 variable {W : Nat}
 
+omit [OpLean.Lang.HwFp] in
 theorem instrWritesScc_eq_false_of_hwQueue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) : instrWritesScc ins = false := by
   cases ins <;> first | rfl | (simp [hwQueue?] at hq)
 
+omit [OpLean.Lang.HwFp] in
 theorem instrWmmaSrcVgpr_of_hwQueue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) : instrWmmaSrcVgpr ins = true := by
   cases ins <;> first | rfl | (simp [hwQueue?] at hq)
 
+omit [OpLean.Lang.HwFp] in
 theorem wmmaLanesOk_of_hwQueue {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) : wmmaLanesOk W ins = true := by
   cases ins <;> first | rfl | (simp [hwQueue?] at hq)
 
+omit [OpLean.Lang.HwFp] in
 private theorem privWriteSpan_vgprs (cur : BvWavePriv W) (sp : GRegSpan) (n : Nat)
     (src : BvWaveState W) (l : Fin W) (r : Nat) :
     (privWriteSpan cur sp n src).vgprs l r =
@@ -1052,6 +1102,7 @@ private theorem privWriteSpan_vgprs (cur : BvWavePriv W) (sp : GRegSpan) (n : Na
     simp only [bvReadSpanDword, hk, Nat.add_sub_of_le h1]
   · rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem privWriteSpan_agprs (cur : BvWavePriv W) (sp : GRegSpan) (n : Nat)
     (src : BvWaveState W) (l : Fin W) (r : Nat) :
     (privWriteSpan cur sp n src).agprs l r =
@@ -1065,6 +1116,7 @@ private theorem privWriteSpan_agprs (cur : BvWavePriv W) (sp : GRegSpan) (n : Na
     simp only [bvReadSpanDword, hk, Nat.add_sub_of_le h1]
   · rfl
 
+omit [OpLean.Lang.HwFp] in
 private theorem privWriteSpan_sgprs_vec {cur : BvWavePriv W} {sp : GRegSpan} {n : Nat}
     {src : BvWaveState W} {s : Nat} (hk : (sp.kind != .sgpr) = true) :
     (privWriteSpan cur sp n src).sgprs s =
@@ -1075,10 +1127,12 @@ private theorem privWriteSpan_sgprs_vec {cur : BvWavePriv W} {sp : GRegSpan} {n 
   rw [bvWriteSpanDwords_sgprs, hf]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem retireRegs_scc (ins : Cdna3Instr) (cur : BvWavePriv W) (res : BvWaveState W) :
     (retireRegs ins cur res).scc = cur.scc := by
   cases ins <;> simp [retireRegs, privWriteSpan, privOfWaveState]
 
+omit [OpLean.Lang.HwFp] in
 /-- Retirement writes exactly the registers `execBvInstr` may write, with the performed values. -/
 theorem retireRegs_vgprs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (cur : BvWavePriv W) (res : BvWaveState W) (l : Fin W)
@@ -1090,6 +1144,7 @@ theorem retireRegs_vgprs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     | exact privWriteSpan_vgprs cur _ _ res l r
     | simp [retireRegs, instrWritesVgpr]
 
+omit [OpLean.Lang.HwFp] in
 theorem retireRegs_agprs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (cur : BvWavePriv W) (res : BvWaveState W) (l : Fin W)
     (r : Nat) :
@@ -1100,6 +1155,7 @@ theorem retireRegs_agprs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     | exact privWriteSpan_agprs cur _ _ res l r
     | simp [retireRegs, instrWritesAgpr]
 
+omit [OpLean.Lang.HwFp] in
 theorem retireRegs_sgprs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true)
     (cur : BvWavePriv W) (res : BvWaveState W) (s : Nat) :
@@ -1124,6 +1180,7 @@ theorem retireRegs_sgprs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     | (simp [hwQueue?] at hq; done)
     | simp [retireRegs, instrWritesSgpr]
 
+omit [OpLean.Lang.HwFp] in
 /-- **Retirement writes only write-list registers.** -/
 theorem retireRegs_sbRegEq_of_not_mem_writeRegs {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true)
@@ -1134,6 +1191,7 @@ theorem retireRegs_sbRegEq_of_not_mem_writeRegs {arch : String} {ins : Cdna3Inst
     (fun s h => by simp [retireRegs_sgprs hq hwf, h])
     hn
 
+omit [OpLean.Lang.HwFp] in
 theorem retireRegs_high_frame {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true)
     (cur : BvWavePriv W) (res : BvWaveState W) (l : Fin W) {r : Nat} (hr : 1000 ≤ r) :

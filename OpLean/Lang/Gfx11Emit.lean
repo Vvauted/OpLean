@@ -40,6 +40,8 @@ namespace OpLean.Lang
 
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Identity instructions
 -- ===========================================================================
@@ -55,6 +57,7 @@ theorem execBvInstr_hzNop {W : Nat} {ins : Cdna3Instr} (h : ins.isHzNop = true)
     (st : BvWaveState W) : execBvInstr ins st = st := by
   cases ins <;> simp [Cdna3Instr.isHzNop] at h <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem toSbOpFor_hzNop (arch : String) {ins : Cdna3Instr} (h : ins.isHzNop = true) :
     ins.toSbOpFor arch = .valuOrMfma [] [] := by
   cases ins <;> simp [Cdna3Instr.isHzNop] at h <;> rfl
@@ -94,14 +97,17 @@ def gfx11FixInstrs : Gfx11HzState → List Cdna3Instr → List Cdna3Instr
           let s2 := gfx11StepNext s1 (.valu 0 0 false)
           .sWaitcntDepctr 0x0fff :: .vNop :: ins :: gfx11FixInstrs (gfx11StepNext s2 op) rest
 
+omit [OpLean.Lang.HwFp] in
 theorem stripHzNops_cons_of {ins : Cdna3Instr} {l : List Cdna3Instr} (h : ins.isHzNop = true) :
     stripHzNops (ins :: l) = stripHzNops l := by
   simp [stripHzNops, h]
 
+omit [OpLean.Lang.HwFp] in
 theorem stripHzNops_cons_of_not {ins : Cdna3Instr} {l : List Cdna3Instr} (h : ins.isHzNop = false) :
     stripHzNops (ins :: l) = ins :: stripHzNops l := by
   simp [stripHzNops, h]
 
+omit [OpLean.Lang.HwFp] in
 theorem stripHzNops_gfx11FixInstrs :
     ∀ (s : Gfx11HzState) (l : List Cdna3Instr), stripHzNops (gfx11FixInstrs s l) = stripHzNops l
   | _, [] => rfl
@@ -137,6 +143,7 @@ def HzNopBlocks (bs bs' : List Cdna3Block) : Prop :=
     b'.id = b.id ∧ b'.label = b.label ∧
     b'.succs = b.succs ∧ stripHzNops b'.instrs = stripHzNops b.instrs
 
+omit [OpLean.Lang.HwFp] in
 theorem hzNopBlocks_gfx11FixBlocks :
     ∀ (bs : List Cdna3Block) (ss : List Gfx11HzState), HzNopBlocks bs (gfx11FixBlocks bs ss)
   | [], _ => ⟨rfl, fun _ _ h => by simp at h⟩
@@ -165,6 +172,7 @@ theorem hzNopBlocks_gfx11FixBlocks :
           obtain ⟨b', h1, h2⟩ := hb i b₀ hi
           exact ⟨b', by simpa [gfx11FixBlocks] using h1, h2⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem HzNopBlocks.refl (bs : List Cdna3Block) : HzNopBlocks bs bs :=
   ⟨rfl, fun _ b h => ⟨b, h, rfl, rfl, rfl, rfl⟩⟩
 
@@ -173,10 +181,12 @@ def gfx11FixHazards (p : Cdna3Program) : Cdna3Program :=
   if gfx11HazardCheckProgram p then p
   else { p with blocks := gfx11FixBlocks p.blocks (gfx11HzAnalyze p.blocks) }
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11FixHazards_eq_self {p : Cdna3Program} (h : gfx11HazardCheckProgram p = true) :
     gfx11FixHazards p = p := by
   simp [gfx11FixHazards, h]
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11FixHazards_spec (p : Cdna3Program) :
     ∃ bs', gfx11FixHazards p = { p with blocks := bs' } ∧ HzNopBlocks p.blocks bs' := by
   unfold gfx11FixHazards
@@ -192,10 +202,12 @@ section HzNop
 
 variable {p : Cdna3Program} {bs' : List Cdna3Block}
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_none {i : Nat} (h : HzNopBlocks p.blocks bs') :
     p.blocks[i]? = none ↔ bs'[i]? = none := by
   simp only [List.getElem?_eq_none_iff, h.1]
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_ids (h : HzNopBlocks p.blocks bs') (i : Nat) :
     bs'[i]?.map (·.id) = p.blocks[i]?.map (·.id) := by
   cases hp : p.blocks[i]? with
@@ -204,6 +216,7 @@ private theorem hzNop_ids (h : HzNopBlocks p.blocks bs') (i : Nat) :
       obtain ⟨b', hb', hid, _⟩ := h.2 i b hp
       rw [hb']; simp [hid]
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_block_back (h : HzNopBlocks p.blocks bs') {i : Nat} {b' : Cdna3Block}
     (hb' : bs'[i]? = some b') :
     ∃ b, p.blocks[i]? = some b ∧ b'.id = b.id ∧ b'.label = b.label ∧ b'.succs = b.succs ∧
@@ -301,6 +314,7 @@ theorem hzNop_bvWgFallthroughExec_iff {NW W : Nat} (h : HzNopBlocks p.blocks bs'
 
 -- Scoreboard: inserted instructions are `valuOrMfma [] []`, always safe and the identity.
 
+omit [OpLean.Lang.HwFp] in
 private theorem sbFold_strip (arch : String) :
     ∀ (l : List Cdna3Instr) (st : ScoreboardState),
       ((stripHzNops l).map (Cdna3Instr.toSbOpFor arch)).foldl stepNext st =
@@ -316,6 +330,7 @@ private theorem sbFold_strip (arch : String) :
         simp only [List.map_cons, List.foldl_cons]
         exact sbFold_strip arch rest _
 
+omit [OpLean.Lang.HwFp] in
 private theorem sbSafe_strip (arch : String) :
     ∀ (l : List Cdna3Instr) (st : ScoreboardState),
       (∃ st', SbTraceSafe st ((stripHzNops l).map (Cdna3Instr.toSbOpFor arch)) st') ↔
@@ -347,6 +362,7 @@ private theorem sbSafe_strip (arch : String) :
               obtain ⟨st'', hr'⟩ := (sbSafe_strip arch rest _).mpr ⟨st', hr⟩
               exact ⟨st'', .cons hsafe hr'⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem sbRegSafe_strip (arch : String) :
     ∀ (l : List Cdna3Instr) (st : ScoreboardState),
       (∃ st', SbTraceRegSafe st ((stripHzNops l).map (Cdna3Instr.toSbOpFor arch)) st') ↔
@@ -378,6 +394,7 @@ private theorem sbRegSafe_strip (arch : String) :
               obtain ⟨st'', hr'⟩ := (sbRegSafe_strip arch rest _).mpr ⟨st', hr⟩
               exact ⟨st'', .cons hsafe hr'⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_sbBlock (h : HzNopBlocks p.blocks bs') {i : Nat} {b' : Cdna3Block}
     (hb' : bs'[i]? = some b') :
     ∃ b, p.blocks[i]? = some b ∧ b'.succs = b.succs ∧
@@ -396,6 +413,7 @@ private theorem hzNop_sbBlock (h : HzNopBlocks p.blocks bs') {i : Nat} {b' : Cdn
   · simp only [Cdna3Block.toBasicBlockFor]
     rw [← sbRegSafe_strip, hstrip, sbRegSafe_strip]
 
+omit [OpLean.Lang.HwFp] in
 private theorem hzNop_reach (h : HzNopBlocks p.blocks bs') {pc : Nat} {st : ScoreboardState}
     (hr : CfgReachable ({ p with blocks := bs' } : Cdna3Program).toSbCfg pc st) :
     CfgReachable p.toSbCfg pc st := by
@@ -414,6 +432,7 @@ private theorem hzNop_reach (h : HzNopBlocks p.blocks bs') {pc : Nat} {st : Scor
             simpa [Cdna3Block.toBasicBlockFor, hsucc'] using hsucc)
           rwa [← hfold] at this
 
+omit [OpLean.Lang.HwFp] in
 theorem hzNop_cfgSafe (h : HzNopBlocks p.blocks bs') (hs : CfgSafe p.toSbCfg) :
     CfgSafe ({ p with blocks := bs' } : Cdna3Program).toSbCfg := by
   intro pc st bb hr hbb
@@ -427,6 +446,7 @@ theorem hzNop_cfgSafe (h : HzNopBlocks p.blocks bs') (hs : CfgSafe p.toSbCfg) :
         simp [Cdna3Program.toSbCfg, hb]
       exact (hsafe st).mpr (hs pc st _ (hzNop_reach h hr) hbb')
 
+omit [OpLean.Lang.HwFp] in
 theorem hzNop_cfgRegSafe (h : HzNopBlocks p.blocks bs') (hs : CfgRegSafe p.toSbCfg) :
     CfgRegSafe ({ p with blocks := bs' } : Cdna3Program).toSbCfg := by
   intro pc st bb hr hbb
@@ -513,12 +533,15 @@ theorem execBvInstrs_salMov {W : Nat} :
       · exact execBvInstrs_salMov rest (execBvInstr _ st) h2
       · exact execBvInstrs_salMov rest (execBvInstr _ st) h2
 
+omit [OpLean.Lang.HwFp] in
 theorem userSgprPrologue_salMov (pad : Nat) (abi : GAbiConfig) :
     (userSgprPrologue pad abi).all isSalMov = true := by
   simp [userSgprPrologue, isSalMov]
 
+omit [OpLean.Lang.HwFp] in
 private theorem signExtend_zero16 : (BitVec.ofNat 16 0).signExtend 32 = 0#32 := by decide
 
+omit [OpLean.Lang.HwFp] in
 /-- **Prologue correctness.** From the hardware launch state, the prologue produces exactly the
 state `abiInitBvWaveState` the compiler's proofs start from. -/
 theorem userSgprPrologue_sgprs (pad : Nat) (hpad : 3 ≤ pad) (W : Nat) (abi : GAbiConfig)
@@ -560,10 +583,12 @@ def noEntryReentryBool (p : Cdna3Program) : Bool :=
   decide (2 ≤ p.blocks.length) &&
   (p.blocks.headD default).instrs.all (fun i => i != .sEndpgm)
 
+omit [OpLean.Lang.HwFp] in
 theorem addUserSgprPrologue_eq_self {p : Cdna3Program} (h : gfx11UserSgprPad p = 0) :
     addUserSgprPrologue p = p := by
   simp [addUserSgprPrologue, h]
 
+omit [OpLean.Lang.HwFp] in
 theorem addUserSgprPrologue_eq {p : Cdna3Program} (h : gfx11UserSgprPad p ≠ 0) :
     addUserSgprPrologue p =
       { p with
@@ -651,6 +676,7 @@ section Prologue
 
 variable {p q : Cdna3Program} {pro : List Cdna3Instr}
 
+omit [OpLean.Lang.HwFp] in
 private theorem pre_get0' (hq : q.blocks = prependEntry pro p.blocks) {b' : Cdna3Block}
     (hb : q.blocks[0]? = some b') :
     ∃ b, p.blocks[0]? = some b ∧ b' = { b with instrs := pro ++ b.instrs } := by
@@ -661,6 +687,7 @@ private theorem pre_get0' (hq : q.blocks = prependEntry pro p.blocks) {b' : Cdna
       simp only [prependEntry, List.getElem?_cons_zero, Option.some.injEq] at hb
       exact ⟨b0, rfl, hb.symm⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem pre_get0 (hq : q.blocks = prependEntry pro p.blocks) {b : Cdna3Block}
     (hb : p.blocks[0]? = some b) : q.blocks[0]? = some { b with instrs := pro ++ b.instrs } := by
   cases hp : p.blocks with
@@ -671,19 +698,23 @@ private theorem pre_get0 (hq : q.blocks = prependEntry pro p.blocks) {b : Cdna3B
       subst hb
       simp [hq, hp, prependEntry]
 
+omit [OpLean.Lang.HwFp] in
 private theorem pre_getSucc (hq : q.blocks = prependEntry pro p.blocks) (i : Nat) :
     q.blocks[i + 1]? = p.blocks[i + 1]? := by
   rw [hq]; cases p.blocks <;> simp [prependEntry]
 
+omit [OpLean.Lang.HwFp] in
 private theorem pre_get_ne (hq : q.blocks = prependEntry pro p.blocks) {i : Nat} (hi : i ≠ 0) :
     q.blocks[i]? = p.blocks[i]? := by
   obtain ⟨j, rfl⟩ : ∃ j, i = j + 1 := ⟨i - 1, by omega⟩
   exact pre_getSucc hq j
 
+omit [OpLean.Lang.HwFp] in
 private theorem pre_ft (hq : q.blocks = prependEntry pro p.blocks) (i : Nat) :
     q.blocks[i + 1]?.map (·.id) = p.blocks[i + 1]?.map (·.id) := by
   rw [pre_getSucc hq]
 
+omit [OpLean.Lang.HwFp] in
 theorem noEntry_facts (h : noEntryReentryBool p = true) :
     (∀ b ∈ p.blocks, 0 ∉ b.succs) ∧
     (∀ b ∈ p.blocks, ∀ i ∈ b.instrs, branchTargetId? i ≠ some 0) ∧
@@ -864,6 +895,7 @@ private theorem waveView_proWgOn {NW W : Nat} (hpro : pro.all isSalMov = true) {
   rw [execBvInstrs_salMov _ _ hpro]
   simp [waveView, proWgOn, hw]
 
+omit [OpLean.Lang.HwFp] in
 private theorem apply_proWgOn {NW W : Nat} {w : Fin NW} {rest : List (Fin NW)} (hw : w ∉ rest)
     (st : BvWorkgroupState NW W) (ws : BvWaveState W) :
     applyWaveResult (proWgOn pro (w :: rest) st) w ws = proWgOn pro rest (applyWaveResult st w ws) := by
@@ -873,15 +905,18 @@ private theorem apply_proWgOn {NW W : Nat} {w : Fin NW} {rest : List (Fin NW)} (
   · subst h; simp [applyWaveResult, proWgOn, hw]
   · simp [applyWaveResult, proWgOn, h]
 
+omit [OpLean.Lang.HwFp] in
 private theorem proWgOn_nil {NW W : Nat} (st : BvWorkgroupState NW W) : proWgOn pro [] st = st := by
   refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
   funext w; simp [proWgOn]
 
+omit [OpLean.Lang.HwFp] in
 private theorem proWgOn_congr {NW W : Nat} {S T : List (Fin NW)} (h : ∀ w, w ∈ S ↔ w ∈ T)
     (st : BvWorkgroupState NW W) : proWgOn pro S st = proWgOn pro T st := by
   refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
   funext w; simp [proWgOn, h w]
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaveResult_self {NW W : Nat} (st : BvWorkgroupState NW W) (w : Fin NW) :
     applyWaveResult st w (waveView st w) = st := by
   refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
@@ -894,6 +929,7 @@ private theorem applyWaveResult_self {NW W : Nat} (st : BvWorkgroupState NW W) (
 def proWg {NW W : Nat} (pro : List Cdna3Instr) (st : BvWorkgroupState NW W) : BvWorkgroupState NW W :=
   proWgOn pro (List.finRange NW) st
 
+omit [OpLean.Lang.HwFp] in
 private theorem proWgOn_valid {NW W : Nat} {sched : List (Fin NW)} (hv : ValidWaveSchedule NW sched)
     (st : BvWorkgroupState NW W) : proWgOn pro sched st = proWg pro st :=
   proWgOn_congr (fun w => ⟨fun _ => List.mem_finRange w, fun _ => hv.2 w⟩) st
@@ -976,6 +1012,7 @@ private theorem epoch_ne0_iff (hq : q.blocks = prependEntry pro p.blocks) (hpro 
     | nil => exact .nil _
     | cons hs hc _ ih => exact .cons ((prologue_steps_ne0 hq hpro hne hpc).mpr hs) hc ih
 
+omit [OpLean.Lang.HwFp] in
 /-- With no waves the SGPR map is the identity. -/
 private theorem proWg_zero {W : Nat} (st : BvWorkgroupState 0 W) : proWg pro st = st := by
   refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
@@ -1146,6 +1183,7 @@ theorem prologue_bvWgFallthroughExec_iff (hq : q.blocks = prependEntry pro p.blo
 
 -- Scoreboard.
 
+omit [OpLean.Lang.HwFp] in
 private theorem sbOps_prependEntry (arch : String) (hq : q.blocks = prependEntry pro p.blocks)
     (hpro : pro.all isSalMov = true) (st : ScoreboardState) (i : Nat) (b' : Cdna3Block)
     (hb' : q.blocks[i]? = some b') :
@@ -1216,6 +1254,7 @@ private theorem sbOps_prependEntry (arch : String) (hq : q.blocks = prependEntry
   · rw [pre_get_ne hq h0] at hb'
     exact ⟨b', hb', rfl, rfl, fun _ => rfl, fun h => absurd h h0⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem prologue_reach (arch : String) (hq : q.blocks = prependEntry pro p.blocks)
     (hpro : pro.all isSalMov = true) (hne : noEntryReentryBool p = true)
     {pc : Nat} {st : ScoreboardState}
@@ -1241,6 +1280,7 @@ private theorem prologue_reach (arch : String) (hq : q.blocks = prependEntry pro
           · subst h0
             exact (hsucc0 b (List.mem_of_getElem? hb) (by simpa [Cdna3Block.toBasicBlockFor] using hsucc')).elim
 
+omit [OpLean.Lang.HwFp] in
 theorem prologue_cfgSafe (hq : q.blocks = prependEntry pro p.blocks) (harch : q.arch = p.arch)
     (hpro : pro.all isSalMov = true) (hne : noEntryReentryBool p = true)
     (hs : CfgSafe p.toSbCfg) : CfgSafe q.toSbCfg := by
@@ -1260,6 +1300,7 @@ theorem prologue_cfgSafe (hq : q.blocks = prependEntry pro p.blocks) (harch : q.
       · exact ((h0' hp0 (h0 hp0)).1).mpr this
       · rw [hne0 hp0]; exact this
 
+omit [OpLean.Lang.HwFp] in
 theorem prologue_cfgRegSafe (hq : q.blocks = prependEntry pro p.blocks) (harch : q.arch = p.arch)
     (hpro : pro.all isSalMov = true) (hne : noEntryReentryBool p = true)
     (hs : CfgRegSafe p.toSbCfg) : CfgRegSafe q.toSbCfg := by
@@ -1289,11 +1330,13 @@ end Prologue
 user-SGPR prologue and the padded `USER_SGPR_COUNT`. This is the program `emit-high-co` encodes. -/
 def gfx11EmitStage (p : Cdna3Program) : Cdna3Program := addUserSgprPrologue (gfx11FixHazards p)
 
+omit [OpLean.Lang.HwFp] in
 theorem abiLaunchBvWaveState_zero (W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     abiLaunchBvWaveState 0 W abi hbm kernarg wgX wgY wgZ = abiInitBvWaveState W abi hbm kernarg wgX wgY wgZ := by
   simp only [abiLaunchBvWaveState, abiInitBvWaveState, Nat.add_zero]
 
+omit [OpLean.Lang.HwFp] in
 theorem abiLaunchBvWorkgroupState_zero (NW W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     abiLaunchBvWorkgroupState 0 NW W abi hbm kernarg wgX wgY wgZ =
@@ -1301,6 +1344,7 @@ theorem abiLaunchBvWorkgroupState_zero (NW W : Nat) (abi : GAbiConfig) (hbm : Bi
   simp only [abiLaunchBvWorkgroupState, abiLaunchBvWaveState_zero]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem proWg_launch (pad : Nat) (hpad : 3 ≤ pad) (NW W : Nat) (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
     proWg (userSgprPrologue pad abi) (abiLaunchBvWorkgroupState pad NW W abi hbm kernarg wgX wgY wgZ) =
@@ -1311,10 +1355,12 @@ theorem proWg_launch (pad : Nat) (hpad : 3 ≤ pad) (NW W : Nat) (abi : GAbiConf
   rw [userSgprPrologue_sgprs pad hpad]
   rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11UserSgprPad_le (p : Cdna3Program) : gfx11UserSgprPad p ≤ 14 := by
   unfold gfx11UserSgprPad
   split <;> omega
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11UserSgprPad_ge {p : Cdna3Program} (h : gfx11UserSgprPad p ≠ 0) : 3 ≤ gfx11UserSgprPad p := by
   unfold gfx11UserSgprPad at h ⊢
   split at h
@@ -1323,12 +1369,14 @@ theorem gfx11UserSgprPad_ge {p : Cdna3Program} (h : gfx11UserSgprPad p ≠ 0) : 
     omega
   · exact absurd rfl h
 
+omit [OpLean.Lang.HwFp] in
 private theorem fix_fields (p : Cdna3Program) :
     (gfx11FixHazards p).arch = p.arch ∧ (gfx11FixHazards p).wavefrontSize = p.wavefrontSize ∧
     (gfx11FixHazards p).abi = p.abi ∧ (gfx11FixHazards p).userSgprPad = p.userSgprPad := by
   obtain ⟨bs', h, _⟩ := gfx11FixHazards_spec p
   rw [h]; exact ⟨rfl, rfl, rfl, rfl⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitStage_userSgprPad (p : Cdna3Program) (h0 : p.userSgprPad = 0) :
     (gfx11EmitStage p).userSgprPad = gfx11UserSgprPad p := by
   obtain ⟨ha, hw, hb, hu⟩ := fix_fields p
@@ -1400,6 +1448,7 @@ theorem gfx11EmitStage_bvWgExec_iff (p : Cdna3Program) (h0 : p.userSgprPad = 0)
       proWg_launch _ (gfx11UserSgprPad_ge hz), hfix]
     exact hzNop_bvWgFallthroughExec_iff hnop _ _
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitStage_cfgSafe (p : Cdna3Program)
     (hne : gfx11UserSgprPad p ≠ 0 → noEntryReentryBool (gfx11FixHazards p) = true) (hs : CfgSafe p.toSbCfg) :
     CfgSafe (gfx11EmitStage p).toSbCfg := by
@@ -1415,6 +1464,7 @@ theorem gfx11EmitStage_cfgSafe (p : Cdna3Program)
     exact prologue_cfgSafe (p := gfx11FixHazards p) rfl rfl (userSgprPrologue_salMov _ _)
       (hne (by rw [← hpadEq]; exact hz)) hs1
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitStage_cfgRegSafe (p : Cdna3Program)
     (hne : gfx11UserSgprPad p ≠ 0 → noEntryReentryBool (gfx11FixHazards p) = true) (hs : CfgRegSafe p.toSbCfg) :
     CfgRegSafe (gfx11EmitStage p).toSbCfg := by
@@ -1430,6 +1480,7 @@ theorem gfx11EmitStage_cfgRegSafe (p : Cdna3Program)
     exact prologue_cfgRegSafe (p := gfx11FixHazards p) rfl rfl (userSgprPrologue_salMov _ _)
       (hne (by rw [← hpadEq]; exact hz)) hs1
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitStage_fields (p : Cdna3Program) :
     (gfx11EmitStage p).arch = p.arch ∧ (gfx11EmitStage p).wavefrontSize = p.wavefrontSize ∧
     (gfx11EmitStage p).abi = p.abi ∧ (gfx11EmitStage p).name = p.name ∧
@@ -1457,10 +1508,12 @@ def Cdna3Instr.isUncondCtrl : Cdna3Instr → Bool
   | .sEndpgm | .sBranch _ => true
   | _ => false
 
+omit [OpLean.Lang.HwFp] in
 theorem Cdna3Instr.gfx11HzOp_of_isCtrl {ins : Cdna3Instr} (h : ins.isCtrl = true) :
     ins.gfx11HzOp = .other := by
   cases ins <;> simp [Cdna3Instr.isCtrl] at h <;> rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem Cdna3Instr.isUncondCtrl_of_not_isCtrl {ins : Cdna3Instr} (h : ins.isCtrl = false) :
     ins.isUncondCtrl = false := by
   cases ins <;> simp_all [Cdna3Instr.isCtrl, Cdna3Instr.isUncondCtrl]
@@ -1471,6 +1524,7 @@ def ctrlTailOk : List Cdna3Instr → Bool
   | [] => true
   | i :: rest => if i.isCtrl then rest.all Cdna3Instr.isCtrl else ctrlTailOk rest
 
+omit [OpLean.Lang.HwFp] in
 theorem ctrlTailOk_of_all {l : List Cdna3Instr} (h : l.all Cdna3Instr.isCtrl = true) :
     ctrlTailOk l = true := by
   induction l with
@@ -1500,6 +1554,7 @@ def gfx11CfgWfGo (n : Nat) : Nat → List Cdna3Block → Bool
 hardware fall-through semantics (`BvFallthroughCfgSteps`). -/
 def gfx11CfgWfBool (blocks : List Cdna3Block) : Bool := gfx11CfgWfGo blocks.length 0 blocks
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11CfgWfGo_get {n : Nat} : ∀ (bs : List Cdna3Block) (i k : Nat) (b : Cdna3Block),
     gfx11CfgWfGo n i bs = true → bs[k]? = some b → gfx11BlockWfBool n (i + k) b = true
   | [], _, _, _, _, hk => by simp at hk
@@ -1540,6 +1595,7 @@ private theorem exec_cons_nonCtrl {W : Nat} (ft : Option Nat) {ins : Cdna3Instr}
       execBvFallthroughBlockInstrs ft rest (execBvInstr ins st) := by
   cases ins <;> simp [Cdna3Instr.isCtrl] at h <;> first | rfl | simp [execBvFallthroughBlockInstrs]
 
+omit [OpLean.Lang.HwFp] in
 private theorem runOps_allCtrl (s : Gfx11HzState) : ∀ l : List Cdna3Instr,
     l.all Cdna3Instr.isCtrl = true → gfx11RunOps s (l.map Cdna3Instr.gfx11HzOp) = (true, s)
   | [], _ => rfl
@@ -1548,6 +1604,7 @@ private theorem runOps_allCtrl (s : Gfx11HzState) : ∀ l : List Cdna3Instr,
       simp [gfx11RunOps, Cdna3Instr.gfx11HzOp_of_isCtrl h.1, gfx11StepNext, gfx11StepSafe,
         runOps_allCtrl s rest h.2]
 
+omit [OpLean.Lang.HwFp] in
 private theorem runOps_cons_other (s : Gfx11HzState) {ins : Cdna3Instr} (h : ins.isCtrl = true)
     (l : List Cdna3Instr) :
     gfx11RunOps s ((ins :: l).map Cdna3Instr.gfx11HzOp) = gfx11RunOps s (l.map Cdna3Instr.gfx11HzOp) := by
@@ -1800,6 +1857,7 @@ def gfx11EmitCheck (p : Cdna3Program) : Bool :=
     decide (q.abi.kernargBytes < 2 ^ 32) &&
     (q.wavefrontSize == 32 || q.wavefrontSize == 64)
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitCheck_parts {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
     gfx11HazardCheckProgram (gfx11EmitStage p) = true ∧
     (gfx11UserSgprPad p = 0 ∨ noEntryReentryBool (gfx11FixHazards p) = true) ∧
@@ -1815,6 +1873,7 @@ theorem gfx11EmitCheck_parts {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
   · exact absurd ha h3
   · exact h3
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitCheck_hazardSafe {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
     Gfx11HazardSafe (gfx11EmitStage p) :=
   gfx11HazardCheckProgram_sound (gfx11EmitCheck_parts h).1
@@ -1828,6 +1887,7 @@ theorem gfx11EmitCheck_execHazardSafe {p : Cdna3Program} (h : gfx11EmitCheck p =
     Bool.and_eq_true, beq_iff_eq] at hz
   exact ⟨hz.1, gfx11CheckInv_exec_sound hz.2 (hwf harch)⟩
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitCheck_noEntry {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
     gfx11UserSgprPad p ≠ 0 → noEntryReentryBool (gfx11FixHazards p) = true := by
   intro hz
@@ -1835,14 +1895,17 @@ theorem gfx11EmitCheck_noEntry {p : Cdna3Program} (h : gfx11EmitCheck p = true) 
   · exact absurd h0 hz
   · exact h1
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitCheck_encode {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
     OpLean.High.checkProgramEncodeBool (gfx11EmitStage p) = true :=
   (gfx11EmitCheck_parts h).2.2.2.1
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitCheck_kernarg {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
     (gfx11EmitStage p).abi.kernargBytes < 2 ^ 32 :=
   (gfx11EmitCheck_parts h).2.2.2.2.1
 
+omit [OpLean.Lang.HwFp] in
 theorem gfx11EmitCheck_wave {p : Cdna3Program} (h : gfx11EmitCheck p = true) :
     (gfx11EmitStage p).wavefrontSize = 32 ∨ (gfx11EmitStage p).wavefrontSize = 64 :=
   (gfx11EmitCheck_parts h).2.2.2.2.2

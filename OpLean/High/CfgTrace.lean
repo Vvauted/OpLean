@@ -37,6 +37,8 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- 1. Trace Refinement
 -- ===========================================================================
@@ -58,6 +60,7 @@ inductive TraceRefines {NW W : Nat} : BvWorkgroupState NW W → MProg W → MPro
       TraceRefines (MProg.lockRun [MItem.op o] st) σ tr →
       TraceRefines st (MItem.op o :: σ) (MItem.op o' :: tr)
 
+omit [OpLean.Lang.HwFp] in
 /-- A refining trace has the same lock-step run. -/
 theorem TraceRefines.lockRun {NW W : Nat} {st : BvWorkgroupState NW W} {σ tr : MProg W}
     (h : TraceRefines st σ tr) : MProg.lockRun σ st = MProg.lockRun tr st := by
@@ -68,6 +71,7 @@ theorem TraceRefines.lockRun {NW W : Nat} {st : BvWorkgroupState NW W} {σ tr : 
   | replace _ he _ ih =>
       rw [MProg.lockRun_cons, ih, he]; exact (MProg.lockRun_cons _ _ _).symm
 
+omit [OpLean.Lang.HwFp] in
 /-- Refinement composes along concatenation. -/
 theorem TraceRefines.append {NW W : Nat} {st : BvWorkgroupState NW W} {σ₁ tr₁ σ₂ tr₂ : MProg W}
     (h₁ : TraceRefines st σ₁ tr₁) (h₂ : TraceRefines (MProg.lockRun tr₁ st) σ₂ tr₂) :
@@ -80,6 +84,7 @@ theorem TraceRefines.append {NW W : Nat} {st : BvWorkgroupState NW W} {σ₁ tr�
   | replace hfp he _ ih =>
       exact fun h₂ => .replace hfp he (ih (by rwa [MProg.lockRun_cons, ← he] at h₂))
 
+omit [OpLean.Lang.HwFp] in
 /-- Every item of a refining trace either is an operation with empty footprint, or corresponds to
 an equal item of the refined trace at an equal lock-step state and in the same barrier segment. -/
 theorem TraceRefines.pos {NW W : Nat} {st : BvWorkgroupState NW W} {σ tr : MProg W}
@@ -131,6 +136,7 @@ theorem TraceRefines.pos {NW W : Nat} {st : BvWorkgroupState NW W} {σ tr : MPro
             · rw [MProg.lockAt_cons_succ, MProg.lockAt_cons_succ, ← he]; exact hs
             · rw [MProg.epochOf_cons_op_succ, MProg.epochOf_cons_op_succ]; exact he'
 
+omit [OpLean.Lang.HwFp] in
 /-- **Race freedom transfers to a refining trace.** -/
 theorem TraceRefines.drf {NW W : Nat} {st : BvWorkgroupState NW W} {σ tr : MProg W}
     (h : TraceRefines st σ tr) (hD : DrfAlongLockstep tr st) : DrfAlongLockstep σ st := by
@@ -160,21 +166,25 @@ def SccUniform {NW W : Nat} (st : BvWorkgroupState NW W) : Prop :=
 def SccUniformAlong {NW W : Nat} (tr : MProg W) (st : BvWorkgroupState NW W) : Prop :=
   ∀ k : Nat, SccUniform (MProg.lockAt tr st k)
 
+omit [OpLean.Lang.HwFp] in
 theorem SccUniformAlong.head {NW W : Nat} {tr : MProg W} {st : BvWorkgroupState NW W}
     (h : SccUniformAlong tr st) : SccUniform st := h 0
 
+omit [OpLean.Lang.HwFp] in
 theorem SccUniformAlong.cons {NW W : Nat} {x : MItem W} {tr : MProg W}
     {st st' : BvWorkgroupState NW W} (h : SccUniformAlong (x :: tr) st)
     (he : MProg.lockRun [x] st = st') : SccUniformAlong tr st' := fun k => by
   have := h (k + 1)
   rwa [MProg.lockAt_cons_succ, he] at this
 
+omit [OpLean.Lang.HwFp] in
 theorem SccUniformAlong.right {NW W : Nat} {tr₁ tr₂ : MProg W} {st st' : BvWorkgroupState NW W}
     (h : SccUniformAlong (tr₁ ++ tr₂) st) (he : MProg.lockRun tr₁ st = st') :
     SccUniformAlong tr₂ st' := fun k => by
   have := h (tr₁.length + k)
   rwa [MProg.lockAt_append_right, he] at this
 
+omit [OpLean.Lang.HwFp] in
 theorem SccUniformAlong.left {NW W : Nat} {tr₁ tr₂ : MProg W} {st : BvWorkgroupState NW W}
     (h : SccUniformAlong (tr₁ ++ tr₂) st) : SccUniformAlong tr₁ st := fun k => by
   rcases Nat.le_total k tr₁.length with hk | hk
@@ -186,6 +196,7 @@ theorem SccUniformAlong.left {NW W : Nat} {tr₁ tr₂ : MProg W} {st : BvWorkgr
     rw [List.take_of_length_le hk]
     rwa [List.take_length] at this
 
+omit [OpLean.Lang.HwFp] in
 theorem SccUniformAlong.last {NW W : Nat} {tr : MProg W} {st : BvWorkgroupState NW W}
     (h : SccUniformAlong tr st) : SccUniform (MProg.lockRun tr st) := by
   have := h tr.length
@@ -333,12 +344,14 @@ private theorem Reach.replace {NW W : Nat} {prog : Cdna3Program} {p p' q : CfgPo
   · rw [List.map_cons, hci]
     exact .replace hfp (h1.trans h2.symm) (by rw [h1]; exact ht)
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrAt {prog : Cdna3Program} {b : Nat} {blk : Cdna3Block}
     (h : prog.blocks[b]? = some blk) (i : Nat) (ins : Cdna3Instr)
     (hi : blk.instrs[i]? = some ins := by rfl) : cfgInstrAt prog (b, i) = some ins := by
   simp only [cfgInstrAt, h]
   exact hi
 
+omit [OpLean.Lang.HwFp] in
 private theorem bpm_cast {prog : Cdna3Program} {b b' : Nat} {L : List Cdna3Block}
     (h : BvProgBlocksMatch prog b L) (e : b = b') : BvProgBlocksMatch prog b' L := e ▸ h
 
@@ -405,6 +418,7 @@ def ppLoopBlocks (tag : String) (iter lim : Nat) (p0 p1 epilog : GStmt) (hdrId e
   [hdr] ++ compileStmtAux p0Id p1Id p0 ++ compileStmtAux p1Id latchId p1 ++ [latch] ++
     compileStmtAux epiId exitId epilog
 
+omit [OpLean.Lang.HwFp] in
 theorem compileStmtAux_pingPong (base exitId : Nat) (tag : String) (iter lim : Nat)
     (halfTrips : GDimExpr) (prolog p0 p1 epilog : GStmt) :
     compileStmtAux base exitId (.pingPong tag iter lim halfTrips prolog p0 p1 epilog) =
@@ -412,6 +426,7 @@ theorem compileStmtAux_pingPong (base exitId : Nat) (tag : String) (iter lim : N
         ppLoopBlocks tag iter lim p0 p1 epilog (base + compileStmtLen prolog) exitId := by
   simp only [compileStmtAux, ppLoopBlocks, List.append_assoc]
 
+omit [OpLean.Lang.HwFp] in
 private theorem ppLoop_parts {prog : Cdna3Program} {tag : String} {iter lim : Nat}
     {p0 p1 epilog : GStmt} {hdrId exitId : Nat}
     (hm : BvProgBlocksMatch prog hdrId (ppLoopBlocks tag iter lim p0 p1 epilog hdrId exitId)) :
@@ -447,6 +462,7 @@ private theorem ppLoop_parts {prog : Cdna3Program} {tag : String} {iter lim : Na
        omega)
     | rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- A compiled atomic instruction falls through to the next instruction. -/
 private theorem cfgSucc_atomic {s : GStmt} {ins : Cdna3Instr} (h : compileAtomicInstr? s = some ins)
     (p : CfgPos) (b : Bool) : cfgSucc p ins b = some (p.1, p.2 + 1) := by
@@ -678,16 +694,19 @@ def instrSetsScc : Cdna3Instr → Bool
   | .sSubU32 .. | .sLshlB32 .. => true
   | _ => false
 
+omit [OpLean.Lang.HwFp] in
 private theorem foldl_scc {W : Nat} {β : Type} (f : BvWaveState W → β → BvWaveState W)
     (hf : ∀ c d, (f c d).scc = c.scc) :
     ∀ (l : List β) (init : BvWaveState W), (l.foldl f init).scc = init.scc
   | [], _ => rfl
   | d :: l, init => (foldl_scc f hf l (f init d)).trans (hf init d)
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvWriteSpanDwords_scc {W : Nat} (st : BvWaveState W) (sp : GRegSpan) (n : Nat)
     (vals : Fin W → Nat → BitVec 32) : (bvWriteSpanDwords st sp n vals).scc = st.scc :=
   foldl_scc _ (fun c d => by dsimp only; split <;> rfl) _ _
 
+omit [OpLean.Lang.HwFp] in
 private theorem bvLoadKernargs_scc {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
     (bvLoadKernargs st sdst count sbase offset).scc = st.scc := by
   exact foldl_scc
@@ -710,6 +729,7 @@ theorem execBvInstr_scc {W : Nat} (ins : Cdna3Instr) (h : instrSetsScc ins = fal
        · exact bvWriteSpanDwords_scc _ _ _ _
        · rfl)
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaves_scc {NW W : Nat} (o : WaveOp W) (ho : ∀ v, (o.step v).scc = v.scc) :
     ∀ (l : List (Fin NW)) (st : BvWorkgroupState NW W) (w : Fin NW),
       ((applyWaves o.lift l st).waves w).scc = (st.waves w).scc
@@ -724,6 +744,7 @@ private theorem applyWaves_scc {NW W : Nat} (o : WaveOp W) (ho : ∀ v, (o.step 
         exact ho _
       · rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- The flag stays uniform along a trace whose operations either leave the flag of every wave
 unchanged or set it uniformly. -/
 theorem sccUniformAlong_of {NW W : Nat} (tr : MProg W)
@@ -751,12 +772,14 @@ theorem sccUniformAlong_of {NW W : Nat} (tr : MProg W)
 def CtrlUniform {NW W : Nat} (st : BvWorkgroupState NW W) : Prop :=
   ∀ w w' : Fin NW, (st.waves w).sgprs = (st.waves w').sgprs ∧ (st.waves w).scc = (st.waves w').scc
 
+omit [OpLean.Lang.HwFp] in
 theorem CtrlUniform.sccUniform {NW W : Nat} {st : BvWorkgroupState NW W} (h : CtrlUniform st) :
     SccUniform st := by
   cases NW with
   | zero => exact ⟨false, fun w => w.elim0⟩
   | succ n => exact ⟨(st.waves 0).scc, fun w => (h w 0).2⟩
 
+omit [OpLean.Lang.HwFp] in
 private theorem applyWaves_ctrl {NW W : Nat} (o : WaveOp W)
     (ho : ∀ v, (o.step v).sgprs = v.sgprs ∧ (o.step v).scc = v.scc) :
     ∀ (l : List (Fin NW)) (st : BvWorkgroupState NW W) (w : Fin NW),
@@ -782,6 +805,7 @@ def WaveOpCtrlOk {W : Nat} (o : WaveOp W) : Prop :=
    ∀ v₁ v₂ : BvWaveState W, v₁.sgprs = v₂.sgprs → v₁.scc = v₂.scc → v₁.kernarg = v₂.kernarg →
      (o.step v₁).sgprs = (o.step v₂).sgprs ∧ (o.step v₁).scc = (o.step v₂).scc)
 
+omit [OpLean.Lang.HwFp] in
 theorem CtrlUniform.lockRun_op {NW W : Nat} {o : WaveOp W} (ho : WaveOpCtrlOk o)
     {st : BvWorkgroupState NW W} (hu : CtrlUniform st) :
     CtrlUniform (MProg.lockRun [MItem.op o] st) := by
@@ -794,6 +818,7 @@ theorem CtrlUniform.lockRun_op {NW W : Nat} {o : WaveOp W} (ho : WaveOpCtrlOk o)
     intro w w'
     exact hd _ _ (hu w w').1 (hu w w').2 rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- The scalar state stays uniform along a trace of `CtrlOk` operations. -/
 theorem ctrlUniformAlong_of {NW W : Nat} (tr : MProg W)
     (hops : ∀ o : WaveOp W, MItem.op o ∈ tr → WaveOpCtrlOk o) :
@@ -829,6 +854,7 @@ theorem instrOp_ctrlOk {W : Nat} {ins : Cdna3Instr} (h : instrCtrlPure ins = tru
       fun v₁ v₂ hs hc hk => execBvInstr_ctrl_of_pure h hs hc hk⟩
   · exact Or.inl (fun v => execBvInstr_ctrl_frame_of_touchesMem hm h v)
 
+omit [OpLean.Lang.HwFp] in
 theorem privOp_ctrlOk {W : Nat} (f : BvWavePriv W → BvWavePriv W)
     (hf : ∀ p₁ p₂ : BvWavePriv W, p₁.sgprs = p₂.sgprs → p₁.scc = p₂.scc →
       (f p₁).sgprs = (f p₂).sgprs ∧ (f p₁).scc = (f p₂).scc) : WaveOpCtrlOk (privOp f) :=

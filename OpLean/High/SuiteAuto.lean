@@ -27,6 +27,9 @@ open OpLean.Lang
 open OpLean.AMDGPU
 open OpLean.High
 
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 lemma suiteElemAddr64_inj {W : Nat} (p : BitVec 64) (wgX ctaThreads loopOff : Nat)
     (hBound : 4 * (wgX * ctaThreads + loopOff + W) < 2 ^ 32) :
     ∀ l₁ l₂ : Fin W,
@@ -44,18 +47,22 @@ lemma suiteElemAddr64_inj {W : Nat} (p : BitVec 64) (wgX ctaThreads loopOff : Na
   simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt1, Nat.mod_eq_of_lt hlt2] at hNat
   exact Fin.ext (by omega)
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteSetReg_same {W : Nat} {t : Fin W → Nat → BitVec 32}
     {r : Nat} {f : Fin W → BitVec 32} {l : Fin W} :
     hSetReg t r f l r = f l := by simp [hSetReg]
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteSetReg_ne {W : Nat} {t : Fin W → Nat → BitVec 32}
     {r r' : Nat} {f : Fin W → BitVec 32} {l : Fin W} (hne : r' ≠ r) :
     hSetReg t r f l r' = t l r' := by simp [hSetReg, hne]
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteSetWgReg_same {NW W : Nat} {t : Fin NW → Fin W → Nat → BitVec 32}
     {r : Nat} {f : Fin NW → Fin W → BitVec 32} {w : Fin NW} {l : Fin W} :
     hSetWgReg t r f w l r = f w l := by simp [hSetWgReg]
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteSetWgReg_ne {NW W : Nat} {t : Fin NW → Fin W → Nat → BitVec 32}
     {r r' : Nat} {f : Fin NW → Fin W → BitVec 32} {w : Fin NW} {l : Fin W} (hne : r' ≠ r) :
     hSetWgReg t r f w l r' = t w l r' := by simp [hSetWgReg, hne]
@@ -85,6 +92,7 @@ def mkTensors4 : List TensorLayout :=
 def mkCondTensors2 : List TensorLayout := mkTensors2
 def mkCondTensors3 : List TensorLayout := mkTensors3
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteButterflyTree_congr_lt (kind : HReduceKind) (f g : Nat → BitVec 32) (totalStages : Nat)
     (hfg : ∀ j < 2 ^ totalStages, f j = g j) :
     ∀ k ≤ totalStages, ∀ t < 2 ^ totalStages,
@@ -98,6 +106,7 @@ lemma suiteButterflyTree_congr_lt (kind : HReduceKind) (f g : Nat → BitVec 32)
       have hxor : t ^^^ 2 ^ k < 2 ^ totalStages := Nat.xor_lt_two_pow ht hlt
       simp only [butterflyTree, ih (by omega) (t ^^^ 2 ^ k) hxor, ih (by omega) t ht]
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteButterflyU32_eq_ofNat_bSumNat (valNat : Nat → Nat) :
     ∀ k t : Nat,
       butterflyTree .sumU32 (fun i => BitVec.ofNat 32 (valNat i)) k t =
@@ -110,6 +119,7 @@ lemma suiteButterflyU32_eq_ofNat_bSumNat (valNat : Nat → Nat) :
       simp only [butterflyTree, butterflyStepVal, HReduceKind.isFloat, Bool.false_eq_true, ↓reduceIte,
         bSumNat, ih, bvEvalValuOp, BitVec.ofNat_add]
 
+omit [OpLean.Lang.HwFp] in
 lemma suiteButterflyU32_eq_bv (val : Nat → BitVec 32) :
     ∀ k t : Nat, t < 2 ^ k →
       butterflyTree .sumU32 val k t =
@@ -120,6 +130,7 @@ lemma suiteButterflyU32_eq_bv (val : Nat → BitVec 32) :
       (le_refl k) t ht,
     suiteButterflyU32_eq_ofNat_bSumNat, bSumNat_eq_range_sum _ k t ht]
 
+omit [OpLean.Lang.HwFp] in
 /-- Helper collapsing linear wave+lane indexing inside `butterflyTree` congruences for arbitrary workgroup sizes `NW`. -/
 lemma suiteWgButterfly_congr {NW : Nat} (kind : HReduceKind) (f g : Nat → BitVec 32)
     (stages : Nat) (hPow : 2 ^ stages = NW * 32)

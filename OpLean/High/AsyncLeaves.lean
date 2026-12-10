@@ -27,10 +27,13 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
 -- ===========================================================================
 -- A. Barriers and the Register Invariant
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 private theorem not_mem_cons_op {W : Nat} {o : WaveOp W} {tr : MProg W}
     (h : MItem.barrier ∉ tr) : MItem.barrier ∉ MItem.op o :: tr := by
   simp [h]
@@ -80,6 +83,7 @@ private def OpKeeps (live : Bool) (o : WaveOp 32) : Prop :=
   (∃ ins, o = instrOp ins ∧ instrKeeps live ins = true) ∨ (∃ b, o = privOp (privSetScc b)) ∨
     (∃ it, o = privOp (privBumpIter it) ∧ loopCtrOk it = true)
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeeps_sgpr {live : Bool} {ins : Cdna3Instr} (h : instrKeeps live ins = true)
     {s : Nat} (h1 : 2 ≤ s) (h2 : s < 36) : instrWritesSgpr ins s = false := by
   simp only [instrKeeps, instrKeepsBase, Bool.and_eq_true, List.all_eq_true] at h
@@ -87,6 +91,7 @@ private theorem instrKeeps_sgpr {live : Bool} {ins : Cdna3Instr} (h : instrKeeps
   rw [show 2 + (s - 2) = s by omega] at this
   simpa using this
 
+omit [OpLean.Lang.HwFp] in
 private theorem instrKeeps_vgpr {live : Bool} {ins : Cdna3Instr} (h : instrKeeps live ins = true)
     {r : Nat} (hr : r = 0 ∨ (live = true ∧ 3 ≤ r ∧ r < 8)) : instrWritesVgpr ins r = false := by
   simp only [instrKeeps, instrKeepsBase, instrKeepsHoist, Bool.and_eq_true, List.all_eq_true,
@@ -228,6 +233,7 @@ private theorem fpOk_private {hk : HKernel} {NW : Nat}
     ({} : MTag).FpOk hk NW env (instrOp ins) S :=
   MTag.fpOk_default_of_empty _ _ (fun _ => instrFp_of_not_touchesMem ins _ h)
 
+omit [OpLean.Lang.HwFp] in
 private theorem isSliceWrite_eq {off : Nat} {ins : Cdna3Instr} (h : isSliceWrite off ins = true) :
     ∃ src, ins = .dsWrite .b128 3 src off := by
   unfold isSliceWrite at h
@@ -236,6 +242,7 @@ private theorem isSliceWrite_eq {off : Nat} {ins : Cdna3Instr} (h : isSliceWrite
     exact ⟨src, by rw [beq_iff_eq.mp h]⟩
   · exact absurd h Bool.false_ne_true
 
+omit [OpLean.Lang.HwFp] in
 private theorem isStageRead_eq {a₁ a₂ off : Nat} {ins : Cdna3Instr}
     (h : isStageRead a₁ a₂ off ins = true) :
     ∃ dst a, ins = .dsRead .b128 dst a off ∧ (a = a₁ ∨ a = a₂) := by
@@ -246,12 +253,14 @@ private theorem isStageRead_eq {a₁ a₂ off : Nat} {ins : Cdna3Instr}
     exact ⟨dst, a, by rw [h.2], h.1⟩
   · exact absurd h Bool.false_ne_true
 
+omit [OpLean.Lang.HwFp] in
 private theorem isGlobalLoad_eq {ins : Cdna3Instr} (h : isGlobalLoad ins = true) :
     ∃ w vd va sa o, ins = .globalLoad w vd va sa o := by
   cases ins with
   | globalLoad w vd va sa o => exact ⟨w, vd, va, sa, o, rfl⟩
   | _ => simp [isGlobalLoad] at h
 
+omit [OpLean.Lang.HwFp] in
 private theorem matSmemWriteOff_lt512 (l : Fin 32) (d : Nat) (hd : d < 4) :
     matSmemWriteOff l + 4 * d < 512 := by
   have := l.isLt
@@ -261,8 +270,10 @@ private theorem matSmemWriteOff_lt512 (l : Fin 32) (d : Nat) (hd : d < 4) :
       rcases Nat.mod_two_eq_zero_or_one (l.val / 2) with h2 | h2 <;> simp [h1, h2]
   omega
 
+omit [OpLean.Lang.HwFp] in
 private theorem two_pow_32 : (2 : Nat) ^ 32 = 4294967296 := rfl
 
+omit [OpLean.Lang.HwFp] in
 /-- The bytes written through the hoisted write pointer `v3` lie in the wave's slice. -/
 private theorem slice_addr {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat}

@@ -22,6 +22,8 @@ original statement from it.
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+variable [OpLean.Lang.HwFp]
+
 theorem expSumNorm32Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches expSumNorm32Fp32Rdna3HK ptrs u32s kernarg)
@@ -64,6 +66,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem expSumNorm64Wg2Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -110,6 +115,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem expSumNorm128Wg4Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches expSumNorm128Wg4Fp32Rdna3HK ptrs u32s kernarg)
@@ -154,6 +162,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem rmsVarNorm64Wg2Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -201,6 +212,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem rmsVarNorm128Wg4Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
@@ -251,6 +265,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem layerNormCore64Wg2Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches layerNormCore64Wg2Fp32Rdna3HK ptrs u32s kernarg)
@@ -300,6 +317,9 @@ end OpLean.High.Suite
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
 
+
+variable [OpLean.Lang.HwFp]
+
 theorem residualRmsVarNorm64Wg2Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches residualRmsVarNorm64Wg2Fp32Rdna3HK ptrs u32s kernarg)
@@ -348,6 +368,9 @@ end OpLean.High.Suite
 
 namespace OpLean.High.Suite
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite OpLean.High.Auto
+
+
+variable [OpLean.Lang.HwFp]
 
 theorem l2EnergyNorm256Wg8Fp32Rdna3_auto
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)

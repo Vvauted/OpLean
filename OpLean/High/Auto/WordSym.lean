@@ -38,6 +38,9 @@ open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Suite
 -- 1. Syntax: symbolic values, store log, abstract state
 -- ===========================================================================
 
+
+variable [OpLean.Lang.HwFp]
+
 /-- Lane-polymorphic symbolic word value of a tile register. -/
 inductive WE where
   /-- `loadTile` of tensor `tid` (element `wgX * ctaThreads + loopOff + lane`). -/
@@ -121,9 +124,11 @@ def symStep (wg : Bool) : HStmt → WState → Option WState
 -- 2. Generic lemmas on the abstract state
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 theorem lookupReg_cons (r k : Nat) (v : WE) (rest : List (Nat × WE)) :
     lookupReg ((r, v) :: rest) k = if r = k then some v else lookupReg rest k := rfl
 
+omit [OpLean.Lang.HwFp] in
 theorem lookupReg_mergeRegs (c : Nat) (re rt : List (Nat × WE)) (k : Nat) :
     lookupReg (mergeRegs c re rt) k =
       (lookupReg rt k).bind (fun vt => (lookupReg re k).map (WE.cond c vt)) := by
@@ -144,6 +149,7 @@ theorem lookupReg_mergeRegs (c : Nat) (re rt : List (Nat × WE)) (k : Nat) :
           · subst hrk; simp [hre]
           · simp [hrk]
 
+omit [OpLean.Lang.HwFp] in
 theorem lookupReg_mergeRegs_some {c : Nat} {re rt : List (Nat × WE)} {k : Nat} {v : WE}
     (h : lookupReg (mergeRegs c re rt) k = some v) :
     ∃ vt ve, lookupReg rt k = some vt ∧ lookupReg re k = some ve ∧ v = .cond c vt ve := by
@@ -171,6 +177,7 @@ structure WEnv where
 -- 4. Multi-wave adapter (`HWgExec`)
 -- ===========================================================================
 
+omit [OpLean.Lang.HwFp] in
 /-- Butterfly guard elimination: when the tree covers exactly the `n = 2^k` participating lanes,
 the zero-guard introduced by `WE.canonWg`/`WE.canonWave` is irrelevant. -/
 theorem butterflyTree_guard_elim (kind : HReduceKind) (f : Nat → BitVec 32) (k n t : Nat)
@@ -179,6 +186,7 @@ theorem butterflyTree_guard_elim (kind : HReduceKind) (f : Nat → BitVec 32) (k
   subst hn
   exact suiteButterflyTree_congr_lt kind _ f k (fun j hj => by simp [hj]) k (le_refl k) t ht
 
+omit [OpLean.Lang.HwFp] in
 theorem wl_lt {NW W : Nat} (w : Fin NW) (l : Fin W) : w.val * W + l.val < NW * W := by
   have h1 := w.isLt; have h2 := l.isLt
   calc w.val * W + l.val < w.val * W + W := by omega

@@ -35,11 +35,15 @@ namespace OpLean.High
 open OpLean.Lang
 open OpLean.AMDGPU
 
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem gemm128Ablation2x4Hoisted1Deep_asyncCheck :
     gemm128Ablation2x4Hoisted1DeepHK.asyncCheck 8 = true := by decide
 
+omit [OpLean.Lang.HwFp] in
 set_option maxRecDepth 16384 in
 set_option maxHeartbeats 32000000 in
 theorem multiWaveWmmaGemm128FastRdna3_asyncCheck :

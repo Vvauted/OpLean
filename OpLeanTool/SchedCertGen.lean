@@ -152,7 +152,7 @@ def certModule (modName id hkExpr : String) (fam : Fam) (hk : HKernel) : Except 
     s!"theorem {id}_inflightCheck : {id}_hk.inflightCheck 8 = true :=\n" ++
     s!"  HKernel.inflightCheck_of {id}_cfgAsync {id}_progWf {id}_wgpTail {id}_crossCheck\n\n" ++
     s!"/-- **In-flight end-to-end correctness of schedule candidate `{id}`** (via `{fam.thm}`). -/\n" ++
-    s!"theorem {id}_inflight_refines_hbm_bv\n" ++
+    s!"theorem {id}_inflight_refines_hbm_bv [HwFp]\n" ++
     "    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)\n" ++
     s!"    (hka : HKernelKernargMatches {id}_hk ptrs u32s kernarg)\n" ++
     "    (hbmInit : BitVec 64 → BitVec 32) (wgX wgY wgZ : Nat) (Amat BmatT : Nat → Nat → BitVec 16)\n" ++
