@@ -60,6 +60,8 @@ public import OpLean.Lang.WorkgroupSem
 public import OpLean.Lang.BarrierReduction
 public import OpLean.Lang.CompileSemSound
 public import OpLean.Lang.Verified
+public import OpLean.Lang.Cdna3NopEmit
+public import OpLean.Lang.VerifiedEncoded
 public import OpLean.Lang.Gfx11Emit
 public import OpLean.Lang.Syntax
 public import OpLean.Lang.SymbolicExec.Word
@@ -184,6 +186,7 @@ public import OpLean.Lang.DefUseCfg
 public import OpLean.Lang.DefUseInflight
 public import OpLean.High.EmittedProgress
 public import OpLean.High.InitFidelity
+public import OpLean.High.InflightNonVacuitySat
 public import OpLean.AMDGPU.CfgScoreboardR
 public import OpLean.Lang.InflightRelaxed
 public import OpLean.Language.Heap
@@ -194,6 +197,13 @@ public import OpLean.Compiler.Language.Realize
 public import OpLean.Examples.Language.FlagshipGpuPrograms
 public import OpLean.Llm.SpecFull
 public import OpLean.Grid.InflightGrid
+public import OpLean.Grid.GridSound
+public import OpLean.Grid.PtrProv
+public import OpLean.Grid.GridCatalog
+public import OpLean.Grid.GridGemm
+public import OpLean.Grid.GridLane
+public import OpLean.Grid.GridProvAll
+public import OpLean.Grid.Pipeline
 public import OpLean.Language.Ast
 public import OpLean.Compiler.Language.Compile
 public import OpLean.Examples.Language.CompiledGpuProgramsDefs

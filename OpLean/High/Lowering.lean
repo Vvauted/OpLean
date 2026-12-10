@@ -1586,9 +1586,10 @@ def compileToVerifiedKernel (hk : HKernel) (postSync : AbsScoreboard)
     (hReal : checkRealizableBool (lowerHKernel hk) hk.minWaves = true)
     (SpecProp : Prop) (specProof : SpecProp)
     (hEmit : gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk))) = true := by
-      decide +kernel) : VerifiedKernel :=
+      decide +kernel)
+    (hCdna3 : cdna3KernelEmitCheck (lowerHKernel hk) = true := by decide +kernel) : VerifiedKernel :=
   buildVerifiedKernel (lowerHKernel hk) hk.minWaves postSync hSync hLayout hAbi hReal SpecProp specProof
-    hEmit
+    hEmit hCdna3
 
 def tryCompileDiagnose (hk : HKernel) : Except (List LowLevelDiag) GKernel :=
   let gk := lowerHKernel hk

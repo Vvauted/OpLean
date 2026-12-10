@@ -46,9 +46,11 @@ variable [OpLean.Lang.HwFp]
 -- 1. Identity instructions
 -- ===========================================================================
 
-/-- Instructions inserted by the hazard pass: `s_waitcnt_depctr` and `v_nop`. -/
+/-- Identity instructions inserted by the hazard passes: `s_waitcnt_depctr` and `v_nop` (gfx1100,
+`gfx11FixHazards`) and `s_nop 0` (gfx942, `OpLean.Lang.cdna3FixNops`). All three have the identity
+semantics and an empty scoreboard footprint. -/
 def Cdna3Instr.isHzNop : Cdna3Instr → Bool
-  | .sWaitcntDepctr _ | .vNop => true
+  | .sWaitcntDepctr _ | .vNop | .sNop => true
   | _ => false
 
 def stripHzNops (l : List Cdna3Instr) : List Cdna3Instr := l.filter (fun i => !i.isHzNop)
@@ -479,7 +481,17 @@ def gfx11UserSgprPad (p : Cdna3Program) : Nat :=
 /-- Hardware launch state with `pad` reserved user SGPRs: identical to `abiInitBvWaveState`
 (which it equals for `pad = 0`) except that the workgroup ids are in `s[2 + pad …]` rather than
 `s[2 …]`. Like `abiInitBvWaveState`, it models the registers the CP leaves undefined (here the
-reserved user SGPRs `s[2 … 1 + pad]`) as zero. -/
+reserved user SGPRs `s[2 … 1 + pad]`) as zero.
+
+**Full-wave launch assumption (EXEC = all ones).** `BvWaveState W` has no EXEC mask: every one of
+the `W` lanes (`Fin W`, `v0 = lane id`) executes every instruction. The model therefore assumes that
+every wave is launched with all `W` lanes active, i.e. the workgroup size is a multiple of the wave
+size and the CP sets EXEC to all ones (no partially filled last wave). The state itself does not
+check this; it is enforced where launches are fixed: `OpLean.High.GKernel.launchOk NW W`
+(`OpLean/High/InflightGeneric.lean`, part of `GKernel.inflightCheck`) requires
+`wavefrontSize = W`, `NW * W = reqdWorkgroupSize.1` and `reqdWorkgroupSize.2 = (1, 1)`, and the
+emitted code object declares that exact `.reqd_workgroup_size` (`OpLeanTool.AmdgpuCoEmitter`), so a
+conforming dispatch launches `NW` full waves. -/
 def abiLaunchBvWaveState (pad W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) : BvWaveState W :=
   { abiInitBvWaveState W abi hbm kernarg wgX wgY wgZ with
@@ -494,7 +506,11 @@ def abiLaunchBvWaveState (pad W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → B
       else if abi.enableWgIdZ && s == baseZ then wgZ
       else 0#32 }
 
-/-- Workgroup launch state: every wave starts from `abiLaunchBvWaveState`'s SGPRs. -/
+/-- Workgroup launch state: every wave starts from `abiLaunchBvWaveState`'s SGPRs.
+
+Assumes a **full-wave launch**: `NW` waves of `W` active lanes each (EXEC = all ones in every wave;
+workgroup size `NW * W`, a multiple of the wave size). See `abiLaunchBvWaveState`; enforced for the
+in-flight theorems by `OpLean.High.GKernel.launchOk NW W` (required workgroup size `NW * W`). -/
 def abiLaunchBvWorkgroupState (pad NW W : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) : BvWorkgroupState NW W :=
   { abiInitBvWorkgroupState NW W abi hbm kernarg wgX wgY wgZ with

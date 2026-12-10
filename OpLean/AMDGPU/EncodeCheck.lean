@@ -177,7 +177,9 @@ def checkCdna3InstrCdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
       vdata.base < 256 && vaddr < 256 && srsrc < 128 && soffset < 256
   | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 && vaddr < 256 && saddr < 128
   | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 && vaddr < 256 && saddr < 128
-  | .sLoad _ sdst sbase offset => sdst < 102 && sbase < 102 && offset < 2 ^ 20
+  | .sLoad count sdst sbase offset =>
+      sdst < 102 && sbase < 102 && offset < 2 ^ 20 && decide (count = 1 ∨ count = 2 ∨ count = 4) &&
+      decide (sdst + count ≤ 102) && decide (sdst % count = 0) && decide (sbase % 2 = 0)
   | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
   | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 32768
@@ -331,9 +333,10 @@ theorem checkCdna3InstrCdna3OkBool_sound (tbl : List (Nat × Nat)) (pc : Nat) (i
   | globalLoad _ vdst vaddr saddr _ | globalStore _ vdst vaddr saddr _ =>
       simp only [checkCdna3InstrCdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
-  | sLoad _ sdst sbase offset =>
+  | sLoad count sdst sbase offset =>
       simp only [checkCdna3InstrCdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
-      exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩
+      obtain ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
+      exact ⟨none, _, rfl, ⟨h1, h2, h3, h4, h5, h6, h7⟩, rfl⟩
   | dsRead _ vdst addr_ offset | dsWrite _ vdst addr_ offset =>
       simp only [checkCdna3InstrCdna3OkBool, Bool.and_eq_true, decide_eq_true_eq] at h
       exact ⟨none, _, rfl, ⟨h.1.1, h.1.2, h.2⟩, rfl⟩

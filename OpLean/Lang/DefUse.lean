@@ -431,7 +431,14 @@ def AbiInitAgree {NW W : Nat} (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
 
 /-- Workgroup state `st` agrees on all hardware-defined padded launch inputs with
 `abiLaunchBvWorkgroupState` (allowing arbitrary per-wave/per-lane junk in reserved padding SGPRs
-`s[2 .. 1+pad]`, all `s[16…]`, all `v[r ≥ 1]`, all `a[r]`, and `scc`). -/
+`s[2 .. 1+pad]`, all `s[16…]`, all `v[r ≥ 1]`, all `a[r]`, and `scc`).
+
+**Full-wave launch assumption.** The workgroup state has `NW` waves of exactly `W` lanes and no EXEC
+mask, so this predicate (like `abiLaunchBvWorkgroupState`) assumes every wave is launched with all
+`W` lanes active (EXEC = all ones; workgroup size `NW * W`, a multiple of the wave size). Enforced
+for the in-flight theorems by `OpLean.High.GKernel.launchOk NW W` (`wavefrontSize = W`,
+`NW * W = reqdWorkgroupSize.1`, `reqdWorkgroupSize.2 = (1, 1)`), with the same
+`.reqd_workgroup_size` declared in the emitted code object. -/
 def AbiLaunchAgree {NW W : Nat} (pad : Nat) (abi : GAbiConfig) (hbm : BitVec 64 → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) (st : BvWorkgroupState NW W) : Prop :=
   LaunchAgree pad abi st (abiLaunchBvWorkgroupState pad NW W abi hbm kernarg wgX wgY wgZ)
@@ -454,7 +461,8 @@ def abiLaunchBvWorkgroupStateLds (pad NW W : Nat) (abi : GAbiConfig)
   { abiLaunchBvWorkgroupState pad NW W abi hbm kernarg wgX wgY wgZ with lds := ldsInit }
 
 /-- Hardware-faithful launch predicate with arbitrary `ldsInit` AND arbitrary non-ABI register and
-`scc` junk. -/
+`scc` junk. Same **full-wave launch assumption** as `AbiLaunchAgree` (all `W` lanes of each of the
+`NW` waves active, EXEC = all ones; enforced by `OpLean.High.GKernel.launchOk NW W`). -/
 def AbiLaunchAgreeLds {NW W : Nat} (pad : Nat) (abi : GAbiConfig)
     (hbm : BitVec 64 → BitVec 32) (ldsInit : Nat → BitVec 32)
     (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) (st : BvWorkgroupState NW W) : Prop :=

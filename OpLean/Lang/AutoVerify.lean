@@ -991,7 +991,8 @@ def buildVerifiedKernel (k : GKernel) (minWaves : Nat) (postSync : AbsScoreboard
     (hAbi : checkAbiValidBool k = true)
     (hReal : checkRealizableBool k minWaves = true)
     (SpecProp : Prop) (specProof : SpecProp)
-    (hEmit : gfx11EmitCheck (elideFallthrough (compileKernel k)) = true := by decide +kernel) :
+    (hEmit : gfx11EmitCheck (elideFallthrough (compileKernel k)) = true := by decide +kernel)
+    (hCdna3 : cdna3KernelEmitCheck k = true := by decide +kernel) :
     VerifiedKernel where
   kernel := k
   postSync := postSync
@@ -1005,5 +1006,6 @@ def buildVerifiedKernel (k : GKernel) (minWaves : Nat) (postSync : AbsScoreboard
   SpecProp := SpecProp
   specProof := specProof
   emitProof := hEmit
+  cdna3Proof := hCdna3
 
 end OpLean.Lang

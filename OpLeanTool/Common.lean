@@ -5,6 +5,7 @@ Released under Apache 2.0 license.
 
 import Lean.Data.Json
 import OpLean.AMDGPU.Cdna3DecodeCore
+import OpLeanTool.ProcWrap
 
 namespace OpLeanTool
 
@@ -294,7 +295,7 @@ def runLeanCertWithEnv (certPath repoRoot : System.FilePath)
       pure (cwd / certPath)
   match cachedEnv? with
   | some (leanBin, leanPath) =>
-      let out ← IO.Process.output {
+      let out ← wrappedOutput {
         cmd := leanBin
         args := #[absCert.toString]
         cwd := some repoRoot
@@ -308,13 +309,13 @@ def runLeanCertWithEnv (certPath repoRoot : System.FilePath)
       let lakeCmd ← resolveLakeCmd
       let out ←
         if useDirect then
-          IO.Process.output {
+          wrappedOutput {
             cmd := "lean"
             args := #[absCert.toString]
             cwd := some repoRoot
           }
         else
-          IO.Process.output {
+          wrappedOutput {
             cmd := lakeCmd
             args := #["env", "lean", absCert.toString]
             cwd := some repoRoot

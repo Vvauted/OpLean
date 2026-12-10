@@ -20,6 +20,7 @@ import OpLean.Examples.TiledWmmaGemmRdna3
 import OpLean.Examples.IndustrialWmmaGemmRdna3
 import OpLean.Examples.SwizzledTransposeMultiWaveRdna3
 import OpLean.Examples.FusedFmaReduceRdna3
+import OpLean.Lang.VerifiedEncoded
 import OpLeanTool.Common
 import OpLeanTool.Sha256
 import OpLeanTool.AmdgpuCoEmitter
@@ -62,16 +63,26 @@ def verifiedCatalog : List (String × VerifiedKernel) :=
   ]
 
 /-- Proof-gated emission: consumes a `VerifiedKernel`, anchors its machine-checked proofs,
-and emits a round-trip verified AMDGPU ELF64 `.co` binary to `outPath`. -/
+and emits a round-trip verified AMDGPU ELF64 `.co` binary of `vk.encoded` to `outPath`
+(`vk.emitted` on gfx1100; `vk.emitted` plus the CDNA3 `s_nop` wait states otherwise). -/
 def emitVerifiedKernel (vk : VerifiedKernel) (isaPath outPath : System.FilePath) :
     IO CoEmitReport := do
-  let _hSafe := vk.emitted_cfgSafe
-  let _hReg := vk.emitted_cfgRegSafe
-  let _hHz := vk.emitted_gfx11HazardSafe
+  let _hSafe := vk.encoded_cfgSafe
+  let _hReg := vk.encoded_cfgRegSafe
+  let _hHz := vk.encoded_gfx11HazardSafe
+  let _hNop := vk.encoded_cdna3NopSafe
+  let _hEnc := vk.encoded_encode_ok
   let _hAbi := vk.abiProof
   let _hZeroSpill := vk.emitted_zeroSpill
   let _hLds := vk.emitted_ldsFit
-  emitAndVerifyCo vk.emitted isaPath outPath
+  emitAndVerifyCo vk.encoded isaPath outPath
+
+/-- Architecture-correct name of the hazard certificate of the encoded program: `Gfx11HazardSafe`
+(gfx1100, `VerifiedKernel.encoded_gfx11HazardSafe`) or `Cdna3NopSafe` (every other target, encoded
+with the CDNA3 tables, `VerifiedKernel.encoded_cdna3NopSafe`). -/
+def hazardProofLabel (vk : VerifiedKernel) : String :=
+  if vk.kernel.arch == "gfx1100" then "Gfx11HazardSafe" else "Cdna3NopSafe"
+
 
 private def expectEq (actual expected : Nat) (msg : String) : IO Unit := do
   if actual != expected then
@@ -493,7 +504,7 @@ private def printReport (slug : String) (vk : VerifiedKernel) (rep : CoEmitRepor
   IO.println s!"  arch={rep.arch}, bytes={rep.bytesWritten}, instrs={rep.emittedInstrs} (decoded={rep.decodedInstrs}, decode={decPct}%, mnemonics_match={rep.mnemonicsMatch}, vendor_bytes_match={rep.vendorBytesMatch})"
   IO.println s!"  vgpr={rep.vgprCount}, agpr={rep.agprCount}, sgpr={rep.sgprCount}, lds={rep.ldsBytes}B, scratch={rep.scratchBytes}B, min_waves={vk.minWaves}"
   IO.println s!"  kernarg={rep.kernargBytes}B (args={rep.kernargArgCount}), rsrc2=0x{toHex rep.rsrc2}, props=0x{toHex rep.kernelCodeProperties}"
-  IO.println s!"  proof=CfgSafe+CfgRegSafe+Gfx11HazardSafe+ABIValid+ZeroSpill+LdsFit+CostBound+Spec"
+  IO.println s!"  proof=CfgSafe+CfgRegSafe+{hazardProofLabel vk}+ABIValid+ZeroSpill+LdsFit+CostBound+Spec"
 
 private def mkManifestEntry (slug : String) (vk : VerifiedKernel) (rep : CoEmitReport) :
     IO Lean.Json := do
@@ -529,7 +540,7 @@ private def mkManifestEntry (slug : String) (vk : VerifiedKernel) (rep : CoEmitR
     ("proofs", Lean.Json.arr #[
       Lean.Json.str "CfgSafe",
       Lean.Json.str "CfgRegSafe",
-      Lean.Json.str "Gfx11HazardSafe",
+      Lean.Json.str (hazardProofLabel vk),
       Lean.Json.str "ABIValid",
       Lean.Json.str "ZeroSpill",
       Lean.Json.str "LdsFit",

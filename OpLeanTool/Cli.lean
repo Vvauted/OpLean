@@ -32,6 +32,7 @@ import OpLean.High.SuiteTailCond
 import OpLean.High.SuiteMultiWave
 import OpLean.High.MultiWaveGemmScaleDefs
 import OpLean.Llm.Verified
+import OpLean.Lang.VerifiedEncoded
 
 namespace OpLeanTool
 
@@ -631,7 +632,7 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       if !(← emitBin.pathExists) then
         eprintln s!"[emit-co] ERROR: proof-gated emitter binary not built ({emitBin}). Run `lake build oplean_emit` first."
         return 2
-      let out ← IO.Process.output {
+      let out ← wrappedOutput {
         cmd := emitBin.toString
         args := rest.toArray
         cwd := some repoRoot
@@ -764,7 +765,7 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
             let outPath := System.FilePath.mk outStr
             if let some par := outPath.parent then IO.FS.createDirAll par
             let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
-            let rep ← emitAndVerifyCo vk.emitted isaPath outPath
+            let rep ← emitAndVerifyCo vk.encoded isaPath outPath
             emittedPath := outPath.toString
             decodeRate := rep.decodeRate
           let t1 ← IO.monoNanosNow
@@ -816,9 +817,11 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
             if hk.arch == "gfx1100" then repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
             else repoRoot / "specs" / "amdgpu" / "cdna3_isa_table.json"
           try
-            let _hHz := vk.emitted_gfx11HazardSafe
-            let rep ← emitAndVerifyCo vk.emitted isaPath outPath
-            IO.println s!"[emit-high-co] {name} ({hk.arch}) -> {outPath} (decodeRate={rep.decodeRate}, scratchBytes={rep.scratchBytes})"
+            let _hHz := vk.encoded_gfx11HazardSafe
+            let _hNop := vk.encoded_cdna3NopSafe
+            let rep ← emitAndVerifyCo vk.encoded isaPath outPath
+            let hzLabel := if vk.kernel.arch == "gfx1100" then "Gfx11HazardSafe" else "Cdna3NopSafe"
+            IO.println s!"[emit-high-co] {name} ({hk.arch}) -> {outPath} (decodeRate={rep.decodeRate}, scratchBytes={rep.scratchBytes}, hazard={hzLabel})"
             return 0
           catch err =>
             eprintln s!"[emit-high-co] ERROR: {err}"
