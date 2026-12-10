@@ -353,7 +353,8 @@ theorem elab_correct [HwFp] (p : Prog) (hk : HKernel) (he : p.elab = some hk) (h
     ∃ st t, blockRun hwModel p L bx by_ = some st ∧
       hk.body.run hk p.waves (TState.init hk p.waves hbm0 ptrs u32s bx by_ wgZ) = some t ∧
       (∀ b n w, st.out b n = some w → t.hbm (addr4 ptrs b n) = w) ∧
-      (∀ a, (∀ b n, st.out b n ≠ none → addr4 ptrs b n ≠ a) → t.hbm a = hbm0 a) := by
+      (∀ a, (∀ b n, st.out b n ≠ none → addr4 ptrs b n ≠ a) → t.hbm a = hbm0 a) ∧
+      (∀ b n, st.out b n ≠ none → (∃ B, p.bufs[b]? = some B ∧ B.role = .output ∧ B.dt = .f32) ∧ n < sz b) := by
   obtain ⟨c, body, hc, hb, rfl⟩ := elab_inv he
   have hok := mkCtx_ok hc
   rw [← mkCtx_lins hc] at hI
@@ -370,7 +371,8 @@ theorem elab_correct [HwFp] (p : Prog) (hk : HKernel) (he : p.elab = some hk) (h
       frame := fun _ _ => rfl }
   obtain ⟨m', e', hR', -⟩ := sim hok hI (c.kernel p p.body.nScalars body) p.body.nScalars rfl rfl
     p.body [] body BState.init st t0.toMat hb hst hR0
-  refine ⟨st, t0.ofMat m', hst, ?_, fun b n w hw => hR'.out b n w hw, fun a ha => hR'.frame a ha⟩
+  refine ⟨st, t0.ofMat m', hst, ?_, fun b n w hw => hR'.out b n w hw, fun a ha => hR'.frame a ha,
+    fun b n hn => hR'.outOk b n hn⟩
   show HStmt.run _ p.waves (.parGrid p.name [.param "GX", .param "GY"] p.waves body) t0 = _
   simp only [HStmt.run]
   rw [run_eq_wgEval' _ p.waves hok.waves body (elabS_frag p.body [] body hb) t0, e']

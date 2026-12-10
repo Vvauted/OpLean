@@ -72,7 +72,7 @@ theorem gemm128_elab_spec (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck = t
   have hW := gemm128_wellTyped epi htc
   have hgx : (gemm128 epi).gridX.eval L.P = L.P 1 := by simp [gemm128, lin_param_eval]
   have hgy : (gemm128 epi).gridY.eval L.P = L.P 0 := by simp [gemm128, lin_param_eval]
-  obtain ⟨st, t, hst, ht, hout, hfr⟩ := elab_correct (gemm128 epi) hk he hW L
+  obtain ⟨st, t, hst, ht, hout, hfr, -⟩ := elab_correct (gemm128 epi) hk he hW L
     (launchPre_of_noFacts _ rfl rfl L) bx by_ (by rw [hgx]; exact hbx) (by rw [hgy]; exact hby)
     sz hbm0 ptrs u32s hI wgZ
   obtain ⟨st', hst', hval, hdom⟩ := gemm128_block_spec epi L A Bt hA hB bx by_ hbx hby
