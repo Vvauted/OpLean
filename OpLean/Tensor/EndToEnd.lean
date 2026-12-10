@@ -7,6 +7,7 @@ module
 
 public import OpLean.Tensor.LangReal
 public import OpLean.Numerics.NormErrSimple
+public import OpLean.Numerics.SoftmaxErrSimple
 
 /-!
 # End to end: the emitted binary's output is within ε of the real-number specification
@@ -26,7 +27,10 @@ a finite float whose real value is within the stated bound of the real-number se
 * `rmsVarNorm128Wg4Fp32Rdna3_endToEnd` (relative `2^-18` + underflow term, documented `rcp`
   accuracy), `rmsVarNorm64Wg2Fp32Rdna3_endToEnd`, `l2EnergyNorm256Wg8Fp32Rdna3_endToEnd`
   (relative `2^-19`);
-* `wg4WaveBiasReluFp32Rdna3_endToEnd`, `wg8WaveAxpyFp32Rdna3_endToEnd` (one rounding).
+* `wg4WaveBiasReluFp32Rdna3_endToEnd`, `wg8WaveAxpyFp32Rdna3_endToEnd` (one rounding);
+* `expSumNorm{32,64Wg2,128Wg4}…_endToEnd`: softmax with shift, relative `3·λ + 2^-19` (`λ` the
+  exp-leaf relative error, which grows with the logit spread `A`) plus `2^-125`, under the
+  `exp2` / `rcp` accuracy hypotheses, when the shift dominates each row and is attained.
 -/
 
 @[expose] public section
@@ -578,5 +582,127 @@ theorem wg8WaveAxpyFp32Rdna3_endToEnd (gx : Nat) (ptrs : Nat → BitVec 64)
   rw [hT r c hr hc]
   obtain ⟨h1, h2, h3⟩ := hFin r c hr hc
   exact f32Fma_roundsTo _ _ _ h1 h2 h3 (hRange r c hr hc)
+
+-- ===========================================================================
+-- Softmax with shift
+-- ===========================================================================
+
+omit [hw : HwFp] in
+theorem softmaxShift_evalR_eq (k : Nat) (X Y : MatF32) (i j : Nat) :
+    TOp.evalR (.softmaxShift k) [decodeF32 X, decodeF32 Y] i j =
+      (2 : ℝ) ^ (f32Val (X i j) - f32Val (Y i j)) / softmaxDen (X i) (Y i) k := rfl
+
+/-- **End to end for `expSumNorm32Fp32Rdna3`** (row softmax with shift over rows of 32): every output element is
+a finite float within relative `3·λ + 2^-19` (plus `2^-125`) of the real softmax
+`2^(x - y) / Σ 2^(x - y)`, under `Exp2Acc` / `RcpAcc`, when the shift dominates each row
+(`x ≤ y`, attained) with spread at most `A`. -/
+theorem expSumNorm32Fp32Rdna3_endToEnd (gx : Nat) (ptrs : Nat → BitVec 64)
+    (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches expSumNorm32Fp32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X Y : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 32) X)
+    (hY : HoldsF32 hbm₀ (laneView (ptrs 1) gx 32) Y)
+    (hB : 4 * (gx * 32) < 2 ^ 32)
+    (hsep : WindowsSeparated ⟨[(4, 0), (6, 8)], [(8, 16)], 16⟩ kernarg 0)
+    {εe ηe εr : ℝ} (hE : Exp2Acc hw εe ηe) (hR : RcpAcc hw εr) (hεr : εr ≤ docRcpEps)
+    (hηe : ηe ≤ 1 / 2 ^ 126) (A : ℝ) (hlam : expLeafRel εe A ≤ 1 / 2 ^ 8)
+    (hFin : ∀ r j, r < gx → j < 32 → f32Fin (X r j) ∧ f32Fin (Y r j))
+    (hneg : ∀ r j, r < gx → j < 32 → f32Val (X r j) ≤ f32Val (Y r j))
+    (hA : ∀ r j, r < gx → j < 32 → f32Val (Y r j) - f32Val (X r j) ≤ A)
+    (hmax : ∀ r, r < gx → ∃ j₀, j₀ < 32 ∧ f32Val (X r j₀) = f32Val (Y r j₀))
+    {gsF : InflightGridState gx 1 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec expSumNorm32Fp32Rdna3Verified.emitted
+      (gridInit (vkLaunch expSumNorm32Fp32Rdna3Verified 1 kernarg wg1D) hbm₀) gsF) :
+    (∀ r c, r < gx → c < 32 →
+      let out := readF32 gsF.hbm (laneView (ptrs 2) gx 32) r c
+      let p := TOp.evalR (.softmaxShift 5) [decodeF32 X, decodeF32 Y] r c
+      f32Fin out ∧ |f32Val out - p| ≤ (3 * expLeafRel εe A + 1 / 2 ^ 19) * p + 1 / 2 ^ 125) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 2) gx 32) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hT, hF⟩ := expSumNorm32Fp32Rdna3_tensor_sound gx ptrs u32s kernarg hka hbm₀ X Y
+    hX hY hB hsep hC hExec
+  refine ⟨fun r c hr hc => ?_, hF⟩
+  simp only
+  rw [hT r c hr hc, softmaxShift_evalR_eq]
+  obtain ⟨j₀, hj₀, he⟩ := hmax r hr
+  exact softmax_err_simple hE hR hεr hηe (X r) (Y r) 5 (by norm_num) A
+    (fun j hj => (hFin r j hr (by simpa using hj)).1) (fun j hj => (hFin r j hr (by simpa using hj)).2)
+    (fun j hj => hneg r j hr (by simpa using hj)) (fun j hj => hA r j hr (by simpa using hj))
+    ⟨j₀, by simpa using hj₀, he⟩ hlam c (by simpa using hc)
+
+/-- **End to end for `expSumNorm64Wg2Fp32Rdna3`** (row softmax with shift over rows of 64): every output element is
+a finite float within relative `3·λ + 2^-19` (plus `2^-125`) of the real softmax
+`2^(x - y) / Σ 2^(x - y)`, under `Exp2Acc` / `RcpAcc`, when the shift dominates each row
+(`x ≤ y`, attained) with spread at most `A`. -/
+theorem expSumNorm64Wg2Fp32Rdna3_endToEnd (gx : Nat) (ptrs : Nat → BitVec 64)
+    (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches expSumNorm64Wg2Fp32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X Y : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 64) X)
+    (hY : HoldsF32 hbm₀ (laneView (ptrs 1) gx 64) Y)
+    (hB : 4 * (gx * 64) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated expSumNorm64Wg2Fp32Rdna3HK 2 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0), (6, 8)], [(8, 16)], 16⟩ kernarg 0)
+    {εe ηe εr : ℝ} (hE : Exp2Acc hw εe ηe) (hR : RcpAcc hw εr) (hεr : εr ≤ docRcpEps)
+    (hηe : ηe ≤ 1 / 2 ^ 126) (A : ℝ) (hlam : expLeafRel εe A ≤ 1 / 2 ^ 8)
+    (hFin : ∀ r j, r < gx → j < 64 → f32Fin (X r j) ∧ f32Fin (Y r j))
+    (hneg : ∀ r j, r < gx → j < 64 → f32Val (X r j) ≤ f32Val (Y r j))
+    (hA : ∀ r j, r < gx → j < 64 → f32Val (Y r j) - f32Val (X r j) ≤ A)
+    (hmax : ∀ r, r < gx → ∃ j₀, j₀ < 64 ∧ f32Val (X r j₀) = f32Val (Y r j₀))
+    {gsF : InflightGridState gx 2 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec expSumNorm64Wg2Fp32Rdna3Verified.emitted
+      (gridInit (vkLaunch expSumNorm64Wg2Fp32Rdna3Verified 2 kernarg wg1D) hbm₀) gsF) :
+    (∀ r c, r < gx → c < 64 →
+      let out := readF32 gsF.hbm (laneView (ptrs 2) gx 64) r c
+      let p := TOp.evalR (.softmaxShift 6) [decodeF32 X, decodeF32 Y] r c
+      f32Fin out ∧ |f32Val out - p| ≤ (3 * expLeafRel εe A + 1 / 2 ^ 19) * p + 1 / 2 ^ 125) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 2) gx 64) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hT, hF⟩ := expSumNorm64Wg2Fp32Rdna3_tensor_sound gx ptrs u32s kernarg hka hbm₀ X Y
+    hX hY hB hSep hsep hC hExec
+  refine ⟨fun r c hr hc => ?_, hF⟩
+  simp only
+  rw [hT r c hr hc, softmaxShift_evalR_eq]
+  obtain ⟨j₀, hj₀, he⟩ := hmax r hr
+  exact softmax_err_simple hE hR hεr hηe (X r) (Y r) 6 (by norm_num) A
+    (fun j hj => (hFin r j hr (by simpa using hj)).1) (fun j hj => (hFin r j hr (by simpa using hj)).2)
+    (fun j hj => hneg r j hr (by simpa using hj)) (fun j hj => hA r j hr (by simpa using hj))
+    ⟨j₀, by simpa using hj₀, he⟩ hlam c (by simpa using hc)
+
+/-- **End to end for `expSumNorm128Wg4Fp32Rdna3`** (row softmax with shift over rows of 128): every output element is
+a finite float within relative `3·λ + 2^-19` (plus `2^-125`) of the real softmax
+`2^(x - y) / Σ 2^(x - y)`, under `Exp2Acc` / `RcpAcc`, when the shift dominates each row
+(`x ≤ y`, attained) with spread at most `A`. -/
+theorem expSumNorm128Wg4Fp32Rdna3_endToEnd (gx : Nat) (ptrs : Nat → BitVec 64)
+    (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
+    (hka : HKernelKernargMatches expSumNorm128Wg4Fp32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X Y : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 128) X)
+    (hY : HoldsF32 hbm₀ (laneView (ptrs 1) gx 128) Y)
+    (hB : 4 * (gx * 128) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated expSumNorm128Wg4Fp32Rdna3HK 4 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0), (6, 8)], [(8, 16)], 16⟩ kernarg 0)
+    {εe ηe εr : ℝ} (hE : Exp2Acc hw εe ηe) (hR : RcpAcc hw εr) (hεr : εr ≤ docRcpEps)
+    (hηe : ηe ≤ 1 / 2 ^ 126) (A : ℝ) (hlam : expLeafRel εe A ≤ 1 / 2 ^ 8)
+    (hFin : ∀ r j, r < gx → j < 128 → f32Fin (X r j) ∧ f32Fin (Y r j))
+    (hneg : ∀ r j, r < gx → j < 128 → f32Val (X r j) ≤ f32Val (Y r j))
+    (hA : ∀ r j, r < gx → j < 128 → f32Val (Y r j) - f32Val (X r j) ≤ A)
+    (hmax : ∀ r, r < gx → ∃ j₀, j₀ < 128 ∧ f32Val (X r j₀) = f32Val (Y r j₀))
+    {gsF : InflightGridState gx 4 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec expSumNorm128Wg4Fp32Rdna3Verified.emitted
+      (gridInit (vkLaunch expSumNorm128Wg4Fp32Rdna3Verified 4 kernarg wg1D) hbm₀) gsF) :
+    (∀ r c, r < gx → c < 128 →
+      let out := readF32 gsF.hbm (laneView (ptrs 2) gx 128) r c
+      let p := TOp.evalR (.softmaxShift 7) [decodeF32 X, decodeF32 Y] r c
+      f32Fin out ∧ |f32Val out - p| ≤ (3 * expLeafRel εe A + 1 / 2 ^ 19) * p + 1 / 2 ^ 125) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 2) gx 128) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hT, hF⟩ := expSumNorm128Wg4Fp32Rdna3_tensor_sound gx ptrs u32s kernarg hka hbm₀ X Y
+    hX hY hB hSep hsep hC hExec
+  refine ⟨fun r c hr hc => ?_, hF⟩
+  simp only
+  rw [hT r c hr hc, softmaxShift_evalR_eq]
+  obtain ⟨j₀, hj₀, he⟩ := hmax r hr
+  exact softmax_err_simple hE hR hεr hηe (X r) (Y r) 7 (by norm_num) A
+    (fun j hj => (hFin r j hr (by simpa using hj)).1) (fun j hj => (hFin r j hr (by simpa using hj)).2)
+    (fun j hj => hneg r j hr (by simpa using hj)) (fun j hj => hA r j hr (by simpa using hj))
+    ⟨j₀, by simpa using hj₀, he⟩ hlam c (by simpa using hc)
 
 end OpLean.Tensor
