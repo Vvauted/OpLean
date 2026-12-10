@@ -1214,3 +1214,6 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Compiler.Language.gemm1Deep_inflightSound
 #print axioms OpLean.Compiler.Language.mkFastGemm128_storeSites_of_epTransform
 #print axioms OpLean.Compiler.Language.gemmFast_execWP
+#print axioms OpLean.Examples.Language.catalog_defUseOk
+#print axioms OpLean.Examples.Language.unifiedCatalog_covered
+#print axioms OpLean.Examples.Language.unifiedCatalog_sound
