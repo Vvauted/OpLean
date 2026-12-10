@@ -6,6 +6,7 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.Tile.Examples
+public import OpLean.Tile.Totality
 public import OpLean.Tensor.Spec
 
 /-!
@@ -188,5 +189,25 @@ theorem gemm128_relu_block_spec (L : Launch) (A Bt : Tensor.MatBf16)
           some (Tensor.gemm .relu A Bt (2 * L.P 2) (128 * by_ + r) (128 * bx + c)) := by
   obtain ⟨st, h, hv, -⟩ := gemm128_block_spec .relu L A Bt hA hB bx by_ hbx hby
   exact ⟨st, h, fun r c hr hc => by rw [hv r c hr hc]; rfl⟩
+
+
+/-! ## D2 on the validation programs: their grid semantics is defined under every launch -/
+
+omit [HwFp] in
+theorem launchPre_of_noFacts (p : Prog) (hf : p.facts = []) (hg : p.gathers = []) (L : Launch) :
+    LaunchPre p L :=
+  ⟨(fun f h => by rw [hf] at h; cases h), (fun g h => by rw [hg] at h; cases h)⟩
+
+theorem gemm128_relu_gridDefined (L : Launch) : GridDefined hwModel (gemm128 .relu) L :=
+  grid_defined_hw _ L ((Prog.typeCheck_iff _).1 gemm128_relu_typeCheck) (launchPre_of_noFacts _ rfl rfl L)
+
+theorem rmsNorm256_gridDefined (L : Launch) : GridDefined hwModel rmsNorm256 L :=
+  grid_defined_hw _ L ((Prog.typeCheck_iff _).1 rmsNorm256_typeCheck) (launchPre_of_noFacts _ rfl rfl L)
+
+theorem softmax256_gridDefined (L : Launch) : GridDefined hwModel softmax256 L :=
+  grid_defined_hw _ L ((Prog.typeCheck_iff _).1 softmax256_typeCheck) (launchPre_of_noFacts _ rfl rfl L)
+
+theorem flashAttn2_gridDefined (L : Launch) : GridDefined hwModel flashAttn2 L :=
+  grid_defined_hw _ L ((Prog.typeCheck_iff _).1 flashAttn2_typeCheck) (launchPre_of_noFacts _ rfl rfl L)
 
 end OpLean.TileLang

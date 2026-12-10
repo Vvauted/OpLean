@@ -12,6 +12,13 @@ public import OpLean.Sync.HopperCfg
 public import OpLean.Tile.TritonSem
 public import OpLean.Tile.HighLevelSem
 public import OpLean.Tile.WordComplete
+public import OpLean.Tile.Affine
+public import OpLean.Tile.Syntax
+public import OpLean.Tile.Semantics
+public import OpLean.Tile.Typing
+public import OpLean.Tile.Examples
+public import OpLean.Tile.GemmSpec
+public import OpLean.Tile.Totality
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
