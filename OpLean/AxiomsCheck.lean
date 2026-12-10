@@ -1470,3 +1470,13 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Compiler.IR.run_complete_wg
 #print axioms OpLean.Compiler.IR.tileWg_spec_of_irSpec
 #print axioms OpLean.Compiler.IR.tileWg_inflightSound_via_IR
+
+-- Tile language (branch tilecore)
+#print axioms OpLean.Language.compileWordExpr_next
+#print axioms OpLean.Language.compileWordExpr_wfRef
+#print axioms OpLean.Language.compileWordAst_prologue
+#print axioms OpLean.Language.laneAsyncCheck_of_wellFormed
+#print axioms OpLean.Language.launchOk_of_wellFormed
+#print axioms OpLean.Language.inflightCheck_iff_of_wellFormed
+#print axioms OpLean.Language.wellFormed_pow
+#print axioms OpLean.Language.compileWordAst_sound_of_wellFormed
