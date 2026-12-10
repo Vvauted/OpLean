@@ -96,11 +96,14 @@ inductive Own where
   | tile (ax : Axis) (size : Nat)
   deriving Repr, DecidableEq, Inhabited
 
-/-- A logical 2-D view of buffer `buf`: element `(i, j)` (for `i < rows`, `j < cols`) is element
-`off + i·rs + j·cs` of the buffer. -/
+/-- A logical 2-D view of buffer `buf`: for block `(bx, by)`, element `(i, j)` (for `i < rows`,
+`j < cols`) is element `off + bx·bxs + by·bys + i·rs + j·cs` of the buffer (`bxs`/`bys`: per-block
+base strides, e.g. the head stride of multi-head attention; `0` for a shared view). -/
 structure GView where
   buf : Nat
   off : Lin := []
+  bxs : Lin := []
+  bys : Lin := []
   rows : Lin
   cols : Lin
   rs : Lin

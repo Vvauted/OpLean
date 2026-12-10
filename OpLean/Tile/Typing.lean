@@ -48,7 +48,7 @@ def OptP {α : Type} (o : Option α) (P : α → Prop) : Prop :=
   | none => False
 
 instance {α : Type} (o : Option α) (P : α → Prop) [∀ a, Decidable (P a)] : Decidable (OptP o P) := by
-  cases o <;> unfold OptP <;> infer_instance
+  cases o <;> dsimp only [OptP] <;> infer_instance
 
 theorem OptP.elim {α : Type} {o : Option α} {P : α → Prop} (h : OptP o P) : ∃ a, o = some a ∧ P a := by
   cases o with
@@ -71,7 +71,7 @@ def LeF (facts : List (Lin × Lin)) (a b : Lin) : Prop :=
   Lin.Le a b ∨ ∃ f ∈ facts, Lin.Le a f.1 ∧ Lin.Le f.2 b
 
 instance (facts : List (Lin × Lin)) (a b : Lin) : Decidable (LeF facts a b) := by
-  unfold LeF; infer_instance
+  dsimp only [LeF]; infer_instance
 
 theorem LeF.eval_le {facts : List (Lin × Lin)} {a b : Lin} (h : LeF facts a b) {P : Nat → Nat}
     (hf : ∀ f ∈ facts, f.1.eval P ≤ f.2.eval P) : a.eval P ≤ b.eval P := by
@@ -86,7 +86,7 @@ def InDim (p : Prog) (σ : Scope) (e : AExpr) (ext : Nat) (d : Lin) : Prop :=
     LeF p.facts (Lin.add h (Lin.const ext)) (Lin.add d (Lin.const e.slack))
 
 instance (p : Prog) (σ : Scope) (e : AExpr) (ext : Nat) (d : Lin) : Decidable (InDim p σ e ext d) := by
-  unfold InDim; infer_instance
+  dsimp only [InDim]; infer_instance
 
 theorem InDim.bound {p : Prog} {σ : Scope} {e : AExpr} {ext : Nat} {d : Lin} (h : InDim p σ e ext d)
     {P : Nat → Nat} (hf : ∀ f ∈ p.facts, f.1.eval P ≤ f.2.eval P) {bx by_ : Nat} {I : Nat → Nat}
@@ -108,7 +108,7 @@ def OwnOk (p : Prog) (σ : Scope) (o : Own) (e : AExpr) (ext : Nat) : Prop :=
   | .tile .y T => e.cy = T ∧ e.cx = 0 ∧ InDim p σ { e with cy := 0 } ext (Lin.const T)
 
 instance (p : Prog) (σ : Scope) (o : Own) (e : AExpr) (ext : Nat) : Decidable (OwnOk p σ o e ext) := by
-  unfold OwnOk; split <;> infer_instance
+  rcases o with _ | ⟨_ | _, T⟩ <;> dsimp only [OwnOk] <;> infer_instance
 
 /-- Implemented dtype conversions (extension point). -/
 def CvtOk (s d : DType) : Prop := s = d ∨ (s = .bf16 ∧ d = .f32) ∨ (s = .f32 ∧ d = .bf16)
@@ -116,13 +116,13 @@ def CvtOk (s d : DType) : Prop := s = d ∨ (s = .bf16 ∧ d = .f32) ∨ (s = .f
 /-- Implemented MMA dtype triples (extension point: `f16`, `i8 → i32`). -/
 def MmaOk (a b c : DType) : Prop := a = .bf16 ∧ b = .bf16 ∧ c = .f32
 
-instance (s d : DType) : Decidable (CvtOk s d) := by unfold CvtOk; infer_instance
-instance (a b c : DType) : Decidable (MmaOk a b c) := by unfold MmaOk; infer_instance
+instance (s d : DType) : Decidable (CvtOk s d) := by dsimp only [CvtOk]; infer_instance
+instance (a b c : DType) : Decidable (MmaOk a b c) := by dsimp only [MmaOk]; infer_instance
 
 /-- `n` is a power of two. -/
 def PowTwo (n : Nat) : Prop := 2 ^ Nat.log2 n = n
 
-instance (n : Nat) : Decidable (PowTwo n) := by unfold PowTwo; infer_instance
+instance (n : Nat) : Decidable (PowTwo n) := by dsimp only [PowTwo]; infer_instance
 
 /-! ## Layouts -/
 
@@ -132,7 +132,7 @@ def FLayout.Writable : FLayout → Prop
   | _ => False
 
 instance (l : FLayout) : Decidable l.Writable := by
-  unfold FLayout.Writable; split <;> infer_instance
+  rcases l with ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _ <;> dsimp only [FLayout.Writable] <;> infer_instance
 
 /-- Per-wave owned region `(row offset, col offset, height, width)` of an `R × C` fragment. -/
 def FLayout.region (l : FLayout) (R C w : Nat) : Nat × Nat × Nat × Nat :=
@@ -155,7 +155,7 @@ def FBuf.WF (waves : Nat) (f : FBuf) : Prop :=
   | .rep => True
 
 instance (waves : Nat) (f : FBuf) : Decidable (f.WF waves) := by
-  unfold FBuf.WF; split <;> infer_instance
+  rcases f with ⟨R, C, dt, ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _⟩ <;> dsimp only [FBuf.WF] <;> infer_instance
 
 /-- VGPRs per lane of a fragment. -/
 def FBuf.vgprs (f : FBuf) : Nat :=
@@ -180,8 +180,10 @@ def ColPartner : FLayout → FLayout → Prop
   | .blk wr wc, l | .wmma .c wr wc, l | .colv wr wc, l => l = .colv wr wc
   | _, _ => False
 
-instance (a b : FLayout) : Decidable (RowPartner a b) := by unfold RowPartner; split <;> infer_instance
-instance (a b : FLayout) : Decidable (ColPartner a b) := by unfold ColPartner; split <;> infer_instance
+instance (a b : FLayout) : Decidable (RowPartner a b) := by
+  rcases a with ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _ <;> dsimp only [RowPartner] <;> infer_instance
+instance (a b : FLayout) : Decidable (ColPartner a b) := by
+  rcases a with ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _ <;> dsimp only [ColPartner] <;> infer_instance
 
 /-! ## Word expressions -/
 
@@ -193,15 +195,15 @@ def wInputsBelow (k : Nat) : WordExpr → Prop
   | .cond _ t e => wInputsBelow k t ∧ wInputsBelow k e
 
 instance wInputsBelow.dec (k : Nat) : (e : WordExpr) → Decidable (wInputsBelow k e)
-  | .input t => by unfold wInputsBelow; infer_instance
-  | .un _ a | .reduce _ a => by unfold wInputsBelow; exact wInputsBelow.dec k a
+  | .input t => by dsimp only [wInputsBelow]; infer_instance
+  | .un _ a | .reduce _ a => by dsimp only [wInputsBelow]; exact wInputsBelow.dec k a
   | .bin _ a b => by
-      unfold wInputsBelow; haveI := wInputsBelow.dec k a; haveI := wInputsBelow.dec k b; infer_instance
+      dsimp only [wInputsBelow]; haveI := wInputsBelow.dec k a; haveI := wInputsBelow.dec k b; infer_instance
   | .fma a b c => by
-      unfold wInputsBelow; haveI := wInputsBelow.dec k a; haveI := wInputsBelow.dec k b
+      dsimp only [wInputsBelow]; haveI := wInputsBelow.dec k a; haveI := wInputsBelow.dec k b
       haveI := wInputsBelow.dec k c; infer_instance
   | .cond _ t e => by
-      unfold wInputsBelow; haveI := wInputsBelow.dec k t; haveI := wInputsBelow.dec k e; infer_instance
+      dsimp only [wInputsBelow]; haveI := wInputsBelow.dec k t; haveI := wInputsBelow.dec k e; infer_instance
 
 def wHasReduce : WordExpr → Bool
   | .input _ => false
@@ -228,7 +230,7 @@ def SrcOk (mask : Bool) (R C : Nat) : Loc → Prop
       InDim p σ ic 1 XB.1.cols ∧ (mask = true ∨ (InDim p σ c C VB.1.cols ∧ (v, idx) ∈ p.gathers))
 
 instance (mask : Bool) (R C : Nat) (l : Loc) : Decidable (p.SrcOk σ Γ mask R C l) := by
-  cases l <;> unfold SrcOk <;> infer_instance
+  cases l <;> dsimp only [SrcOk] <;> infer_instance
 
 /-- Writable destination location. -/
 def DstOk (mask : Bool) (R C : Nat) : Loc → Prop
@@ -240,7 +242,7 @@ def DstOk (mask : Bool) (R C : Nat) : Loc → Prop
   | .gather .. => False
 
 instance (mask : Bool) (R C : Nat) (l : Loc) : Decidable (p.DstOk σ mask R C l) := by
-  cases l <;> unfold DstOk <;> infer_instance
+  cases l <;> dsimp only [DstOk] <;> infer_instance
 
 /-- Distribution of a copy over the waves is realisable. -/
 def CopyDistOk (R : Nat) : Loc → Loc → Prop
@@ -250,7 +252,7 @@ def CopyDistOk (R : Nat) : Loc → Loc → Prop
   | _, _ => R % p.waves = 0
 
 instance (R : Nat) (d s : Loc) : Decidable (p.CopyDistOk R d s) := by
-  unfold CopyDistOk; split <;> infer_instance
+  cases d <;> cases s <;> dsimp only [CopyDistOk] <;> infer_instance
 
 /-- Initialised on-chip operand. -/
 def OnChipIn : Loc → Prop
@@ -258,7 +260,7 @@ def OnChipIn : Loc → Prop
   | .fr f => Buf.fr f ∈ Γ
   | _ => False
 
-instance (l : Loc) : Decidable (OnChipIn Γ l) := by cases l <;> unfold OnChipIn <;> infer_instance
+instance (l : Loc) : Decidable (OnChipIn Γ l) := by cases l <;> dsimp only [OnChipIn] <;> infer_instance
 
 /-- Layout of a fragment operand. -/
 def OpLayout : Loc → FLayout → Prop
@@ -267,7 +269,7 @@ def OpLayout : Loc → FLayout → Prop
   | _, _ => False
 
 instance (a : Loc) (l : FLayout) : Decidable (p.OpLayout a l) := by
-  unfold OpLayout; split <;> infer_instance
+  cases a <;> dsimp only [OpLayout] <;> infer_instance
 
 def GemmLayoutOk (a b : Loc) (Fc : FBuf) : Prop :=
   match Fc.layout with
@@ -275,7 +277,7 @@ def GemmLayoutOk (a b : Loc) (Fc : FBuf) : Prop :=
   | _ => False
 
 instance (a b : Loc) (Fc : FBuf) : Decidable (p.GemmLayoutOk a b Fc) := by
-  unfold GemmLayoutOk; split <;> infer_instance
+  rcases Fc with ⟨R, C, dt, ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _⟩ <;> dsimp only [GemmLayoutOk] <;> infer_instance
 
 def BcastOk (Fd F : FBuf) : Bcast → Prop
   | .full => F.rows = Fd.rows ∧ F.cols = Fd.cols ∧ F.layout = Fd.layout
@@ -283,14 +285,14 @@ def BcastOk (Fd F : FBuf) : Bcast → Prop
   | .col => F.cols = Fd.cols ∧ F.rows = 1 ∧ (F.layout = .rep ∨ ColPartner Fd.layout F.layout)
 
 instance (Fd F : FBuf) (b : Bcast) : Decidable (BcastOk Fd F b) := by
-  cases b <;> unfold BcastOk <;> infer_instance
+  cases b <;> dsimp only [BcastOk] <;> infer_instance
 
 def OperandOk (Fd : FBuf) : Operand → Prop
   | .fr f bc => Buf.fr f ∈ Γ ∧ OptP p.frags[f]? fun F => F.dt.isWord = true ∧ BcastOk Fd F bc
   | _ => True
 
 instance (Fd : FBuf) (o : Operand) : Decidable (p.OperandOk Γ Fd o) := by
-  cases o <;> unfold OperandOk <;> infer_instance
+  cases o <;> dsimp only [OperandOk] <;> infer_instance
 
 /-- Scratch buffer of a cross-wave reduction. -/
 def ScratchOk (need : Bool) (n : Nat) : Option Nat → Prop
@@ -298,7 +300,7 @@ def ScratchOk (need : Bool) (n : Nat) : Option Nat → Prop
   | none => need = false
 
 instance (need : Bool) (n : Nat) (o : Option Nat) : Decidable (p.ScratchOk need n o) := by
-  cases o <;> unfold ScratchOk <;> infer_instance
+  cases o <;> dsimp only [ScratchOk] <;> infer_instance
 
 /-- Shapes of a reduction. -/
 def RedShapeOk (Fs Fd : FBuf) : RedDim → Prop
@@ -306,7 +308,7 @@ def RedShapeOk (Fs Fd : FBuf) : RedDim → Prop
   | .cols => Fd.cols = Fs.cols ∧ Fd.rows = 1 ∧ PowTwo Fs.rows
 
 instance (Fs Fd : FBuf) (dim : RedDim) : Decidable (RedShapeOk Fs Fd dim) := by
-  cases dim <;> unfold RedShapeOk <;> infer_instance
+  cases dim <;> dsimp only [RedShapeOk] <;> infer_instance
 
 /-- Layouts of a reduction (result partner layout, scratch for cross-wave reductions). -/
 def RedLayoutOk (Fs Fd : FBuf) (scratch : Option Nat) : FLayout → RedDim → Prop
@@ -321,14 +323,14 @@ def RedLayoutOk (Fs Fd : FBuf) (scratch : Option Nat) : FLayout → RedDim → P
 
 instance (Fs Fd : FBuf) (scratch : Option Nat) (l : FLayout) (dim : RedDim) :
     Decidable (p.RedLayoutOk Fs Fd scratch l dim) := by
-  unfold RedLayoutOk; split <;> infer_instance
+  rcases l with ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _ <;> cases dim <;> dsimp only [RedLayoutOk] <;> infer_instance
 
 def ReduceOk (Fs Fd : FBuf) (dim : RedDim) (scratch : Option Nat) : Prop :=
   RedShapeOk Fs Fd dim ∧ p.RedLayoutOk Fs Fd scratch Fs.layout dim
 
 instance (Fs Fd : FBuf) (dim : RedDim) (scratch : Option Nat) :
     Decidable (p.ReduceOk Fs Fd dim scratch) := by
-  unfold ReduceOk; infer_instance
+  dsimp only [ReduceOk]; infer_instance
 
 end Prog
 
@@ -364,8 +366,8 @@ def LeafOk (p : Prog) (σ : Scope) (Γ : Ctx) : Stmt → Prop
 
 instance (p : Prog) (σ : Scope) (Γ : Ctx) (s : Stmt) : Decidable (LeafOk p σ Γ s) := by
   cases s with
-  | fill dst w => unfold LeafOk; cases dst <;> infer_instance
-  | _ => unfold LeafOk; infer_instance
+  | fill dst w => cases dst <;> dsimp only [LeafOk] <;> infer_instance
+  | _ => dsimp only [LeafOk]; infer_instance
 
 /-- Context after writing a location. -/
 def Loc.outCtx (Γ : Ctx) : Loc → Ctx
@@ -388,7 +390,7 @@ def CondOk (σ : Scope) : Cond → Prop
   | .lt a _ => VarsOk σ a
 
 instance (σ : Scope) (c : Cond) : Decidable (CondOk σ c) := by
-  cases c <;> unfold CondOk VarsOk <;> infer_instance
+  cases c <;> dsimp only [CondOk, VarsOk] <;> infer_instance
 
 /-! ## Statement typing -/
 
@@ -546,7 +548,7 @@ def Rect.Disj (a b : Rect) : Prop :=
   (a.sp = b.sp ∧ a.r.sym = b.r.sym ∧ a.c.sym = b.c.sym ∧
     (a.r.c + a.h ≤ b.r.c ∨ b.r.c + b.h ≤ a.r.c ∨ a.c.c + a.w ≤ b.c.c ∨ b.c.c + b.w ≤ a.c.c))
 
-instance (a b : Rect) : Decidable (a.Disj b) := by unfold Rect.Disj; infer_instance
+instance (a b : Rect) : Decidable (a.Disj b) := by dsimp only [Rect.Disj]; infer_instance
 
 /-- Cells of a rectangle under block ids and iterator values. -/
 def Rect.Cell (a : Rect) (bx by_ : Nat) (I : Nat → Nat) (sp : Space) (i j : Nat) : Prop :=
@@ -625,7 +627,7 @@ def EpochOk (e : List Stmt) : Prop :=
   ∀ s₁ ∈ e, ∀ s₂ ∈ e, ∀ w₁, w₁ < p.waves → ∀ w₂, w₂ < p.waves → w₁ ≠ w₂ →
     ∀ r₁ ∈ (p.effects s₁ w₁).2, ∀ r₂ ∈ (p.effects s₂ w₂).1 ++ (p.effects s₂ w₂).2, r₁.Disj r₂
 
-instance (e : List Stmt) : Decidable (p.EpochOk e) := by unfold EpochOk; infer_instance
+instance (e : List Stmt) : Decidable (p.EpochOk e) := by dsimp only [EpochOk]; infer_instance
 
 end Prog
 
@@ -635,6 +637,7 @@ def Stmt.flat : Stmt → List (Option Stmt)
   | .seq a b => a.flat ++ b.flat
   | .barrier | .loop .. | .ite .. => [none]
   | .reduce _ _ _ _ (some _) => [none]
+  | .map d e ops => if wHasReduce e then [none] else [some (.map d e ops)]
   | s => [some s]
 
 /-- Maximal barrier-free runs. -/
@@ -656,7 +659,7 @@ def Stmt.epochs (s : Stmt) : List (List Stmt) := splitRuns s.flat [] ++ s.inner
 /-- Race freedom of a program. -/
 def RaceFree (p : Prog) : Prop := ∀ e ∈ p.body.epochs, p.EpochOk e
 
-instance (p : Prog) : Decidable (RaceFree p) := by unfold RaceFree; infer_instance
+instance (p : Prog) : Decidable (RaceFree p) := by dsimp only [RaceFree]; infer_instance
 
 /-! ## Program-level conditions -/
 
@@ -664,13 +667,26 @@ def Own.usesAxis : Own → Axis → Bool
   | .tile a _, b => a == b
   | .full, _ => false
 
-/-- Output views: injective row-major-like, ownership covering every non-trivial grid axis. -/
+/-- A per-block base stride `S` separates the blocks' views (row stride a constant `k`, view
+extent `k · rows ≤ S`). -/
+def SepBy (rs rows S : Lin) : Prop :=
+  match rs with
+  | [k] => Lin.Le (Lin.smul k rows) S
+  | _ => False
+
+instance (rs rows S : Lin) : Decidable (SepBy rs rows S) := by
+  rcases rs with _ | ⟨k, _ | _⟩ <;> dsimp only [SepBy] <;> infer_instance
+
+/-- Output views: injective row-major-like (`cs = 1`, `cols ≤ rs`); every non-trivial grid axis
+is covered by the ownership spec (block stride zero) or separates the blocks by a block stride. -/
 def OutViewOk (p : Prog) (v : GView) : Prop :=
   v.cs = Lin.const 1 ∧ Lin.Le v.cols v.rs ∧
-  (p.gridX = Lin.const 1 ∨ v.ownR.usesAxis .x = true ∨ v.ownC.usesAxis .x = true) ∧
-  (p.gridY = Lin.const 1 ∨ v.ownR.usesAxis .y = true ∨ v.ownC.usesAxis .y = true)
+  (p.gridX = Lin.const 1 ∨ (v.bxs = [] ∧ (v.ownR.usesAxis .x = true ∨ v.ownC.usesAxis .x = true)) ∨
+    (v.bys = [] ∧ SepBy v.rs v.rows v.bxs)) ∧
+  (p.gridY = Lin.const 1 ∨ (v.bys = [] ∧ (v.ownR.usesAxis .y = true ∨ v.ownC.usesAxis .y = true)) ∨
+    (v.bxs = [] ∧ SepBy v.rs v.rows v.bys))
 
-instance (p : Prog) (v : GView) : Decidable (OutViewOk p v) := by unfold OutViewOk; infer_instance
+instance (p : Prog) (v : GView) : Decidable (OutViewOk p v) := by dsimp only [OutViewOk]; infer_instance
 
 /-- **Program well-formedness.** -/
 def ProgOk (p : Prog) : Prop :=
@@ -679,14 +695,14 @@ def ProgOk (p : Prog) : Prop :=
   (∀ b, b < p.bufs.length → OptP p.bufs[b]? fun B =>
     B.role = .output → (p.views.filter (·.buf == b)).length ≤ 1)
 
-instance (p : Prog) : Decidable (ProgOk p) := by unfold ProgOk wavesOk; infer_instance
+instance (p : Prog) : Decidable (ProgOk p) := by dsimp only [ProgOk, wavesOk]; infer_instance
 
 /-- **Resource budget**: fragment VGPRs (+ 32 reserved for addresses / staging) `≤ 256` per lane,
 shared memory `≤ 64 KiB`. -/
 def Budget (p : Prog) : Prop :=
   (p.frags.map FBuf.vgprs).sum + 32 ≤ 256 ∧ (p.shared.map SBuf.bytes).sum ≤ 65536
 
-instance (p : Prog) : Decidable (Budget p) := by unfold Budget; infer_instance
+instance (p : Prog) : Decidable (Budget p) := by dsimp only [Budget]; infer_instance
 
 /-- **Well-typed program.** -/
 def WellTyped (p : Prog) : Prop :=
@@ -707,6 +723,6 @@ theorem Prog.typeCheck_iff (p : Prog) : p.typeCheck = true ↔ WellTyped p := by
 def LaunchPre (p : Prog) (L : Launch) : Prop :=
   (∀ f ∈ p.facts, f.1.eval L.P ≤ f.2.eval L.P) ∧
   ∀ g ∈ p.gathers, OptP (p.viewBuf g.1) fun VB => OptP (p.viewBuf g.2) fun XB =>
-    ∀ i j, XB.1.Inb L.P i j → (L.G XB.1.buf (XB.1.elem L.P i j)).toNat < VB.1.rows.eval L.P
+    ∀ bx by_ i j, XB.1.Inb L.P i j → (L.G XB.1.buf (XB.1.elem L.P bx by_ i j)).toNat < VB.1.rows.eval L.P
 
 end OpLean.TileLang

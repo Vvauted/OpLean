@@ -135,8 +135,8 @@ theorem firstHit_some {α : Type} (f : Nat → Option α) :
 namespace GView
 
 /-- Flat element index of logical element `(i, j)`. -/
-def elem (v : GView) (P : Nat → Nat) (i j : Nat) : Nat :=
-  v.off.eval P + i * v.rs.eval P + j * v.cs.eval P
+def elem (v : GView) (P : Nat → Nat) (bx by_ i j : Nat) : Nat :=
+  v.off.eval P + bx * v.bxs.eval P + by_ * v.bys.eval P + i * v.rs.eval P + j * v.cs.eval P
 
 /-- Logical element `(i, j)` lies inside the view's shape. -/
 def Inb (v : GView) (P : Nat → Nat) (i j : Nat) : Prop := i < v.rows.eval P ∧ j < v.cols.eval P
@@ -145,17 +145,17 @@ instance (v : GView) (P : Nat → Nat) (i j : Nat) : Decidable (v.Inb P i j) := 
   unfold Inb; infer_instance
 
 /-- Local tile element `(i, j)` (of an `R × C` tile at `(r0, c0)`) hitting flat index `n`. -/
-def hit (v : GView) (P : Nat → Nat) (r0 c0 R C n : Nat) : Option (Nat × Nat) :=
+def hit (v : GView) (P : Nat → Nat) (bx by_ r0 c0 R C n : Nat) : Option (Nat × Nat) :=
   firstHit (fun i => firstHit (fun j =>
-    if v.Inb P (r0 + i) (c0 + j) ∧ v.elem P (r0 + i) (c0 + j) = n then some (i, j) else none) C) R
+    if v.Inb P (r0 + i) (c0 + j) ∧ v.elem P bx by_ (r0 + i) (c0 + j) = n then some (i, j) else none) C) R
 
 end GView
 
 /-- Log the writes of an `R × C` tile `T` at `(r0, c0)` of view `V`. -/
-def logWrite (out : Nat → Nat → Option Word) (V : GView) (P : Nat → Nat) (r0 c0 R C : Nat)
+def logWrite (out : Nat → Nat → Option Word) (V : GView) (P : Nat → Nat) (bx by_ r0 c0 R C : Nat)
     (T : Nat → Nat → Word) : Nat → Nat → Option Word := fun b n =>
   if b = V.buf then
-    match V.hit P r0 c0 R C n with
+    match V.hit P bx by_ r0 c0 R C n with
     | some ij => some (T ij.1 ij.2)
     | none => out b n
   else out b n
@@ -238,7 +238,7 @@ def readLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) : Loc �
           let c0 := c.eval E.bx E.by_ st.it
           if B.role = .input ∧ (mask = true ∨ (r0 + R ≤ V.rows.eval E.L.P ∧ c0 + C ≤ V.cols.eval E.L.P))
           then some fun i j =>
-            if V.Inb E.L.P (r0 + i) (c0 + j) then E.L.G V.buf (V.elem E.L.P (r0 + i) (c0 + j)) else 0
+            if V.Inb E.L.P (r0 + i) (c0 + j) then E.L.G V.buf (V.elem E.L.P E.bx E.by_ (r0 + i) (c0 + j)) else 0
           else none
   | .gather v idx ir ic c =>
       match p.viewBuf v, p.viewBuf idx with
@@ -246,12 +246,12 @@ def readLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) : Loc �
           let ir0 := ir.eval E.bx E.by_ st.it
           let ic0 := ic.eval E.bx E.by_ st.it
           let c0 := c.eval E.bx E.by_ st.it
-          let row : Nat → Nat := fun i => (E.L.G X.buf (X.elem E.L.P (ir0 + i) ic0)).toNat
+          let row : Nat → Nat := fun i => (E.L.G X.buf (X.elem E.L.P E.bx E.by_ (ir0 + i) ic0)).toNat
           if B.role = .input ∧ BX.role = .input ∧ ir0 + R ≤ X.rows.eval E.L.P ∧
               ic0 < X.cols.eval E.L.P ∧
               (mask = true ∨ (c0 + C ≤ V.cols.eval E.L.P ∧ ∀ i, i < R → row i < V.rows.eval E.L.P))
           then some fun i j =>
-            if V.Inb E.L.P (row i) (c0 + j) then E.L.G V.buf (V.elem E.L.P (row i) (c0 + j)) else 0
+            if V.Inb E.L.P (row i) (c0 + j) then E.L.G V.buf (V.elem E.L.P E.bx E.by_ (row i) (c0 + j)) else 0
           else none
       | _, _ => none
 
@@ -267,7 +267,7 @@ def writeLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) (T : T
           let r0 := r.eval E.bx E.by_ st.it
           let c0 := c.eval E.bx E.by_ st.it
           if B.role = .output ∧ (mask = true ∨ (r0 + R ≤ V.rows.eval E.L.P ∧ c0 + C ≤ V.cols.eval E.L.P))
-          then some { st with out := logWrite st.out V E.L.P r0 c0 R C T }
+          then some { st with out := logWrite st.out V E.L.P E.bx E.by_ r0 c0 R C T }
           else none
   | .gather .. => none
 
