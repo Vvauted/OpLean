@@ -1,0 +1,357 @@
+/-
+Copyright (c) 2026 OpLean contributors. All rights reserved.
+Released under Apache 2.0 license.
+-/
+
+module
+
+public import OpLean.Tile.Syntax
+
+/-!
+# Tile language: reference semantics (`OpLean.Tile.Semantics`)
+
+Deterministic whole-tile semantics, parameterised by an element model `ElemModel` (dtype
+conversion and the 16-deep matrix-multiply step, per dtype triple); `hwModel` is the hardware
+model (`bf16 ↔ f32` as the kernels convert, `bf16 × bf16 → f32` = `HwFp.wmmaDot`, the
+uninterpreted WMMA element function of the machine semantics). Element-wise maps use
+`WordExpr.eval` and epilogues `EpilogueAst.eval` (`OpLean.Language.Ast`) unchanged, with the kernel
+scalars as their parameters.
+
+* State of one workgroup `BState`: shared and fragment buffers as `Option Tile` (`none` =
+  uninitialised: reading it is a semantic failure), the **write log** `out` of the workgroup to
+  the global buffers (flat element index ↦ word), the loop iterators.
+* Global memory `Launch.G : buffer ↦ flat index ↦ word` is read-only for a workgroup: inputs are
+  read from the launch memory; writes go to the log (outputs may not be read).
+* `exec M p E s st : Option BState` — `none` exactly on: an undeclared buffer/view, a read of an
+  uninitialised buffer, an unmasked global access outside the view's shape, a global read of an
+  output / write to an input, a gather row index outside the data view (unmasked).
+* Grid: `blockRun` runs the body for block `(bx, by)` from the empty state; `gridRun` composes the
+  workgroups' write logs over the launch memory in block order; `GridDisjoint` states that no two
+  blocks write the same element (so the order is irrelevant); `GridDefined` = all blocks run and
+  their writes are disjoint.
+-/
+
+@[expose] public section
+
+namespace OpLean.TileLang
+
+open OpLean.Lang OpLean.Language
+
+/-- Element-level numeric model. -/
+structure ElemModel where
+  /-- `cvt src dst w`: convert an element of dtype `src` to dtype `dst`. -/
+  cvt : DType → DType → Word → Word
+  /-- One 16-deep multiply-accumulate step `acc + Σₖ xₖ yₖ` for operand dtypes `(a, b)` and
+  accumulator dtype `c`. -/
+  mma : DType → DType → DType → (Fin 16 → Word) → (Fin 16 → Word) → Word → Word
+
+/-- Hardware dtype conversion: `bf16 → f32` widening, `f32 → bf16` truncation (the upper half,
+as the kernels' `v_perm_b32 …, 0x07060302` packing), identity on equal dtypes. Other pairs are not
+admitted by the type system yet (`CvtOk`). -/
+def hwCvt : DType → DType → Word → Word
+  | .bf16, .f32, w => bf16ToF32Bits (w.truncate 16)
+  | .f32, .bf16, w => w >>> 16
+  | _, _, w => w
+
+section Hw
+
+variable [HwFp]
+
+/-- Hardware MMA step: `bf16 × bf16 → f32` is one `v_wmma_f32_16x16x16_bf16` element. -/
+def hwMma : DType → DType → DType → (Fin 16 → Word) → (Fin 16 → Word) → Word → Word
+  | .bf16, .bf16, .f32, x, y, acc => HwFp.wmmaDot (fun k => (x k).truncate 16) (fun k => (y k).truncate 16) acc
+  | _, _, _, _, _, acc => acc
+
+/-- The hardware element model. -/
+def hwModel : ElemModel := ⟨hwCvt, hwMma⟩
+
+end Hw
+
+/-- Launch: size parameters, kernel scalars, global memory. -/
+structure Launch where
+  P : Nat → Nat
+  scalars : Nat → Word
+  G : Nat → Nat → Word
+
+/-- Workgroup environment. -/
+structure Env where
+  L : Launch
+  bx : Nat
+  by_ : Nat
+
+abbrev Tile := Nat → Nat → Word
+
+/-- Workgroup state. -/
+structure BState where
+  sh : Nat → Option Tile
+  fr : Nat → Option Tile
+  out : Nat → Nat → Option Word
+  it : Nat → Nat
+
+def BState.init : BState := ⟨fun _ => none, fun _ => none, fun _ _ => none, fun _ => 0⟩
+
+/-- Point update. -/
+def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α := fun i => if i = k then v else f i
+
+@[simp] theorem upd_same {α : Type} (f : Nat → α) (k : Nat) (v : α) : upd f k v k = v := by simp [upd]
+theorem upd_ne {α : Type} (f : Nat → α) {k i : Nat} (v : α) (h : i ≠ k) : upd f k v i = f i := by
+  simp [upd, h]
+
+/-- First hit of a search over `[0, n)` (ascending). -/
+def firstHit {α : Type} (f : Nat → Option α) : Nat → Option α
+  | 0 => none
+  | n + 1 => match firstHit f n with
+    | some x => some x
+    | none => f n
+
+theorem firstHit_unique {α : Type} (f : Nat → Option α) (r : Nat) (x : α) (hr : f r = some x)
+    (hother : ∀ i, i ≠ r → f i = none) : ∀ n, r < n → firstHit f n = some x
+  | 0, h => absurd h (Nat.not_lt_zero _)
+  | n + 1, h => by
+      simp only [firstHit]
+      by_cases hn : r < n
+      · rw [firstHit_unique f r x hr hother n hn]
+      · have hrn : r = n := by omega
+        have hnone : firstHit f n = none := firstHit_none n (fun i hi => hother i (by omega))
+        rw [hnone, ← hrn, hr]
+where
+  firstHit_none : ∀ m, (∀ i, i < m → f i = none) → firstHit f m = none
+    | 0, _ => rfl
+    | m + 1, h => by simp only [firstHit, firstHit_none m (fun i hi => h i (by omega)), h m (by omega)]
+
+theorem firstHit_some {α : Type} (f : Nat → Option α) :
+    ∀ n x, firstHit f n = some x → ∃ i, i < n ∧ f i = some x
+  | 0, _, h => by simp [firstHit] at h
+  | n + 1, x, h => by
+      simp only [firstHit] at h
+      cases hn : firstHit f n with
+      | some y =>
+          simp only [hn, Option.some.injEq] at h
+          subst h
+          obtain ⟨i, hi, hf⟩ := firstHit_some f n y hn
+          exact ⟨i, by omega, hf⟩
+      | none => rw [hn] at h; exact ⟨n, by omega, h⟩
+
+namespace GView
+
+/-- Flat element index of logical element `(i, j)`. -/
+def elem (v : GView) (P : Nat → Nat) (i j : Nat) : Nat :=
+  v.off.eval P + i * v.rs.eval P + j * v.cs.eval P
+
+/-- Logical element `(i, j)` lies inside the view's shape. -/
+def Inb (v : GView) (P : Nat → Nat) (i j : Nat) : Prop := i < v.rows.eval P ∧ j < v.cols.eval P
+
+instance (v : GView) (P : Nat → Nat) (i j : Nat) : Decidable (v.Inb P i j) := by
+  unfold Inb; infer_instance
+
+/-- Local tile element `(i, j)` (of an `R × C` tile at `(r0, c0)`) hitting flat index `n`. -/
+def hit (v : GView) (P : Nat → Nat) (r0 c0 R C n : Nat) : Option (Nat × Nat) :=
+  firstHit (fun i => firstHit (fun j =>
+    if v.Inb P (r0 + i) (c0 + j) ∧ v.elem P (r0 + i) (c0 + j) = n then some (i, j) else none) C) R
+
+end GView
+
+/-- Log the writes of an `R × C` tile `T` at `(r0, c0)` of view `V`. -/
+def logWrite (out : Nat → Nat → Option Word) (V : GView) (P : Nat → Nat) (r0 c0 R C : Nat)
+    (T : Nat → Nat → Word) : Nat → Nat → Option Word := fun b n =>
+  if b = V.buf then
+    match V.hit P r0 c0 R C n with
+    | some ij => some (T ij.1 ij.2)
+    | none => out b n
+  else out b n
+
+/-- Iterated execution `f 0; f 1; …; f (n-1)`. -/
+def iterN {α : Type} (f : Nat → α → Option α) : Nat → α → Option α
+  | 0, s => some s
+  | n + 1, s => (iterN f n s).bind (f n)
+
+/-- Butterfly reduction tree over `2^k` elements (lane `i`'s view); `wordButterfly` for word ops. -/
+def bfly (comb : Word → Word → Word) (f : Nat → Word) : Nat → Nat → Word
+  | 0, i => f i
+  | s + 1, i => comb (bfly comb f s (i ^^^ 2 ^ s)) (bfly comb f s i)
+
+section Sem
+
+variable (M : ElemModel) [HwFp]
+
+namespace Prog
+
+variable (p : Prog)
+
+/-- Shape of an on-chip location. -/
+def locShape : Loc → Option (Nat × Nat)
+  | .sh s => p.shared[s]?.map fun b => (b.rows, b.cols)
+  | .fr f => p.frags[f]?.map fun b => (b.rows, b.cols)
+  | _ => none
+
+/-- Dtype of a location. -/
+def locDt : Loc → Option DType
+  | .sh s => p.shared[s]?.map (·.dt)
+  | .fr f => p.frags[f]?.map (·.dt)
+  | .view v _ _ | .gather v _ _ _ _ => p.views[v]?.bind fun V => p.bufs[V.buf]?.map (·.dt)
+
+/-- A view and its buffer. -/
+def viewBuf (v : Nat) : Option (GView × GBuf) :=
+  p.views[v]?.bind fun V => p.bufs[V.buf]?.map fun B => (V, B)
+
+/-- Shape of a copy: the destination's if on chip, else the source's. -/
+def copyShape (src dst : Loc) : Option (Nat × Nat) :=
+  match p.locShape dst with
+  | some s => some s
+  | none => p.locShape src
+
+end Prog
+
+/-- Value of an element-wise operand at tile element `(i, j)`. -/
+def opRead (E : Env) (st : BState) (i j : Nat) : Operand → Word
+  | .fr f .full => (st.fr f).getD (fun _ _ => 0) i j
+  | .fr f .row => (st.fr f).getD (fun _ _ => 0) i 0
+  | .fr f .col => (st.fr f).getD (fun _ _ => 0) 0 j
+  | .scalar k => E.L.scalars k
+  | .lit w => w
+
+/-- The fragment operands are initialised. -/
+def Operand.ready (st : BState) : Operand → Bool
+  | .fr f _ => (st.fr f).isSome
+  | _ => true
+
+def RedOp.comb : RedOp → Word → Word → Word
+  | .word op => op.combine
+  | .fmax => fun partner cur => f32Max partner cur
+
+def Cond.holds (E : Env) (st : BState) : Cond → Prop
+  | .le a b => a.eval E.bx E.by_ st.it ≤ b.eval E.bx E.by_ st.it
+  | .lt a d => a.eval E.bx E.by_ st.it < d.eval E.L.P
+
+instance (E : Env) (st : BState) (c : Cond) : Decidable (c.holds E st) := by
+  cases c <;> unfold Cond.holds <;> infer_instance
+
+/-- Read an `R × C` tile from a location. -/
+def readLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) : Loc → Option Tile
+  | .sh s => st.sh s
+  | .fr f => st.fr f
+  | .view v r c =>
+      match p.viewBuf v with
+      | none => none
+      | some (V, B) =>
+          let r0 := r.eval E.bx E.by_ st.it
+          let c0 := c.eval E.bx E.by_ st.it
+          if B.role = .input ∧ (mask = true ∨ (r0 + R ≤ V.rows.eval E.L.P ∧ c0 + C ≤ V.cols.eval E.L.P))
+          then some fun i j =>
+            if V.Inb E.L.P (r0 + i) (c0 + j) then E.L.G V.buf (V.elem E.L.P (r0 + i) (c0 + j)) else 0
+          else none
+  | .gather v idx ir ic c =>
+      match p.viewBuf v, p.viewBuf idx with
+      | some (V, B), some (X, BX) =>
+          let ir0 := ir.eval E.bx E.by_ st.it
+          let ic0 := ic.eval E.bx E.by_ st.it
+          let c0 := c.eval E.bx E.by_ st.it
+          let row : Nat → Nat := fun i => (E.L.G X.buf (X.elem E.L.P (ir0 + i) ic0)).toNat
+          if B.role = .input ∧ BX.role = .input ∧ ir0 + R ≤ X.rows.eval E.L.P ∧
+              ic0 < X.cols.eval E.L.P ∧
+              (mask = true ∨ (c0 + C ≤ V.cols.eval E.L.P ∧ ∀ i, i < R → row i < V.rows.eval E.L.P))
+          then some fun i j =>
+            if V.Inb E.L.P (row i) (c0 + j) then E.L.G V.buf (V.elem E.L.P (row i) (c0 + j)) else 0
+          else none
+      | _, _ => none
+
+/-- Write an `R × C` tile to a location. -/
+def writeLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) (T : Tile) :
+    Loc → Option BState
+  | .sh s => if s < p.shared.length then some { st with sh := upd st.sh s (some T) } else none
+  | .fr f => if f < p.frags.length then some { st with fr := upd st.fr f (some T) } else none
+  | .view v r c =>
+      match p.viewBuf v with
+      | none => none
+      | some (V, B) =>
+          let r0 := r.eval E.bx E.by_ st.it
+          let c0 := c.eval E.bx E.by_ st.it
+          if B.role = .output ∧ (mask = true ∨ (r0 + R ≤ V.rows.eval E.L.P ∧ c0 + C ≤ V.cols.eval E.L.P))
+          then some { st with out := logWrite st.out V E.L.P r0 c0 R C T }
+          else none
+  | .gather .. => none
+
+/-- **Reference semantics of one workgroup.** -/
+def exec (p : Prog) (E : Env) : Stmt → BState → Option BState
+  | .skip, st => some st
+  | .barrier, st => some st
+  | .seq a b, st => (exec p E a st).bind (exec p E b)
+  | .loop it trips _ body, st =>
+      iterN (fun i s => exec p E body { s with it := upd s.it it i }) (trips.eval E.L.P) st
+  | .ite c t e, st => if c.holds E st then exec p E t st else exec p E e st
+  | .copy src dst mask, st =>
+      match p.copyShape src dst, p.locDt src, p.locDt dst with
+      | some (R, C), some ds, some dd =>
+          (readLoc p E st mask R C src).bind fun T =>
+            writeLoc p E st mask R C (fun i j => M.cvt ds dd (T i j)) dst
+      | _, _, _ => none
+  | .fill dst w, st =>
+      match p.locShape dst with
+      | some (R, C) => writeLoc p E st false R C (fun _ _ => w) dst
+      | none => none
+  | .gemm a b c, st =>
+      match p.locShape a, p.locShape b, p.locDt a, p.locDt b, p.frags[c]? with
+      | some (Ma, K), some (Nb, _), some da, some db, some Fc =>
+          match readLoc p E st false Ma K a, readLoc p E st false Nb K b, st.fr c with
+          | some A, some B, some Cv =>
+              some { st with fr := upd st.fr c (some fun i j =>
+                (List.range (K / 16)).foldl (fun acc t =>
+                  M.mma da db Fc.dt (fun k => A i (16 * t + k.val)) (fun k => B j (16 * t + k.val)) acc)
+                  (Cv i j)) }
+          | _, _, _ => none
+      | _, _, _, _, _ => none
+  | .map dst e ops, st =>
+      match p.frags[dst]? with
+      | some Fd =>
+          if ops.all (Operand.ready st) then
+            some { st with fr := upd st.fr dst (some fun i j =>
+              e.eval (Nat.log2 Fd.cols) (fun k j' => opRead E st i j' (ops.getD k (.lit 0)))
+                E.L.scalars j) }
+          else none
+      | none => none
+  | .epi f e, st =>
+      match st.fr f with
+      | some T => some { st with fr := upd st.fr f (some fun i j => e.eval E.L.scalars (T i j)) }
+      | none => none
+  | .reduce dst src op dim scratch, st =>
+      match p.frags[src]?, p.frags[dst]?, st.fr src with
+      | some Fs, some _, some S =>
+          let T : Tile := match dim with
+            | .rows => fun i _ => bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) 0
+            | .cols => fun _ j => bfly op.comb (fun i' => S i' j) (Nat.log2 Fs.rows) 0
+          let st1 := { st with fr := upd st.fr dst (some T) }
+          match scratch with
+          | none => some st1
+          | some s => some { st1 with sh := upd st1.sh s none }
+      | _, _, _ => none
+
+/-- Run of block `(bx, by)` from the empty state. -/
+def blockRun (p : Prog) (L : Launch) (bx by_ : Nat) : Option BState :=
+  exec M p ⟨L, bx, by_⟩ p.body BState.init
+
+/-- The blocks of a `gx × gy` grid, row-major. -/
+def blocks (gx gy : Nat) : List (Nat × Nat) :=
+  (List.range gy).flatMap fun y => (List.range gx).map fun x => (x, y)
+
+/-- Overlay a write log on a memory. -/
+def overlay (G : Nat → Nat → Word) (out : Nat → Nat → Option Word) : Nat → Nat → Word :=
+  fun b n => (out b n).getD (G b n)
+
+/-- **Grid semantics**: the final global memory (block write logs over the launch memory). -/
+def gridRun (p : Prog) (L : Launch) : Option (Nat → Nat → Word) :=
+  (blocks (p.gridX.eval L.P) (p.gridY.eval L.P)).foldlM
+    (fun mem b => (blockRun M p L b.1 b.2).map fun st => overlay mem st.out) L.G
+
+/-- No two blocks of the grid write the same global element. -/
+def GridDisjoint (p : Prog) (L : Launch) : Prop :=
+  ∀ b₁ ∈ blocks (p.gridX.eval L.P) (p.gridY.eval L.P), ∀ b₂ ∈ blocks (p.gridX.eval L.P) (p.gridY.eval L.P),
+    b₁ ≠ b₂ → ∀ s₁ s₂, blockRun M p L b₁.1 b₁.2 = some s₁ → blockRun M p L b₂.1 b₂.2 = some s₂ →
+      ∀ buf n, s₁.out buf n = none ∨ s₂.out buf n = none
+
+/-- The grid semantics is defined: every block runs and the blocks' writes are disjoint. -/
+def GridDefined (p : Prog) (L : Launch) : Prop :=
+  (∃ m, gridRun M p L = some m) ∧ GridDisjoint M p L
+
+end Sem
+
+end OpLean.TileLang
