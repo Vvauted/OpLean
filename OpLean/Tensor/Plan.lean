@@ -137,6 +137,30 @@ theorem plan_sound (buf : B → Buffer) (outs : List B) :
         exact Buffer.holds_congr (fun a ha => (hFr a (fun hOa => hL b' hb' he a hOa ha)).symm)
           (hInit b' (Or.inr ⟨he, hb'⟩))
 
+/-- **Frame of host plans** (from realisation): memory outside the footprints of all launched
+outputs is unchanged by every execution. -/
+theorem plan_frame_of_realizes (buf : B → Buffer) (outs : List B) :
+    ∀ (ns : List (Node B)), (∀ n ∈ ns, n.Realizes buf) → LifetimeOK buf outs ns →
+    ∀ (h₀ hN : HBM) (env₀ : B → TVal),
+      (∀ b, Live outs ns b → (buf b).Holds h₀ (env₀ b)) → Execs ns h₀ hN →
+      ∀ a, (∀ n ∈ ns, ¬ (buf n.out).foot a) → hN a = h₀ a
+  | [], _, _, h₀, hN, env₀, _, hE, a, _ => by simp only [Execs] at hE; rw [hE]
+  | n :: ns, hR, ⟨hL, hLs⟩, h₀, hN, env₀, hInit, ⟨h₁, hE₁, hEs⟩, a, ha => by
+      obtain ⟨hOut, hFr⟩ := hR n (List.mem_cons_self) h₀ h₁ env₀ hE₁
+        (fun b' hb' => hInit b' (Or.inl hb'))
+      rw [plan_frame_of_realizes buf outs ns (fun n' hn' => hR n' (List.mem_cons_of_mem _ hn')) hLs
+        h₁ hN (Function.update env₀ n.out (n.op env₀)) ?_ hEs a
+        (fun n' hn' => ha n' (List.mem_cons_of_mem _ hn'))]
+      · exact hFr a (ha n List.mem_cons_self)
+      · intro b' hb'
+        by_cases he : b' = n.out
+        · subst he
+          simp only [Function.update_self]
+          exact hOut
+        · rw [Function.update_of_ne he]
+          exact Buffer.holds_congr (fun a ha => (hFr a (fun hOa => hL b' hb' he a hOa ha)).symm)
+            (hInit b' (Or.inr ⟨he, hb'⟩))
+
 /-- **Frame of host plans**: memory outside the footprints of all launched outputs is unchanged. -/
 theorem plan_frame (buf : B → Buffer) :
     ∀ (ns : List (Node B)), (∀ n ∈ ns, ∀ (h h' : HBM), n.exec h h' →

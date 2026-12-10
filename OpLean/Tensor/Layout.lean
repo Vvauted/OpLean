@@ -410,6 +410,33 @@ theorem holdsF32_reshape (h : HBM) (base : BitVec 64) (R k C : Nat) (T : Nat →
     have e := Nat.div_add_mod i k
     rw [← Nat.mul_assoc, ← Nat.add_assoc, ← Nat.add_mul, Nat.mul_comm (i / k) k, e]
 
+/-- Reshape preserves the footprint (same bytes). -/
+theorem footF32_reshape (base : BitVec 64) (R k C : Nat) (a : BitVec 64) :
+    footF32 ⟨base, R * k, C, C⟩ a ↔ footF32 ⟨base, R, k * C, k * C⟩ a := by
+  constructor
+  · rintro ⟨i, j, hi, hj, rfl⟩
+    dsimp only at hi hj
+    have hk : 0 < k := Nat.pos_of_ne_zero (by rintro rfl; simp at hi)
+    refine ⟨i / k, (i % k) * C + j, (Nat.div_lt_iff_lt_mul hk).2 hi, ?_, ?_⟩
+    · have : (i % k + 1) * C ≤ k * C := Nat.mul_le_mul_right _ (Nat.mod_lt _ hk)
+      rw [Nat.succ_mul] at this; dsimp only; omega
+    · simp only [MatView.addrF32]
+      congr 3
+      have e := Nat.div_add_mod i k
+      rw [← Nat.mul_assoc, ← Nat.add_assoc, ← Nat.add_mul, Nat.mul_comm (i / k) k, e]
+  · rintro ⟨i, j, hi, hj, rfl⟩
+    dsimp only at hi hj
+    have hC : 0 < C := Nat.pos_of_ne_zero (by rintro rfl; simp at hj)
+    have hjC : j / C < k := (Nat.div_lt_iff_lt_mul hC).2 (by simpa [Nat.mul_comm] using hj)
+    refine ⟨i * k + j / C, j % C, ?_, Nat.mod_lt _ hC, ?_⟩
+    · have : (i + 1) * k ≤ R * k := Nat.mul_le_mul_right _ hi
+      rw [Nat.succ_mul] at this; dsimp only; omega
+    · simp only [MatView.addrF32]
+      congr 3
+      have e := Nat.div_add_mod' j C
+      rw [Nat.add_mul, Nat.mul_assoc]
+      omega
+
 -- ===========================================================================
 -- 4. Tiling: partitions of index spaces into workgroup tiles
 -- ===========================================================================
