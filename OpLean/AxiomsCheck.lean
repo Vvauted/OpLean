@@ -1137,3 +1137,12 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Compiler.Language.rdna3_occupancy_configs_valid
 #print axioms OpLean.Compiler.Language.DerivedGpuCost.ofGKernel_eq
 #print axioms OpLean.Compiler.Language.GpuRealizable.inflightEmitted_le
+
+-- Phase 3: Flagship `gpu_program` Kernels & Pure Algebraic Proofs (`OpLean.Examples.Language.FlagshipGpuPrograms`):
+#print axioms OpLean.Examples.Language.GemmTileProgram.gemmAccum_total
+#print axioms OpLean.Examples.Language.gemm_both_schedules_regAlloc_valid
+#print axioms OpLean.Examples.Language.gemm128Fast_derived_zero_bank_replays
+#print axioms OpLean.Examples.Language.FlashAttn2Program.fa2Online_total
+#print axioms OpLean.Examples.Language.FusedGemmReduceProgram.fusedGemmRowSum_total_with_frame
+#print axioms OpLean.Examples.Language.LlmOpsProgram.ropeTile_even_odd
+#print axioms OpLean.Examples.Language.LlmOpsProgram.swigluArenaStep_total
