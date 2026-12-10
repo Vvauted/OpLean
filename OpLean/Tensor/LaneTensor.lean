@@ -122,6 +122,29 @@ theorem laneMasked_tensor_of_grid {gx n : Nat} {prog : Cdna3Program}
     rw [vecView_addr]; simp only [hElemAddr64]; congr 3
 
 -- ===========================================================================
+-- Axis reductions of the reduction kernels
+-- ===========================================================================
+
+/-- Row sum of `u32` words over the first `n` entries (exact modulo `2^32`), on every lane. -/
+def rowSumU32 (n : Nat) (X : MatF32) : MatF32 := fun i _ =>
+  BitVec.ofNat 32 ((List.range n).foldl (fun s j => s + (X i j).toNat) 0)
+
+/-- Row dot product of `u32` words (products modulo `2^32`, sum modulo `2^32`), on every lane. -/
+def rowDotU32 (n : Nat) (X Y : MatF32) : MatF32 := fun i _ =>
+  BitVec.ofNat 32 ((List.range n).foldl (fun s j => s + (X i j * Y i j).toNat) 0)
+
+/-- Row sum of `x + y` (if `sel ≠ 0`) or `x xor y` (otherwise), `u32`, on every lane. -/
+def rowCondReduceU32 (sel : BitVec 32) (n : Nat) (X Y : MatF32) : MatF32 := fun i _ =>
+  BitVec.ofNat 32 ((List.range n).foldl (fun s j =>
+    s + (if sel ≠ 0#32 then (X i j + Y i j).toNat else (X i j ^^^ Y i j).toNat)) 0)
+
+/-- `f32` row dot product (if `sel ≠ 0`) or row sum (otherwise) over rows of `2^k`, butterfly
+order, as seen by lane `j`. -/
+def rowCondDotOrSum (sel : BitVec 32) (k : Nat) (X Y : MatF32) : MatF32 := fun i j =>
+  if sel ≠ 0#32 then butterflyTree .sum (fun c => f32Mul (X i c) (Y i c)) k j
+  else butterflyTree .sum (X i) k j
+
+-- ===========================================================================
 -- Congruence of the row operators (they read a row only inside its `2^k` entries)
 -- ===========================================================================
 
@@ -440,6 +463,119 @@ theorem expSumNorm32Fp32Rdna3_tensor_sound (gx : Nat) (ptrs : Nat → BitVec 64)
       wgX 0 0 (lane_bound hX hB) stF hRun).1 l) hFr
   refine ⟨fun i j hi hj => (hR.1 i j hi hj).trans ?_, hR.2⟩
   exact softmaxShift_congr (fun c hc => laneRead_eq hX i c hi hc) (fun c hc => laneRead_eq hY i c hi hc) hj
+
+/-- **Tensor-level soundness of `wg2WaveSumReduceU32Rdna3`**: one launch on `gx` workgroups computes the
+`u32` row sum `rowSumU32 64 X` (exact modulo `2^32`) on the whole `gx × 64` output tensor. -/
+theorem wg2WaveSumReduceU32Rdna3_tensor_sound (gx : Nat) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (kernarg : Nat → BitVec 32) (hka : HKernelKernargMatches wg2WaveSumReduceU32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 64) X)
+    (hB : 4 * (gx * 64) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated wg2WaveSumReduceU32Rdna3HK 2 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0)], [(6, 8)], 14⟩ kernarg 0)
+    {gsF : InflightGridState gx 2 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec wg2WaveSumReduceU32Rdna3Verified.emitted
+      (gridInit (vkLaunch wg2WaveSumReduceU32Rdna3Verified 2 kernarg wg1D) hbm₀) gsF) :
+    HoldsF32 gsF.hbm (laneView (ptrs 1) gx 64) (rowSumU32 64 X) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 1) gx 64) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hG, hFr⟩ := wg2WaveSumReduceU32Rdna3_grid_sound gx ptrs u32s kernarg hka hbm₀ hB hSep hsep hC hExec
+  have hR := lane_tensor_of_grid (NW := 2) (T := 64) (idx := (fun (w : Fin 2) (l : Fin 32) => w.val * 32 + l.val)) (rowSumU32 64 (laneRead hbm₀ (ptrs 0) 64))
+    (fun w l => by have := w.isLt; have := l.isLt; omega) (fun c hc => ⟨⟨c / 32, by omega⟩, ⟨c % 32, Nat.mod_lt _ (by decide)⟩, by simp only; omega⟩) hG
+    (fun wgX hX stF hRun w l => (wg2WaveSumReduceU32Rdna3_emitted_inflight_refines_hbm ptrs u32s kernarg hka hbm₀
+      wgX 0 0 (lane_bound hX hB) (hSep wgX hX) stF hRun).1 w l) hFr
+  refine ⟨fun i j hi hj => (hR.1 i j hi hj).trans ?_, hR.2⟩
+  exact by simp only [rowSumU32]; exact congrArg (BitVec.ofNat 32) (List.foldl_ext _ _ _ (fun s c hc => by simp only [laneRead_eq hX i c hi (List.mem_range.1 hc)]))
+
+/-- **Tensor-level soundness of `wg8WaveSumReduceU32Rdna3`**: one launch on `gx` workgroups computes the
+`u32` row sum `rowSumU32 256 X` (exact modulo `2^32`) on the whole `gx × 256` output tensor. -/
+theorem wg8WaveSumReduceU32Rdna3_tensor_sound (gx : Nat) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (kernarg : Nat → BitVec 32) (hka : HKernelKernargMatches wg8WaveSumReduceU32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 256) X)
+    (hB : 4 * (gx * 256) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated wg8WaveSumReduceU32Rdna3HK 8 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0)], [(6, 8)], 14⟩ kernarg 0)
+    {gsF : InflightGridState gx 8 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec wg8WaveSumReduceU32Rdna3Verified.emitted
+      (gridInit (vkLaunch wg8WaveSumReduceU32Rdna3Verified 8 kernarg wg1D) hbm₀) gsF) :
+    HoldsF32 gsF.hbm (laneView (ptrs 1) gx 256) (rowSumU32 256 X) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 1) gx 256) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hG, hFr⟩ := wg8WaveSumReduceU32Rdna3_grid_sound gx ptrs u32s kernarg hka hbm₀ hB hSep hsep hC hExec
+  have hR := lane_tensor_of_grid (NW := 8) (T := 256) (idx := (fun (w : Fin 8) (l : Fin 32) => w.val * 32 + l.val)) (rowSumU32 256 (laneRead hbm₀ (ptrs 0) 256))
+    (fun w l => by have := w.isLt; have := l.isLt; omega) (fun c hc => ⟨⟨c / 32, by omega⟩, ⟨c % 32, Nat.mod_lt _ (by decide)⟩, by simp only; omega⟩) hG
+    (fun wgX hX stF hRun w l => (wg8WaveSumReduceU32Rdna3_emitted_inflight_refines_hbm ptrs u32s kernarg hka hbm₀
+      wgX 0 0 (lane_bound hX hB) (hSep wgX hX) stF hRun).1 w l) hFr
+  refine ⟨fun i j hi hj => (hR.1 i j hi hj).trans ?_, hR.2⟩
+  exact by simp only [rowSumU32]; exact congrArg (BitVec.ofNat 32) (List.foldl_ext _ _ _ (fun s c hc => by simp only [laneRead_eq hX i c hi (List.mem_range.1 hc)]))
+
+/-- **Tensor-level soundness of `wg4WaveDotReduceU32Rdna3`**: one launch on `gx` workgroups computes the
+`u32` row dot product `rowDotU32 128 X Y` on the whole `gx × 128` output tensor. -/
+theorem wg4WaveDotReduceU32Rdna3_tensor_sound (gx : Nat) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (kernarg : Nat → BitVec 32) (hka : HKernelKernargMatches wg4WaveDotReduceU32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X Y : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 128) X)
+    (hY : HoldsF32 hbm₀ (laneView (ptrs 1) gx 128) Y)
+    (hB : 4 * (gx * 128) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated wg4WaveDotReduceU32Rdna3HK 4 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0), (6, 8)], [(8, 16)], 16⟩ kernarg 0)
+    {gsF : InflightGridState gx 4 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec wg4WaveDotReduceU32Rdna3Verified.emitted
+      (gridInit (vkLaunch wg4WaveDotReduceU32Rdna3Verified 4 kernarg wg1D) hbm₀) gsF) :
+    HoldsF32 gsF.hbm (laneView (ptrs 2) gx 128) (rowDotU32 128 X Y) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 2) gx 128) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hG, hFr⟩ := wg4WaveDotReduceU32Rdna3_grid_sound gx ptrs u32s kernarg hka hbm₀ hB hSep hsep hC hExec
+  have hR := lane_tensor_of_grid (NW := 4) (T := 128) (idx := (fun (w : Fin 4) (l : Fin 32) => w.val * 32 + l.val)) (rowDotU32 128 (laneRead hbm₀ (ptrs 0) 128) (laneRead hbm₀ (ptrs 1) 128))
+    (fun w l => by have := w.isLt; have := l.isLt; omega) (fun c hc => ⟨⟨c / 32, by omega⟩, ⟨c % 32, Nat.mod_lt _ (by decide)⟩, by simp only; omega⟩) hG
+    (fun wgX hX stF hRun w l => (wg4WaveDotReduceU32Rdna3_emitted_inflight_refines_hbm ptrs u32s kernarg hka hbm₀
+      wgX 0 0 (lane_bound hX hB) (hSep wgX hX) stF hRun).1 w l) hFr
+  refine ⟨fun i j hi hj => (hR.1 i j hi hj).trans ?_, hR.2⟩
+  exact by simp only [rowDotU32]; exact congrArg (BitVec.ofNat 32) (List.foldl_ext _ _ _ (fun s c hc => by simp only [laneRead_eq hX i c hi (List.mem_range.1 hc), laneRead_eq hY i c hi (List.mem_range.1 hc)]))
+
+/-- **Tensor-level soundness of `wg4WaveCondReduceU32Rdna3`**: one launch on `gx` workgroups computes the
+conditional `u32` row reduction `rowCondReduceU32 (u32s 0) 128 X Y` on the whole `gx × 128` output tensor. -/
+theorem wg4WaveCondReduceU32Rdna3_tensor_sound (gx : Nat) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (kernarg : Nat → BitVec 32) (hka : HKernelKernargMatches wg4WaveCondReduceU32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X Y : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 128) X)
+    (hY : HoldsF32 hbm₀ (laneView (ptrs 1) gx 128) Y)
+    (hB : 4 * (gx * 128) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated wg4WaveCondReduceU32Rdna3HK 4 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0), (6, 8)], [(8, 16)], 18⟩ kernarg 0)
+    {gsF : InflightGridState gx 4 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec wg4WaveCondReduceU32Rdna3Verified.emitted
+      (gridInit (vkLaunch wg4WaveCondReduceU32Rdna3Verified 4 kernarg wg1D) hbm₀) gsF) :
+    HoldsF32 gsF.hbm (laneView (ptrs 2) gx 128) (rowCondReduceU32 (u32s 0) 128 X Y) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 2) gx 128) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hG, hFr⟩ := wg4WaveCondReduceU32Rdna3_grid_sound gx ptrs u32s kernarg hka hbm₀ hB hSep hsep hC hExec
+  have hR := lane_tensor_of_grid (NW := 4) (T := 128) (idx := (fun (w : Fin 4) (l : Fin 32) => w.val * 32 + l.val)) (rowCondReduceU32 (u32s 0) 128 (laneRead hbm₀ (ptrs 0) 128) (laneRead hbm₀ (ptrs 1) 128))
+    (fun w l => by have := w.isLt; have := l.isLt; omega) (fun c hc => ⟨⟨c / 32, by omega⟩, ⟨c % 32, Nat.mod_lt _ (by decide)⟩, by simp only; omega⟩) hG
+    (fun wgX hX stF hRun w l => (wg4WaveCondReduceU32Rdna3_emitted_inflight_refines_hbm ptrs u32s kernarg hka hbm₀
+      wgX 0 0 (lane_bound hX hB) (hSep wgX hX) stF hRun).1 w l) hFr
+  refine ⟨fun i j hi hj => (hR.1 i j hi hj).trans ?_, hR.2⟩
+  exact by simp only [rowCondReduceU32]; exact congrArg (BitVec.ofNat 32) (List.foldl_ext _ _ _ (fun s c hc => by simp only [laneRead_eq hX i c hi (List.mem_range.1 hc), laneRead_eq hY i c hi (List.mem_range.1 hc)]))
+
+/-- **Tensor-level soundness of `wg8WaveCondDotOrSumFp32Rdna3`**: one launch on `gx` workgroups computes the
+`f32` row dot product or row sum (butterfly order) `rowCondDotOrSum (u32s 0) 8 X Y` on the whole `gx × 256` output tensor. -/
+theorem wg8WaveCondDotOrSumFp32Rdna3_tensor_sound (gx : Nat) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
+    (kernarg : Nat → BitVec 32) (hka : HKernelKernargMatches wg8WaveCondDotOrSumFp32Rdna3HK ptrs u32s kernarg)
+    (hbm₀ : HBM) (X Y : MatF32)
+    (hX : HoldsF32 hbm₀ (laneView (ptrs 0) gx 256) X)
+    (hY : HoldsF32 hbm₀ (laneView (ptrs 1) gx 256) Y)
+    (hB : 4 * (gx * 256) < 2 ^ 32)
+    (hSep : ∀ wgX, wgX < gx → LaneWindowsSeparated wg8WaveCondDotOrSumFp32Rdna3HK 8 ptrs wgX)
+    (hsep : WindowsSeparated ⟨[(4, 0), (6, 8)], [(8, 16)], 18⟩ kernarg 0)
+    {gsF : InflightGridState gx 8 32} (hC : GridComplete gsF)
+    (hExec : InflightGridExec wg8WaveCondDotOrSumFp32Rdna3Verified.emitted
+      (gridInit (vkLaunch wg8WaveCondDotOrSumFp32Rdna3Verified 8 kernarg wg1D) hbm₀) gsF) :
+    HoldsF32 gsF.hbm (laneView (ptrs 2) gx 256) (rowCondDotOrSum (u32s 0) 8 X Y) ∧
+      (∀ a, ¬ footF32 (laneView (ptrs 2) gx 256) a → gsF.hbm a = hbm₀ a) := by
+  obtain ⟨hG, hFr⟩ := wg8WaveCondDotOrSumFp32Rdna3_grid_sound gx ptrs u32s kernarg hka hbm₀ hB hSep hsep hC hExec
+  have hR := lane_tensor_of_grid (NW := 8) (T := 256) (idx := (fun (w : Fin 8) (l : Fin 32) => w.val * 32 + l.val)) (rowCondDotOrSum (u32s 0) 8 (laneRead hbm₀ (ptrs 0) 256) (laneRead hbm₀ (ptrs 1) 256))
+    (fun w l => by have := w.isLt; have := l.isLt; omega) (fun c hc => ⟨⟨c / 32, by omega⟩, ⟨c % 32, Nat.mod_lt _ (by decide)⟩, by simp only; omega⟩) hG
+    (fun wgX hX stF hRun w l => (wg8WaveCondDotOrSumFp32Rdna3_emitted_inflight_refines_hbm ptrs u32s kernarg hka hbm₀
+      wgX 0 0 (lane_bound hX hB) (hSep wgX hX) stF hRun).1 w l) hFr
+  refine ⟨fun i j hi hj => (hR.1 i j hi hj).trans ?_, hR.2⟩
+  exact by simp only [rowCondDotOrSum]; split <;> exact butterflyTree_congr .sum (fun c hc => by simp only [laneRead_eq hX i c hi hc, laneRead_eq hY i c hi hc]) 8 le_rfl j hj
 
 -- ===========================================================================
 -- Non-divisible lengths: the masked `tail_*` kernels on vectors of any length `n ≤ 32 gx`
