@@ -34,7 +34,7 @@ variable [OpLean.Lang.HwFp]
 
 /-- The catalogue fused GEMM + ReLU kernel as a unified source AST. -/
 def gemmReluFastAst : KernelAst :=
-  .gemmFast "multi_wave_wmma_gemm128_relu_rdna3" "mw128_relu_wmma_gemm_grid" [] mw128ReluEpilogue
+  .gemmFast "multi_wave_wmma_gemm128_relu_rdna3" "mw128_relu_wmma_gemm_grid" [] (some mw128ReluEpilogue)
 
 set_option maxRecDepth 100000 in
 theorem gemmReluFast_gates : gemmReluFastAst.Gates multiWaveWmmaGemm128ReluRdna3Verified :=
@@ -83,7 +83,7 @@ theorem gemmReluFast_unified_reproves_catalogue
   have hU := (KernelAst.compile_sound gemmReluFastAst multiWaveWmmaGemm128ReluRdna3Verified
     ByteArray.empty rfl gemmReluFast_gates L ⟨hka, hBoundA, hBoundB, hN128, hBoundC⟩ _
     (abiLaunchAgree_refl _ _ _ _ _ _ _)).1 stF hRun
-  obtain ⟨hV, hFr⟩ := KernelAst.spec_gemmFast gemmReluFast_epStep hU
+  obtain ⟨hV, hFr⟩ := KernelAst.spec_gemmFast (epi := some mw128ReluEpilogue) gemmReluFast_epStep hU
   refine ⟨fun r c hr hc => ?_, fun a ha => hFr a ha⟩
   have h := hV Amat BmatT ⟨hInitA, hInitB⟩ r c hr hc
   simpa [EpV.interp, EpC.interp, lowerMapOp, L] using h

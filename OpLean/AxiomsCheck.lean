@@ -1210,3 +1210,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Examples.Language.gemmReluFast_gates
 #print axioms OpLean.Examples.Language.gemmReluFast_epStep
 #print axioms OpLean.Examples.Language.gemmReluFast_unified_reproves_catalogue
+#print axioms OpLean.Compiler.Language.matrixWg_inflightSound
+#print axioms OpLean.Compiler.Language.gemm1Deep_inflightSound
+#print axioms OpLean.Compiler.Language.mkFastGemm128_storeSites_of_epTransform
+#print axioms OpLean.Compiler.Language.gemmFast_execWP
