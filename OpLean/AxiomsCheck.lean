@@ -723,6 +723,25 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Lang.gfx11EmitCheck_execHazardSafe
 #print axioms OpLean.Lang.gfx11EmitCheck_encode
 #print axioms OpLean.Lang.VerifiedKernel.emitted_execHazardSafe
+-- gfx942 (CDNA3) s_nop wait states of the encoded program (OpLean.Lang.Cdna3NopEmit / VerifiedEncoded)
+#print axioms OpLean.Lang.checkCfgNopSafeL_sound
+#print axioms OpLean.Lang.cdna3NopCheckProgram_sound
+#print axioms OpLean.Lang.cdna3FixNops_spec
+#print axioms OpLean.Lang.cdna3FixNops_bvFallthroughCfgExec_iff
+#print axioms OpLean.Lang.cdna3FixNops_bvWgFallthroughExec_iff
+#print axioms OpLean.Lang.cdna3_mfma16x16x16bf16_vmem_read_7
+#print axioms OpLean.Lang.cdna3_intervening_mfma_counts_one_llvm
+#print axioms OpLean.Lang.cdna3_trans_forwarding_1
+#print axioms OpLean.Lang.cdna3_ds_srcC_war_3
+#print axioms OpLean.Lang.VerifiedKernel.encoded_cdna3NopSafe
+#print axioms OpLean.Lang.VerifiedKernel.encoded_encode_ok
+#print axioms OpLean.Lang.VerifiedKernel.encoded_bvExec_iff
+#print axioms OpLean.Lang.VerifiedKernel.encoded_bvWgExec_iff
+#print axioms OpLean.Lang.VerifiedKernel.encoded_gfx11HazardSafe
+#print axioms OpLean.Lang.VerifiedKernel.encoded_cfgSafe
+#print axioms OpLean.High.verifiedKernel_elfCo_sound_encoded
+-- s_load alignment in the gfx942 encodability check (task B)
+#print axioms OpLean.High.checkCdna3InstrCdna3OkBool_sound
 #print axioms OpLean.Lang.VerifiedKernel.emitted_encode_ok
 #print axioms OpLean.Lang.VerifiedKernel.emitted_userSgprInit16
 #print axioms OpLean.High.strongIR_wave_to_elfCo_emitted_sound

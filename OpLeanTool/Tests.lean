@@ -1879,9 +1879,10 @@ private def testStrongIrComplexityAndZeroTouchCoLiveLean (repoRoot : System.File
       let _hZero := vk.emitted_zeroSpill
       let _hLds := vk.emitted_ldsFit
       let _hHz := vk.emitted_execHazardSafe
-      let _hEnc := vk.emitted_encode_ok
+      let _hEnc := vk.encoded_encode_ok
+      let _hNop := vk.encoded_cdna3NopSafe
       let coPath := tmpDir / s!"{slug}_verified.co"
-      let rep ← emitAndVerifyCo vk.emitted isaPath coPath
+      let rep ← emitAndVerifyCo vk.encoded isaPath coPath
       assertTrue rep.vendorBytesMatch s!"{slug} verified encoder = vendor-table encoder (all operand fields)"
       assertTrue rep.encodeCheckOk s!"{slug} checkProgramEncodeBool on the emitted program"
       assertEq rep.decodeRate 1.0 s!"{slug} CoEmitter decodeRate=1.0"
