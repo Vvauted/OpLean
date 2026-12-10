@@ -1118,3 +1118,22 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Lang.issue_pairOk_of_stepSafeR
 #print axioms OpLean.Lang.nonMem_disj_of_stepSafeR
 #print axioms OpLean.Lang.relaxed_barrier_still_drains
+
+-- Phase 2: `Vvauted/Complexity`-style `gpu_program` Language, Borrowed Buffer Frames, & Three-Premise Emitted Realization (`OpLean.Language.*`, `OpLean.Compiler.Language.*`):
+#print axioms OpLean.Language.Buffer.contents_of_preservesOutside_disjoint
+#print axioms OpLean.Language.Buffer.contents_slice
+#print axioms OpLean.Language.MatrixBuf.contents_of_preservesOutside_disjoint
+#print axioms OpLean.Language.Gpu.readBuf_spec
+#print axioms OpLean.Language.Gpu.writeBuf_frame_spec
+#print axioms OpLean.Language.Gpu.unsynced_smem_read_faults
+#print axioms OpLean.Language.Gpu.sync_spec
+#print axioms OpLean.Language.Gpu.forRange_spec
+#print axioms OpLean.Language.Gpu.forFold_spec
+#print axioms OpLean.Language.Tile.deinterleave2_interleave2
+#print axioms OpLean.Language.sliceBuf_spec
+#print axioms OpLean.Compiler.Language.HbmRep.read_f32
+#print axioms OpLean.Compiler.Language.HbmRep.read_bf16
+#print axioms OpLean.Compiler.Language.HbmRep.disjoint_slices_same_arena
+#print axioms OpLean.Compiler.Language.rdna3_occupancy_configs_valid
+#print axioms OpLean.Compiler.Language.DerivedGpuCost.ofGKernel_eq
+#print axioms OpLean.Compiler.Language.GpuRealizable.inflightEmitted_le

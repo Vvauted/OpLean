@@ -186,3 +186,8 @@ public import OpLean.High.EmittedProgress
 public import OpLean.High.InitFidelity
 public import OpLean.AMDGPU.CfgScoreboardR
 public import OpLean.Lang.InflightRelaxed
+public import OpLean.Language.Heap
+public import OpLean.Language.Eval
+public import OpLean.Language.Syntax
+public import OpLean.Compiler.Language.Rep
+public import OpLean.Compiler.Language.Realize
