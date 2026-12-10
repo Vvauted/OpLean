@@ -1146,3 +1146,11 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Examples.Language.FusedGemmReduceProgram.fusedGemmRowSum_total_with_frame
 #print axioms OpLean.Examples.Language.LlmOpsProgram.ropeTile_even_odd
 #print axioms OpLean.Examples.Language.LlmOpsProgram.swigluArenaStep_total
+
+-- Phase 4: Full LLM Math Specs, 3D Grid `InflightGridRun` Confluence & 9-Stage Verified Transformer Layer (`OpLean.Llm.SpecFull`, `OpLean.Grid.InflightGrid`):
+#print axioms OpLean.Llm.swigluElem_eq_mathSpec
+#print axioms OpLean.Llm.ropeTile_eq_mathSpec
+#print axioms OpLean.Llm.newtonRsqrtStep_iter3_eq
+#print axioms OpLean.Grid.inflightGrid_progress
+#print axioms OpLean.Grid.inflightGrid_disjoint_sound
+#print axioms OpLean.Grid.verifiedTransformerLayer_emitted_inflight_sound

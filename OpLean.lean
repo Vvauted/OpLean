@@ -192,3 +192,5 @@ public import OpLean.Language.Syntax
 public import OpLean.Compiler.Language.Rep
 public import OpLean.Compiler.Language.Realize
 public import OpLean.Examples.Language.FlagshipGpuPrograms
+public import OpLean.Llm.SpecFull
+public import OpLean.Grid.InflightGrid
