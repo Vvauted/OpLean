@@ -23,6 +23,8 @@ import OpLean.High.MultiWaveGemmDefs
 import OpLean.High.MultiWaveGemmFastDefs
 import OpLean.High.FlashAttentionRdna3Defs
 import OpLean.High.MultiWaveGemmReluDefs
+import OpLean.High.InitFidelity
+import OpLean.Compiler.Language.Realize
 import OpLean.High.GemmAblationDefs
 import OpLean.High.SuiteNormReduce
 import OpLean.High.SuiteMatrixEpilogueDefs
@@ -210,6 +212,7 @@ private def printUsage : IO Unit := do
   IO.println "  gen-rdna3-isa [--xml FILE] [--zip FILE] [--out-json FILE] [--out-lean FILE]"
   IO.println "  emit-co (--list | --self-test | --all [--out DIR] [--manifest FILE] | <kernel> [--out FILE] [--manifest FILE]) [--isa FILE]"
   IO.println "  emit-high-co (--list | <kernel> [--out FILE | FILE])"
+  IO.println "  verify-cand (--list | <kernel>) [--json] [--out FILE]"
   IO.println "  emit-high-ptx (--list | <kernel> [--allow-skeleton] [--out FILE | FILE])"
   IO.println "  diagnose-high (--list | <kernel>) [--json]"
   IO.println "  bounds --kernel (tiled_gemm|flash_attention) [--M N] [--N N] [--K N] [--B N] [--d N] [--Br N] [--elem-bytes N]"
@@ -352,10 +355,10 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         | some p => pure (System.FilePath.mk p)
         | none =>
             if (targetFile.extension.getD "").toLower == "co" then
-              let arch ← peekAmdgpuElfArch targetFile
-              if arch == "gfx1100" then
+              let elfArch ← peekAmdgpuElfArch targetFile
+              if elfArch == "gfx1100" then
                 pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
-              else if arch == "gfx950" then
+              else if elfArch == "gfx950" then
                 let c4 := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
                 if (← c4.pathExists) then pure c4 else pure defaultIsa
               else
@@ -430,10 +433,10 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         | some p => pure (System.FilePath.mk p)
         | none =>
             if (targetFile.extension.getD "").toLower == "co" then
-              let arch ← peekAmdgpuElfArch targetFile
-              if arch == "gfx1100" then
+              let elfArch ← peekAmdgpuElfArch targetFile
+              if elfArch == "gfx1100" then
                 pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
-              else if arch == "gfx950" then
+              else if elfArch == "gfx950" then
                 let c4 := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
                 if (← c4.pathExists) then pure c4 else pure defaultIsa
               else
@@ -519,10 +522,10 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
         match pa.getOpt "--isa" with
         | some p => pure (System.FilePath.mk p)
         | none =>
-            let arch ← peekAmdgpuElfArch inCo
-            if arch == "gfx1100" then
+            let elfArch ← peekAmdgpuElfArch inCo
+            if elfArch == "gfx1100" then
               pure (repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json")
-            else if arch == "gfx950" then
+            else if elfArch == "gfx950" then
               let c4 := repoRoot / "specs" / "amdgpu" / "cdna4_isa_table.json"
               if (← c4.pathExists) then pure c4 else pure defaultIsa
             else
@@ -731,6 +734,63 @@ private def runSubcmd (cmd : String) (rest : List String) (repoRoot : System.Fil
       catch err =>
         eprintln s!"[audit-universal] ERROR: {err}"
         return 2
+
+  | "verify-cand" =>
+      let pa ← match parseCliArgs rest ["--out"] with
+        | .ok x => pure x | .error e => eprintln e; return 2
+      if pa.hasFlag "--list" then
+        for (nm, nw, _) in OpLean.High.gfx1100VerifiedCatalog do
+          IO.println s!"{nm} (waves={nw})"
+        return 0
+      if pa.pos.size < 1 then
+        eprintln "verify-cand requires (--list | <kernel>) [--json] [--out FILE]"
+        return 2
+      let name := pa.pos[0]!
+      let t0 ← IO.monoNanosNow
+      match OpLean.High.gfx1100VerifiedCatalog.find? (fun e => e.1 == name) with
+      | none =>
+          eprintln s!"Unknown verified gfx1100 candidate: '{name}'"
+          return 2
+      | some (_, nw, vk) =>
+          let inflightOk := vk.kernel.inflightCheck nw 32
+          let defUseOk := vk.defUseOk
+          let vgprs := vk.kernel.vgprCount
+          let wps := OpLean.AMDGPU.rdna3WavesPerSimd vgprs 32
+          let cost := OpLean.Compiler.Language.DerivedGpuCost.ofGKernel (fun _ => 64) vk.kernel
+          let allOk := inflightOk && defUseOk && (cost.smemExtraReplays == 0)
+          let mut emittedPath := ""
+          let mut decodeRate := 1.0
+          if let some outStr := pa.getOpt "--out" then
+            let outPath := System.FilePath.mk outStr
+            if let some par := outPath.parent then IO.FS.createDirAll par
+            let isaPath := repoRoot / "specs" / "amdgpu" / "rdna3_isa_table.json"
+            let rep ← emitAndVerifyCo vk.emitted isaPath outPath
+            emittedPath := outPath.toString
+            decodeRate := rep.decodeRate
+          let t1 ← IO.monoNanosNow
+          let elapsedMs := (t1 - t0).toFloat / 1000000.0
+          if pa.hasFlag "--json" then
+            let j := Lean.Json.mkObj
+              [ ("ok", Lean.toJson allOk)
+              , ("kernel", Lean.toJson name)
+              , ("waves", Lean.toJson nw)
+              , ("vgprs", Lean.toJson vgprs)
+              , ("wavesPerSimd", Lean.toJson wps)
+              , ("inflightCheck", Lean.toJson inflightOk)
+              , ("defUseOk", Lean.toJson defUseOk)
+              , ("flops", Lean.toJson cost.flops)
+              , ("hbmReadElems", Lean.toJson cost.hbmReadElems)
+              , ("hbmWriteElems", Lean.toJson cost.hbmWriteElems)
+              , ("smemExtraReplays", Lean.toJson cost.smemExtraReplays)
+              , ("syncBarriers", Lean.toJson cost.syncBarriers)
+              , ("emittedCo", Lean.toJson emittedPath)
+              , ("decodeRate", Lean.toJson decodeRate)
+              , ("elapsedMs", Lean.toJson elapsedMs)
+              ]
+            IO.println j.pretty
+          else
+            IO.println s!"[verify-cand] {name}: ok={allOk} waves={nw} vgprs={vgprs} waves/SIMD={wps} inflight={inflightOk} defUse={defUseOk} replays={cost.smemExtraReplays} flops={cost.flops} ({elapsedMs} ms)"
+          return if allOk then 0 else 1
 
   | "emit-high-co" =>
       let pa ← match parseCliArgs rest ["--out"] with
