@@ -104,20 +104,22 @@ def firstHit {α : Type} (f : Nat → Option α) : Nat → Option α
     | some x => some x
     | none => f n
 
-theorem firstHit_unique {α : Type} (f : Nat → Option α) (r : Nat) (x : α) (hr : f r = some x)
-    (hother : ∀ i, i ≠ r → f i = none) : ∀ n, r < n → firstHit f n = some x
-  | 0, h => absurd h (Nat.not_lt_zero _)
-  | n + 1, h => by
+theorem firstHit_none {α : Type} (f : Nat → Option α) :
+    ∀ m, (∀ i, i < m → f i = none) → firstHit f m = none
+  | 0, _ => rfl
+  | m + 1, h => by simp only [firstHit, firstHit_none f m (fun i hi => h i (by omega)), h m (by omega)]
+
+theorem firstHit_unique {α : Type} (f : Nat → Option α) (r : Nat) (x : α) (hr : f r = some x) :
+    ∀ n, r < n → (∀ i, i < n → i ≠ r → f i = none) → firstHit f n = some x
+  | 0, h, _ => absurd h (Nat.not_lt_zero _)
+  | n + 1, h, hother => by
       simp only [firstHit]
       by_cases hn : r < n
-      · rw [firstHit_unique f r x hr hother n hn]
+      · rw [firstHit_unique f r x hr n hn (fun i hi hir => hother i (by omega) hir)]
       · have hrn : r = n := by omega
-        have hnone : firstHit f n = none := firstHit_none n (fun i hi => hother i (by omega))
+        have hnone : firstHit f n = none :=
+          firstHit_none f n (fun i hi => hother i (by omega) (by omega))
         rw [hnone, ← hrn, hr]
-where
-  firstHit_none : ∀ m, (∀ i, i < m → f i = none) → firstHit f m = none
-    | 0, _ => rfl
-    | m + 1, h => by simp only [firstHit, firstHit_none m (fun i hi => h i (by omega)), h m (by omega)]
 
 theorem firstHit_some {α : Type} (f : Nat → Option α) :
     ∀ n x, firstHit f n = some x → ∃ i, i < n ∧ f i = some x
@@ -148,6 +150,70 @@ instance (v : GView) (P : Nat → Nat) (i j : Nat) : Decidable (v.Inb P i j) := 
 def hit (v : GView) (P : Nat → Nat) (bx by_ r0 c0 R C n : Nat) : Option (Nat × Nat) :=
   firstHit (fun i => firstHit (fun j =>
     if v.Inb P (r0 + i) (c0 + j) ∧ v.elem P bx by_ (r0 + i) (c0 + j) = n then some (i, j) else none) C) R
+
+end GView
+
+/-- Double search finds the unique hit. -/
+theorem firstHit2_unique {α : Type} (f : Nat → Nat → Option α) (R C r c : Nat) (x : α)
+    (hr : r < R) (hc : c < C) (hx : f r c = some x)
+    (hother : ∀ i j, i < R → j < C → (i ≠ r ∨ j ≠ c) → f i j = none) :
+    firstHit (fun i => firstHit (fun j => f i j) C) R = some x :=
+  firstHit_unique _ r x
+    (firstHit_unique _ c x hx C hc (fun j hj hjc => hother r j hr hj (Or.inr hjc))) R hr
+    (fun i hi hir => firstHit_none _ C (fun j hj => hother i j hi hj (Or.inl hir)))
+
+/-- Double search misses. -/
+theorem firstHit2_none {α : Type} (f : Nat → Nat → Option α) (R C : Nat)
+    (h : ∀ i j, i < R → j < C → f i j = none) :
+    firstHit (fun i => firstHit (fun j => f i j) C) R = none :=
+  firstHit_none _ R (fun i hi => firstHit_none _ C (fun j hj => h i j hi hj))
+
+/-- Row-major injectivity. -/
+theorem rowMajor_inj {W i j i' j' : Nat} (hj : j < W) (hj' : j' < W) (h : i * W + j = i' * W + j') :
+    i = i' ∧ j = j' := by
+  have hW : 0 < W := by omega
+  have h1 : (i * W + j) / W = i := by
+    rw [Nat.add_comm, Nat.add_mul_div_right _ _ hW, Nat.div_eq_of_lt hj, Nat.zero_add]
+  have h2 : (i' * W + j') / W = i' := by
+    rw [Nat.add_comm, Nat.add_mul_div_right _ _ hW, Nat.div_eq_of_lt hj', Nat.zero_add]
+  have hi : i = i' := by rw [← h1, ← h2, h]
+  subst hi
+  exact ⟨rfl, by omega⟩
+
+namespace GView
+
+theorem hit_some (V : GView) (P : Nat → Nat) (bx by_ r0 c0 R C n : Nat) (ij : Nat × Nat)
+    (h : V.hit P bx by_ r0 c0 R C n = some ij) :
+    ij.1 < R ∧ ij.2 < C ∧ V.Inb P (r0 + ij.1) (c0 + ij.2) ∧
+      V.elem P bx by_ (r0 + ij.1) (c0 + ij.2) = n := by
+  obtain ⟨i, hi, hf⟩ := firstHit_some _ R ij h
+  obtain ⟨j, hj, hg⟩ := firstHit_some _ C ij hf
+  by_cases hc : V.Inb P (r0 + i) (c0 + j) ∧ V.elem P bx by_ (r0 + i) (c0 + j) = n
+  · rw [if_pos hc] at hg; cases hg; exact ⟨hi, hj, hc.1, hc.2⟩
+  · rw [if_neg hc] at hg; cases hg
+
+theorem hit_elem (V : GView) (P : Nat → Nat) (bx by_ r0 c0 R C r c : Nat) (hr : r < R) (hc : c < C)
+    (hin : V.Inb P (r0 + r) (c0 + c))
+    (inj : ∀ i j, i < R → j < C → V.Inb P (r0 + i) (c0 + j) →
+      V.elem P bx by_ (r0 + i) (c0 + j) = V.elem P bx by_ (r0 + r) (c0 + c) → i = r ∧ j = c) :
+    V.hit P bx by_ r0 c0 R C (V.elem P bx by_ (r0 + r) (c0 + c)) = some (r, c) := by
+  unfold GView.hit
+  apply firstHit2_unique _ R C r c (r, c) hr hc (by rw [if_pos ⟨hin, rfl⟩])
+  intro i j hi hj hne
+  rw [if_neg]
+  rintro ⟨hin', he⟩
+  obtain ⟨rfl, rfl⟩ := inj i j hi hj hin' he
+  rcases hne with h | h <;> exact h rfl
+
+theorem hit_none (V : GView) (P : Nat → Nat) (bx by_ r0 c0 R C n : Nat)
+    (h : ∀ i j, i < R → j < C → V.Inb P (r0 + i) (c0 + j) → V.elem P bx by_ (r0 + i) (c0 + j) ≠ n) :
+    V.hit P bx by_ r0 c0 R C n = none := by
+  unfold GView.hit
+  apply firstHit2_none
+  intro i j hi hj
+  rw [if_neg]
+  rintro ⟨hin, he⟩
+  exact h i j hi hj hin he
 
 end GView
 

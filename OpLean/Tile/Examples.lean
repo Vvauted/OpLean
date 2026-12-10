@@ -38,6 +38,18 @@ abbrev prm (i : Nat) (k : Nat := 1) : Lin := Lin.param i k
 
 /-! ## 1. GEMM 128 × 128 with epilogue -/
 
+/-- The output view of `gemm128` (`C : M × N`, row-major, block `(bx, by)` owns tile `(by, bx)`). -/
+def gemm128CView : GView :=
+  { buf := 2, rows := prm 0 128, cols := prm 1 128, rs := prm 1 128,
+    ownR := .tile .y 128, ownC := .tile .x 128 }
+
+/-- K-loop body of `gemm128`: stage the `A` and `Bᵀ` K-slices in shared, barrier, WMMA. -/
+def gemm128LoopBody : Stmt := Stmt.seqs
+  [ .copy (.view 0 { cy := 128 } (AExpr.iter 0 32)) (.sh 0)
+  , .copy (.view 1 { cx := 128 } (AExpr.iter 0 32)) (.sh 1)
+  , .barrier
+  , .gemm (.sh 0) (.sh 1) 0 ]
+
 /-- `C = epi(A · B)` (`A : M × K`, `Bᵀ : N × K`, bf16; `C : M × N`, f32), one `128 × 128` tile per
 block, 8 waves on a 2 × 4 WMMA grid. -/
 def gemm128 (epi : EpilogueAst) : Prog where
@@ -49,17 +61,12 @@ def gemm128 (epi : EpilogueAst) : Prog where
   views :=
     [ { buf := 0, rows := prm 0 128, cols := prm 2 32, rs := prm 2 32 }
     , { buf := 1, rows := prm 1 128, cols := prm 2 32, rs := prm 2 32 }
-    , { buf := 2, rows := prm 0 128, cols := prm 1 128, rs := prm 1 128,
-        ownR := .tile .y 128, ownC := .tile .x 128 } ]
+    , gemm128CView ]
   shared := [⟨128, 32, .bf16, .xorSwizzle 3⟩, ⟨128, 32, .bf16, .xorSwizzle 3⟩]
   frags := [⟨128, 128, .f32, .wmma .c 2 4⟩]
   body := Stmt.seqs
     [ .fill (.fr 0) 0
-    , .loop 0 (prm 2) 2 (Stmt.seqs
-        [ .copy (.view 0 { cy := 128 } (AExpr.iter 0 32)) (.sh 0)
-        , .copy (.view 1 { cx := 128 } (AExpr.iter 0 32)) (.sh 1)
-        , .barrier
-        , .gemm (.sh 0) (.sh 1) 0 ])
+    , .loop 0 (prm 2) 2 gemm128LoopBody
     , .epi 0 epi
     , .copy (.fr 0) (.view 2 { cy := 128 } { cx := 128 }) ]
 
