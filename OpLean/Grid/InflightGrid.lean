@@ -20,16 +20,24 @@ Completes the 3-tier compositional verification story on `vk.emitted` binaries:
   `BitVec 64 → BitVec 32` while each workgroup executes `vk.emitted` asynchronously via
   `InflightFtStep` with private LDS, registers, and in-flight queues.
   * `inflightGrid_progress`: 3D grid deadlock-free progress from any non-halted grid state;
-  * `inflightGrid_disjoint_sound`: under pairwise-disjoint output footprints `OwnedWrite wg` and
-    read-write separation, ANY asynchronous workgroup interleaving produces the exact deterministic
-    merged HBM (`mergeGridHbm`) and preserves all HBM outside `⋃ wg, OwnedWrite wg`!
-- **Tier 3 (Multi-Kernel Sequential Host-Dispatch Pipeline — `InflightPipelineRun` &
-  `verifiedTransformerLayer_emitted_inflight_sound`)**:
-  Models sequential host launches over ONE shared HBM `Arena` (`SmolLM2-135M` / `stories260K`
-  architecture), and instantiates the complete 9-stage Transformer Decoder Layer executing
-  verified RDNA3 `vk.emitted` binaries with `inflightCheck = true`, `defUseOk = true`,
-  deadlock-free `InflightFtStep` progress, and end-to-end `HbmRep` + `gpu_buffer_frame`
-  composition!
+  * `inflightGrid_disjoint_sound`: an abstract confluence lemma. **Caveat:** its hypotheses
+    `hStepFrame` / `hStepIndep` quantify over *all* in-flight states (reachable or not) and are
+    not satisfiable by real kernels (an arbitrary unreachable state may issue a store anywhere,
+    and performed entries carry HBM snapshots, so local states never agree across different
+    HBMs). It is kept for reference only. The usable theorem is
+    `OpLean.Grid.inflightGrid_sound_of_confined` (`OpLean.Grid.GridSound`), whose hypotheses are
+    about states reachable *in isolation* from the launch state and are discharged mechanically
+    by the pointer-provenance check (`OpLean.Grid.PtrProv`); it is instantiated for catalogue
+    kernels in `OpLean.Grid.GridGemm` / `OpLean.Grid.GridLane`.
+- **Stage catalogue (`smollm2TransformerLayerPlan`, `verifiedTransformerLayer_emitted_inflight_sound`)**:
+  **Not a verified transformer layer.** These only list nine stage kernels of a decoder layer and
+  restate, for each of them independently, facts already proved per kernel (`inflightCheck`,
+  `defUseOk`, progress, any-launch transfer). No buffers are wired between stages,
+  `InflightPipelineRun` is not used, there is no layer-level specification, and the shapes are
+  not checked against what the kernels support (the GEMMs are `128 × 128`-tile kernels; SmolLM2's
+  hidden size 576 is not a multiple of 128). `transformerStageCatalogue_emitted_inflight_facts`
+  is the same statement under an accurate name. A genuine multi-kernel composition over shared
+  HBM is `OpLean.Grid.linearRmsNorm_pipeline_sound` (`OpLean.Grid.Pipeline`).
 -/
 
 @[expose] public section
@@ -131,7 +139,10 @@ def mergeGridHbm {N : Nat} (OwnedWrite : Fin N → BitVec 64 → Prop)
   (∀ (g : Fin N) (a : BitVec 64), OwnedWrite g a → hbmF a = wgHbm g a) ∧
   (∀ (a : BitVec 64), (∀ g : Fin N, ¬ OwnedWrite g a) → hbmF a = hbm₀ a)
 
-/-- **3D Grid Disjoint-Footprint Confluence (`inflightGrid_disjoint_sound`)**:
+/-- **3D Grid Disjoint-Footprint Confluence (`inflightGrid_disjoint_sound`)** — abstract lemma;
+its hypotheses quantify over *all* states and are not satisfiable by real kernels. Use
+`OpLean.Grid.inflightGrid_sound_of_confined` instead (reachable-state hypotheses, instantiated for
+catalogue kernels):
 If every workgroup `g`'s transitions only write inside `OwnedWrite g` (pairwise disjoint across
 `g₁ ≠ g₂`) and each workgroup's isolated execution is insensitive to writes in other workgroups'
 `OwnedWrite g'` (read-write separation), then ANY concurrent `InflightGridExec` projects cleanly
@@ -279,10 +290,7 @@ inductive InflightPipelineRun [HwFp] :
       InflightPipelineRun rest hbm₁ hbmF →
       InflightPipelineRun (st :: rest) hbm₀ hbmF
 
-/-- **Complete 9-Stage Verified Transformer Decoder Layer Plan (`smollm2TransformerLayerPlan`)**:
-RMSNorm → QKV GEMM → RoPE → Causal Softmax / FA2 → Out-Proj GEMM → Post-Attn Residual RMSNorm →
-Gate/Up GEMM → SwiGLU → Down-Proj GEMM — every single stage uses a certified `vk.emitted` RDNA3
-`gfx1100` binary passing BOTH `inflightCheck` AND `defUseOk`! -/
+/-- Catalogue membership gives `inflightCheck`. -/
 theorem cat_inflight (name : String) (nw : Nat) (vk : VerifiedKernel)
     (hmem : (name, nw, vk) ∈ gfx1100VerifiedCatalog) :
     vk.kernel.inflightCheck nw 32 = true :=
@@ -293,6 +301,10 @@ theorem cat_defUse (name : String) (nw : Nat) (vk : VerifiedKernel)
     vk.defUseOk = true :=
   gfx1100VerifiedCatalog_all_defUseOk (name, nw, vk) hmem
 
+/-- List of the nine stage kernels of a decoder layer (RMSNorm, QKV GEMM, RoPE, causal softmax,
+out-projection GEMM, residual RMSNorm, gate/up GEMM, SwiGLU, down GEMM), each a catalogue kernel
+passing `inflightCheck` and `defUseOk`. **Only a list:** no buffer assignment, no shapes, no
+data flow between stages (see the module docstring). -/
 def smollm2TransformerLayerPlan : List VerifiedLaunchStage :=
   let mkStage (nm catNm : String) (nw : Nat) (vk : VerifiedKernel)
       (hm : (catNm, nw, vk) ∈ gfx1100VerifiedCatalog) : VerifiedLaunchStage :=
@@ -308,9 +320,10 @@ def smollm2TransformerLayerPlan : List VerifiedLaunchStage :=
   , mkStage "down_proj_gemm128" "multi_wave_wmma_gemm128_fast_rdna3" 8 OpLean.High.multiWaveWmmaGemm128FastRdna3Verified (by simp [gfx1100VerifiedCatalog])
   ]
 
-/-- **End-to-End Verified Transformer Decoder Layer Theorem
-(`verifiedTransformerLayer_emitted_inflight_sound`)**:
-Every single stage in the 9-stage Transformer Decoder Layer (`smollm2TransformerLayerPlan`):
+/-- **Per-stage facts for the stage list `smollm2TransformerLayerPlan`.** Despite its name this is
+*not* a verified transformer layer: it states, independently for each listed stage kernel, facts
+already proved per kernel (no composition, no buffers, no layer-level specification; see the
+module docstring and `transformerStageCatalogue_emitted_inflight_facts`). For each stage:
 1. Passes `vk.kernel.inflightCheck nw 32 = true` and `vk.defUseOk = true`;
 2. Satisfies deadlock-free `InflightFtStep vk.emitted` progress from every non-halted state; and
 3. Transfers ANY asynchronous `InflightFtRun vk.emitted` from arbitrary uninitialized hardware
@@ -340,5 +353,27 @@ theorem verifiedTransformerLayer_emitted_inflight_sound [HwFp] :
     fun s hs => inflightFt_progress st.vk.emitted s hs,
     fun hbm ldsInit ka wgX wgY wgZ stLaunch stF hL hRun =>
       st.vk.emitted_defTransfer_of_defUseOk st.hDefUse F.wf hL hRun⟩
+
+/-- `verifiedTransformerLayer_emitted_inflight_sound` under an accurate name: independent per-stage
+facts for a list of nine catalogue kernels; no inter-stage composition. -/
+theorem transformerStageCatalogue_emitted_inflight_facts [HwFp] :
+    smollm2TransformerLayerPlan.length = 9 ∧
+    ∀ st ∈ smollm2TransformerLayerPlan,
+      st.vk.kernel.inflightCheck st.nw 32 = true ∧
+      st.vk.defUseOk = true ∧
+      (∀ s : InflightState st.nw 32,
+        (∃ w : Fin st.nw, s.pos w ≠ none ∨ s.pend w ≠ []) →
+        ∃ s', InflightFtStep st.vk.emitted s s') ∧
+      (∀ (hbm : BitVec 64 → BitVec 32) (ldsInit : Nat → BitVec 32)
+         (ka : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32)
+         (stLaunch stF : BvWorkgroupState st.nw 32),
+        AbiLaunchAgreeLds st.vk.emitted.userSgprPad st.vk.compiled.abi hbm ldsInit ka
+          wgX wgY wgZ stLaunch →
+        InflightFtRun st.vk.emitted stLaunch stF →
+        ∃ stF₀,
+          InflightRun st.vk.compiled
+            (abiInitBvWorkgroupStateLds st.nw 32 st.vk.compiled.abi hbm ldsInit ka wgX wgY wgZ) stF₀ ∧
+          stF.hbm = stF₀.hbm ∧ stF.lds = stF₀.lds) :=
+  verifiedTransformerLayer_emitted_inflight_sound
 
 end OpLean.Grid
