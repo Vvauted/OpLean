@@ -59,7 +59,11 @@ theorem elabS_loop_inv {sc : List Nat} {it stg : Nat} {trips : Lin} {body : Stmt
       split at hb2
       · rename_i hcond
         simp only [Option.some.injEq] at hb2
-        exact ⟨fun h => hit (Or.inl h), by omega, j, hb, rfl, hb1, hcond.1, hcond.2, hb2.symm⟩
+        have hjs := linIdx?_spec hj
+        have hjl : j < c.lins.length := by
+          by_contra hh; rw [List.getElem?_eq_none (by omega)] at hjs; cases hjs
+        exact ⟨fun h => hit (Or.inl h), by omega, j, hb, rfl, hb1,
+          findParamIdx_u32Names c nS j hjl, hcond, hb2.symm⟩
       · cases hb2
 
 theorem elabS_binds : ∀ (s : Stmt) (sc : List Nat) (h : HStmt), c.elabS p nS sc s = some h →

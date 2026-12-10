@@ -100,8 +100,8 @@ def rowSel (NW : Nat) (r : AExpr) : Option Bool :=
 def linEven (l : Lin) : Bool := l.all (· % 2 == 0)
 
 /-- Parameter names. -/
-def pname (j : Nat) : String := "p" ++ toString j
-def sname (k : Nat) : String := "s" ++ toString k
+def pname (j : Nat) : String := String.ofList (List.replicate (j + 1) (Char.ofNat 112))
+def sname (k : Nat) : String := String.ofList (List.replicate (k + 1) (Char.ofNat 115))
 
 /-! ## Allocation context -/
 
@@ -292,7 +292,7 @@ def elabS (nS : Nat) : List Nat → Stmt → Option HStmt
         | none => none
         | some j =>
             (elabS nS (it :: sc) body).bind fun hb =>
-              if findParamIdx? (c.u32Names nS) (pname j) = some j ∧ j < 16 then
+              if j < 16 then
                 some (.forLoop "k" it (.param (pname j)) (.seq hb .syncThreads))
               else none
   | _, .fill (.fr f) w =>

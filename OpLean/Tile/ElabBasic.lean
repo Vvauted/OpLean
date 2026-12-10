@@ -333,4 +333,49 @@ theorem addr_ne (p1 p2 : BitVec 64) (x y : Nat) (h1 : p1.toNat + x < 2 ^ 64) (h2
   rw [addr_toNat _ _ h1, addr_toNat _ _ h2] at this
   exact hne this
 
+/-! ## Parameter names -/
+
+theorem pname_inj {i j : Nat} (h : pname i = pname j) : i = j := by
+  have h1 := congrArg String.toList h
+  simp only [pname, String.toList_ofList] at h1
+  have h2 := congrArg List.length h1
+  simp only [List.length_replicate] at h2
+  omega
+
+theorem pname_ne_sname (i k : Nat) : pname i ≠ sname k := by
+  intro h
+  have h1 := congrArg String.toList h
+  simp only [pname, sname, String.toList_ofList, List.replicate_succ] at h1
+  exact absurd (List.head_eq_of_cons_eq h1) (by decide)
+
+theorem find_zipIdx_first {nm : String} : ∀ (l : List String) (k j : Nat), l[j]? = some nm →
+    (∀ i, i < j → l[i]? ≠ some nm) →
+    ((l.zipIdx k).find? (fun p => p.1 == nm)).map (·.2) = some (k + j)
+  | [], _, _, h, _ => by simp at h
+  | a :: l, k, 0, h, _ => by
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at h
+      subst h
+      simp [List.zipIdx_cons, List.find?_cons]
+  | a :: l, k, j + 1, h, hne => by
+      have ha : a ≠ nm := fun hh => hne 0 (by omega) (by simp [hh])
+      rw [List.zipIdx_cons, List.find?_cons]
+      have hb : ((a, k).1 == nm) = false := by simp [ha]
+      rw [hb]
+      simp only
+      rw [find_zipIdx_first l (k + 1) j (by simpa using h) (fun i hi => by simpa using hne (i + 1) (by omega))]
+      congr 1; omega
+
+/-- The loop trip-count parameter `pname j` is found at index `j` of the parameter list. -/
+theorem findParamIdx_u32Names (c : ECtx) (nS j : Nat) (hj : j < c.lins.length) :
+    findParamIdx? (c.u32Names nS) (pname j) = some j := by
+  unfold findParamIdx?
+  have h := find_zipIdx_first (nm := pname j) (c.u32Names nS) 0 j
+    (by rw [ECtx.u32Names, List.getElem?_append_left (by simp; omega), List.getElem?_map, List.getElem?_range hj]; rfl)
+    (fun i hi he => by
+      simp only [ECtx.u32Names, List.getElem?_append_left (by simp; omega : i < ((List.range c.lins.length).map pname).length),
+        List.getElem?_map, List.getElem?_range (by omega : i < c.lins.length), Option.map_some,
+        Option.some.injEq] at he
+      exact absurd (pname_inj he) (by omega))
+  simpa using h
+
 end OpLean.TileLang
