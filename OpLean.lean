@@ -239,3 +239,12 @@ public import OpLean.Tensor.Lang
 public import OpLean.Tensor.LangReal
 public import OpLean.Tensor.EndToEnd
 public import OpLean.Tensor.FlashTensor
+public import OpLean.Compiler.Language.MatrixEval
+public import OpLean.Compiler.IR.Semantics
+public import OpLean.Compiler.IR.Scalar
+public import OpLean.Compiler.IR.ScalarWave
+public import OpLean.Compiler.IR.Theorem
+public import OpLean.Compiler.IR.ScalarComplete
+public import OpLean.Compiler.IR.Sugar
+public import OpLean.Examples.IR.IRCatalog
+public import OpLean.Examples.IR.IRPorts
