@@ -642,4 +642,93 @@ theorem KernelAst.compile_sound (k : KernelAst) (vk : VerifiedKernel) (noteBytes
 
 end Master
 
+-- ===========================================================================
+-- 6. Spec extraction lemmas (for users proving math about `KernelAst.Spec`)
+-- ===========================================================================
+
+section SpecLemmas
+
+variable [OpLean.Lang.HwFp]
+
+omit [OpLean.Lang.HwFp] in
+/-- The canonical (zero-junk) hardware launch state satisfies `AbiLaunchAgree`; hence every
+`KernelAst.compile_sound` instance also covers the canonical launch. -/
+theorem abiLaunchAgree_refl {NW W : Nat} (pad : Nat) (abiCfg : GAbiConfig)
+    (hbm : BitVec 64 → BitVec 32) (kernarg : Nat → BitVec 32) (wgX wgY wgZ : BitVec 32) :
+    AbiLaunchAgree pad abiCfg hbm kernarg wgX wgY wgZ
+      (abiLaunchBvWorkgroupState pad NW W abiCfg hbm kernarg wgX wgY wgZ) :=
+  ⟨rfl, rfl, rfl, fun _ => DefAgree.refl _ _⟩
+
+/-- `tileWg` with a single full-tile store: values (canonical lane-index form) + frame. -/
+theorem KernelAst.spec_tileWg_single {hk : HKernel} {nw : Nat} {L : KLaunch}
+    {h : BitVec 64 → BitVec 32} {tid : Nat} {v : WE}
+    (hSym : (symStep true hk.body {}).map Auto.WState.outs = some [.full tid v])
+    (hS : (KernelAst.tileWg hk nw).Spec L h) :
+    (∀ (w : Fin nw) (l : Fin 32),
+      h (hElemAddr64 (L.ptrs tid) L.wgX (nw * 32) 0 (w.val * 32 + l.val)) =
+        v.canonWg nw 32 (initEnv L.hbm L.ptrs L.u32s L.wgX) (w.val * 32 + l.val)) ∧
+    (∀ a : BitVec 64,
+      (∀ (w : Fin nw) (l : Fin 32), a ≠ hElemAddr64 (L.ptrs tid) L.wgX (nw * 32) 0 (w.val * 32 + l.val)) →
+      h a = L.hbm a) := by
+  rw [Option.map_eq_some_iff] at hSym
+  obtain ⟨aF, hS', hOuts⟩ := hSym
+  simp only [KernelAst.Spec, hS'] at hS
+  rw [hOuts] at hS
+  obtain ⟨h0, hh0, hVal, hFr⟩ := hS
+  exact ⟨fun w l => by rw [hVal w l, evalWg_eq_canonWg nw 32 _ (Fin.pos l)],
+    fun a ha => (hFr a ha).trans (congrFun hh0 a)⟩
+
+/-- `tileWave` with a single predicated-tail store: in-bounds values + frame. -/
+theorem KernelAst.spec_tileWave_tail {hk : HKernel} {L : KLaunch}
+    {h : BitVec 64 → BitVec 32} {tid lenId bs : Nat} {v : WE}
+    (hSym : (symStep false hk.body {}).map Auto.WState.outs = some [.tail tid lenId bs v])
+    (hBs : 4 * (L.wgX * bs + 0 + 32) < 2 ^ 32)
+    (hS : (KernelAst.tileWave hk).Spec L h) :
+    (∀ l : Fin 32, L.wgX * bs + l.val < (L.u32s lenId).toNat →
+      h (hElemAddr64 (L.ptrs tid) L.wgX bs 0 l.val) =
+        v.canonWave 32 (initEnv L.hbm L.ptrs L.u32s L.wgX) l.val) ∧
+    (∀ a : BitVec 64,
+      (∀ l : Fin 32, L.wgX * bs + l.val < (L.u32s lenId).toNat →
+        a ≠ hElemAddr64 (L.ptrs tid) L.wgX bs 0 l.val) →
+      h a = L.hbm a) := by
+  rw [Option.map_eq_some_iff] at hSym
+  obtain ⟨aF, hS', hOuts⟩ := hSym
+  simp only [KernelAst.Spec, hS'] at hS
+  rw [hOuts] at hS
+  obtain ⟨h0, hh0, hVal, hFr⟩ := hS
+  have hInj : LaneInj 32 (initEnv L.hbm L.ptrs L.u32s L.wgX) tid bs :=
+    suiteElemAddr64_inj (L.ptrs tid) L.wgX bs 0 hBs
+  exact ⟨fun l hl => by rw [hVal hInj l hl, evalWave_eq_canonWave],
+    fun a ha => (hFr a ha).trans (congrFun hh0 a)⟩
+
+/-- `tileWave` with a single full-tile store: values + frame. -/
+theorem KernelAst.spec_tileWave_full {hk : HKernel} {L : KLaunch}
+    {h : BitVec 64 → BitVec 32} {tid : Nat} {v : WE}
+    (hSym : (symStep false hk.body {}).map Auto.WState.outs = some [.full tid v])
+    (hBound : 4 * (L.wgX * 32 + 32) < 2 ^ 32)
+    (hS : (KernelAst.tileWave hk).Spec L h) :
+    (∀ l : Fin 32, h (hElemAddr64 (L.ptrs tid) L.wgX 32 0 l.val) =
+        v.canonWave 32 (initEnv L.hbm L.ptrs L.u32s L.wgX) l.val) ∧
+    (∀ a : BitVec 64, (∀ l : Fin 32, a ≠ hElemAddr64 (L.ptrs tid) L.wgX 32 0 l.val) →
+      h a = L.hbm a) := by
+  rw [Option.map_eq_some_iff] at hSym
+  obtain ⟨aF, hS', hOuts⟩ := hSym
+  simp only [KernelAst.Spec, hS'] at hS
+  rw [hOuts] at hS
+  obtain ⟨h0, hh0, hVal, hFr⟩ := hS
+  have hInj : LaneInj 32 (initEnv L.hbm L.ptrs L.u32s L.wgX) tid 32 :=
+    suiteElemAddr64_inj (L.ptrs tid) L.wgX 32 0 (by simpa using hBound)
+  exact ⟨fun l => by rw [hVal hInj l, evalWave_eq_canonWave],
+    fun a ha => (hFr a ha).trans (congrFun hh0 a)⟩
+
+/-- `gemmFast`: the spec with the extracted epilogue transform. -/
+theorem KernelAst.spec_gemmFast {n gn : String} {ps : List String} {ep : HStmt} {aF : EpState}
+    (hSym : epStep ep {} = some aF) {L : KLaunch} {h : BitVec 64 → BitVec 32}
+    (hS : (KernelAst.gemmFast n gn ps ep).Spec L h) :
+    gemmFastSpec (aF.acc.interp L.u32s) L h := by
+  simp only [KernelAst.Spec, hSym] at hS
+  exact hS
+
+end SpecLemmas
+
 end OpLean.Compiler.Language

@@ -201,3 +201,4 @@ public import OpLean.Examples.Language.CompiledCrossCerts
 public import OpLean.Examples.Language.CompiledGpuPrograms
 public import OpLean.Compiler.Language.OneWaveRun
 public import OpLean.Compiler.Language.Unified
+public import OpLean.Examples.Language.UnifiedPorts
