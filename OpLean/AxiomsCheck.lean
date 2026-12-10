@@ -1177,3 +1177,16 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Examples.Language.gemmId1DeepHoisted_compiled_sound
 #print axioms OpLean.Examples.Language.gemmId1DeepUnhoisted_compiled_sound
 #print axioms OpLean.Examples.Language.scaledSwiglu_compiled_sound
+
+-- Non-vacuity of the 58-kernel vk.emitted in-flight catalogue (OpLean.High.InflightNonVacuity*):
+#print axioms OpLean.Lang.lockWalk_of_bvCfgExec_one
+#print axioms OpLean.High.inflightFtRun_emitted_exists_one
+#print axioms OpLean.High.lowerHKernel_emitted_inflightFt_exists_of_check
+#print axioms OpLean.High.lowerHKernel_emitted_inflightFt_exists_of_checkG
+#print axioms OpLean.High.lowerHKernel_scalar_emitted_inflightFt_exists
+#print axioms OpLean.High.Auto.symWg_emitted_inflight_exists
+#print axioms OpLean.Llm.LaneKernel.emitted_inflight_exists_of_functional
+#print axioms OpLean.High.oplean_gfx1100_emitted_inflight_nonvacuous
+#print axioms OpLean.High.oplean_gfx1100_emitted_inflight_sound_and_nonvacuous
+#print axioms OpLean.High.mkHKernarg_matches
+#print axioms OpLean.High.oplean_gfx1100_emitted_inflight_satisfiable
