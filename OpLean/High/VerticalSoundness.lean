@@ -13,6 +13,7 @@ public import OpLean.Lang.BarrierReduction
 public import OpLean.High.MultiWaveMatrixRefinement
 public import OpLean.High.BarrierBridge
 public import OpLean.High.Examples
+public import OpLean.Lang.VerifiedEncoded
 
 /-!
 # End-to-End Vertical Soundness: `StrongIR → GKernel → EncodeSound → ELF64 .co` (`OpLean.High.VerticalSoundness`)
@@ -423,6 +424,27 @@ theorem verifiedKernel_elfCo_sound_emitted (vk : VerifiedKernel) (noteBytes : By
            hazardSafe := vk.emitted_gfx11HazardSafe
            execHazardSafe := vk.emitted_execHazardSafe
            userSgprInit16 := fun ha hw => by rw [hU]; exact vk.emitted_userSgprInit16 ha hw }⟩
+
+omit [OpLean.Lang.HwFp] in
+/-- **Encoded-Binary Vertical Bridge (`verifiedKernel_elfCo_sound_encoded`)**: every
+`VerifiedKernel` has an ELF/`.text`/`.kd` certificate for the program the emitters actually encode,
+`vk.encoded` (`vk.emitted` on gfx1100; `vk.emitted` plus the CDNA3 `s_nop` wait states on every
+other target), and that program is free of the CDNA3 `s_nop` hazards (`Cdna3NopSafe`, vacuous on
+gfx1100) and of the gfx11 hazards (`Gfx11HazardSafe`, vacuous off gfx1100). No hypotheses. Its
+semantics is linked to `vk.compiled` by `VerifiedKernel.encoded_bvExec_iff` /
+`encoded_bvWgExec_iff`. -/
+theorem verifiedKernel_elfCo_sound_encoded (vk : VerifiedKernel) (noteBytes : ByteArray) :
+    Nonempty (VerticalElfCoCertFor vk.encoded noteBytes) ∧ Cdna3NopSafe vk.encoded ∧
+      Gfx11HazardSafe vk.encoded := by
+  obtain ⟨_, hwf, habi, _, hvg, hag, hsg, hlds, hscr, _, hpad⟩ := vk.encoded_fields
+  obtain ⟨_, _, habiE, _, hvgE, hagE, hsgE, _, _, _⟩ := vk.emitted_fields
+  refine ⟨mkVerticalElfCoCert vk vk.encoded noteBytes vk.encoded_encode_ok vk.encoded_cfgSafe
+    vk.encoded_cfgRegSafe (by rw [hlds]; exact vk.emitted_ldsFit)
+    (by rw [hscr]; exact vk.emitted_zeroSpill) (by rw [habi, habiE]) (by rw [hvg, hvgE])
+    (by rw [hag, hagE]) (by rw [hsg, hsgE]) (by rw [habi]; exact vk.emitted_kernarg)
+    (by rw [hwf]; exact vk.emitted_wave)
+    (by rw [hpad, vk.emitted_userSgprPad]; exact gfx11UserSgprPad_le _),
+    vk.encoded_cdna3NopSafe, vk.encoded_gfx11HazardSafe⟩
 
 omit [OpLean.Lang.HwFp] in
 theorem lowerHKernel_wavefrontSize_ok (hk : HKernel) :

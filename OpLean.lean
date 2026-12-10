@@ -60,6 +60,8 @@ public import OpLean.Lang.WorkgroupSem
 public import OpLean.Lang.BarrierReduction
 public import OpLean.Lang.CompileSemSound
 public import OpLean.Lang.Verified
+public import OpLean.Lang.Cdna3NopEmit
+public import OpLean.Lang.VerifiedEncoded
 public import OpLean.Lang.Gfx11Emit
 public import OpLean.Lang.Syntax
 public import OpLean.Lang.SymbolicExec.Word

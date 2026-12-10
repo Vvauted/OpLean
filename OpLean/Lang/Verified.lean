@@ -11,6 +11,7 @@ public import OpLean.Lang.CompileSound
 public import OpLean.Lang.Complexity
 public import OpLean.Lang.Semantics
 public import OpLean.Lang.Gfx11Emit
+public import OpLean.Lang.Cdna3NopEmit
 
 /-!
 # Proof-Carrying `VerifiedKernel` Certification Record (`OpLean.Lang.Verified`)
@@ -28,6 +29,12 @@ Packages a `OpLean.Lang.GKernel` together with its four independent machine-chec
    `checkProgramEncodeBool`, and its descriptor fields are in range. Hence every `VerifiedKernel`
    has an ELF/descriptor certificate for the emitted binary
    (`OpLean.High.verifiedKernel_elfCo_sound_emitted`, no further hypotheses).
+6. `cdna3Proof`: the gfx942 (CDNA3) emission certificate (`cdna3KernelEmitCheck`), checked by kernel
+   evaluation. For every non-gfx1100 kernel the program that is actually encoded is
+   `vk.encoded = cdna3FixNops vk.emitted` (`OpLean.Lang.VerifiedEncoded`): `vk.emitted` with the
+   `s_nop` wait states the CDNA3 hazards require inserted; it is free of the CDNA3 `s_nop` hazards
+   along every CFG path (existing model and LLVM wait-state counting, `Cdna3NopSafe`) and passes the
+   encoding check. For a gfx1100 kernel `vk.encoded = vk.emitted`.
 
 Only values of type `VerifiedKernel` are accepted by the `oplean_emit` ELF64 `.co` emitter.
 -/
@@ -57,6 +64,11 @@ structure VerifiedKernel where
   encoding check `checkProgramEncodeBool` passes, and the kernarg size / wavefront size fit the
   descriptor. Discharged by kernel evaluation (`gfx11EmitCheck`). -/
   emitProof : gfx11EmitCheck (elideFallthrough (compileKernel kernel)) = true := by decide +kernel
+  /-- gfx942 (CDNA3) emission certificate: unless the kernel targets gfx1100, the program that is
+  actually encoded, `cdna3FixNops (gfx11EmitStage …)` (`VerifiedKernel.encoded`), passes the CDNA3
+  `s_nop` wait-state checker (`cdna3NopCheckProgram`: existing model and LLVM counting) and the
+  whole-program encoding check. Discharged by kernel evaluation (`cdna3KernelEmitCheck`). -/
+  cdna3Proof : cdna3KernelEmitCheck kernel = true := by decide +kernel
 
 namespace VerifiedKernel
 
@@ -123,9 +135,11 @@ theorem compiledOptimized_ldsFit (vk : VerifiedKernel) :
 theorem compiledOptimized_userSgprPad (vk : VerifiedKernel) : vk.compiledOptimized.userSgprPad = 0 :=
   rfl
 
-/-- **The program that is encoded and emitted**: `vk.compiledOptimized` after the gfx1100 emission
-stage (`s_waitcnt_depctr`/`v_nop` hazard waits, user-SGPR prologue and padded `USER_SGPR_COUNT`);
-identical to `vk.compiledOptimized` up to inserted identity instructions on other targets. -/
+/-- **The program that is encoded and emitted on gfx1100**: `vk.compiledOptimized` after the gfx1100
+emission stage (`s_waitcnt_depctr`/`v_nop` hazard waits, user-SGPR prologue and padded
+`USER_SGPR_COUNT`); identical to `vk.compiledOptimized` up to inserted identity instructions on other
+targets. On every other target the encoded program is `VerifiedKernel.encoded`
+(`cdna3FixNops vk.emitted`, adding the CDNA3 `s_nop` wait states). -/
 def emitted (vk : VerifiedKernel) : Cdna3Program :=
   gfx11EmitStage vk.compiledOptimized
 

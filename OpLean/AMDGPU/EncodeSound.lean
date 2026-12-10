@@ -2534,6 +2534,18 @@ def lowerCdna3InstrRdna3 (pc : Nat) (targetPc? : Option Nat) :
   | .dsSwizzle vdst addr_ offset =>
       some (.ds 53 0 (offset &&& 0xFF) ((offset >>> 8) &&& 0xFF) addr_ 0 0 vdst.base)
   | .vWmma m vdst srcA srcB accSrc =>
+      -- `NEG_HI = OPSEL = OPSEL_HI = CLMP = NEG = 0`. LLVM differs only in `OPSEL_HI`
+      -- (`{[60:59],[14]}`): `llvm-mc -mcpu=gfx1100` (LLVM 18) encodes the VOP3P default
+      -- `op_sel_hi:[1,1,1]`, e.g. `v_wmma_f32_16x16x16_bf16 v[16:23], v[0:7], v[8:15], v[16:23]` is
+      -- `CC414010 1C421100` there and `CC410010 04421100` here; `llvm-objdump` decodes both to the
+      -- same instruction, and LLVM's assembler does not even accept an explicit `op_sel_hi` on it.
+      -- `0b000` is the documented value: the RDNA3 ISA guide (VOP3P field table) says
+      -- "OPSEL[0] and [1] are unused for WMMA ops, and OPSEL[2] is used only with WMMA ops with
+      -- 16-bit output" and, for `OPSEL_HI`, "If either the source operand or destination operand is
+      -- 32bits or is a constant, the corresponding OPSEL_HI bit must set to zero"; the only WMMA
+      -- accepted by `Cdna3InstrRdna3Ok` is `v_wmma_f32_16x16x16_bf16`, whose `C`/`D` are 32-bit and
+      -- whose `A`/`B` are whole 8-VGPR matrices (no packed-half selection), so no `OPSEL_HI` bit
+      -- has a defined effect on it. The round-trip proofs fix the field to `0`.
       (rdna3WmmaOpcode? m).map fun op =>
         .vop3p op vdst.base 0 0 0 0
           (encodeSrc512Spec srcA) (encodeSrc512Spec srcB) (encodeSrc512Spec accSrc) 0
@@ -4787,7 +4799,13 @@ def lowerCdna3InstrCdna3 (pc : Nat) (targetPc? : Option Nat) :
   | .sNop => some (.sopp 0 0)
 
 /-- Hardware field-bounds precondition ensuring `lowerCdna3InstrCdna3` produces a well-formed
-non-aliasing CDNA3 instruction word. -/
+non-aliasing CDNA3 instruction word.
+
+`s_load_dword{,x2,x4}`: `count ∈ {1, 2, 4}` (the only counts `smemCountToOp` encodes; any other
+count would silently be encoded as `x4`), the destination tuple is aligned (`sdst % count = 0`:
+even for `x2`, a multiple of 4 for `x4`, as the hardware and LLVM's `SReg_64`/`SReg_128` register
+classes require) and lies in the general SGPRs (`sdst + count ≤ 102`), and `sbase` is even (the
+`SBASE` field holds `sbase >>> 1`, so an odd base would silently be rounded down). -/
 def Cdna3InstrCdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
   | .vWmma .. | .sWaitcntVscnt _ | .sWaitcntDepctr _ | .vNop => False
   | .bufferLoad _ vdata vaddr srsrc soffset =>
@@ -4798,7 +4816,9 @@ def Cdna3InstrCdna3Ok (pc : Nat) (targetPc? : Option Nat) : Cdna3Instr → Prop
       vdata.base < 256 ∧ vaddr < 256 ∧ srsrc < 128 ∧ soffset < 256
   | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 ∧ vaddr < 256 ∧ saddr < 128
   | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 ∧ vaddr < 256 ∧ saddr < 128
-  | .sLoad _ sdst sbase offset => sdst < 102 ∧ sbase < 102 ∧ offset < 2 ^ 20
+  | .sLoad count sdst sbase offset =>
+      sdst < 102 ∧ sbase < 102 ∧ offset < 2 ^ 20 ∧ (count = 1 ∨ count = 2 ∨ count = 4) ∧
+      sdst + count ≤ 102 ∧ sdst % count = 0 ∧ sbase % 2 = 0
   | .dsRead _ vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 65536
   | .dsWrite _ addr_ src offset => addr_ < 256 ∧ src.base < 256 ∧ offset < 65536
   | .dsSwizzle vdst addr_ offset => vdst.base < 256 ∧ addr_ < 256 ∧ offset < 32768
@@ -4879,7 +4899,7 @@ theorem lowerCdna3InstrCdna3_wf (pc : Nat) (targetPc? : Option Nat) (ins : Cdna3
       cases width <;> cases hkind : (vsrc.kind == .agpr) <;>
         simp [Cdna3DecodedWord.WellFormed] <;> omega
   | sLoad count sdst sbase offset =>
-      obtain ⟨h1, h2, h3⟩ := hok
+      obtain ⟨h1, h2, h3, -⟩ := hok
       simp only [lowerCdna3InstrCdna3] at hl
       injection hl with hw; subst hw
       have hop := smemCountToOp_lt256 count
