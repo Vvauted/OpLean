@@ -1925,14 +1925,18 @@ theorem step_flush {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     refine ⟨⟨hinv.ok, hinv.pw, fun p' hp' => ?_⟩, Or.inr ?_⟩
     · simp at hp'
     · exact CfgAsyncStep.fallOff (flushSt s) 0 p hpos hi
-  | barrier ps hall hbar =>
-    obtain ⟨Q, hsb, hE⟩ := hinv.sb (ps 0) (hall 0)
-    refine ⟨⟨hinv.ok, hinv.pw, fun p' hp' => ?_⟩, Or.inr ?_⟩
-    · simp only [Option.some.injEq] at hp'
-      subst hp'
-      have := sbAt_next hsb (hbar 0)
-      exact ⟨Q, this, hE⟩
-    · exact CfgAsyncStep.barrier (flushSt s) ps hall hbar
+  | barrier hbar hexist =>
+    obtain ⟨w₁, hw₁⟩ := hexist
+    obtain rfl : w₁ = 0 := fin1_eq w₁
+    cases hp0 : s.pos 0 with
+    | none => exact absurd hp0 hw₁
+    | some p0 =>
+      obtain ⟨Q, hsb, hE⟩ := hinv.sb p0 hp0
+      refine ⟨⟨hinv.ok, hinv.pw, fun p' hp' => ?_⟩, Or.inr ?_⟩
+      · simp only [hp0, Option.map_some, Option.some.injEq] at hp'
+        subst hp'
+        exact ⟨Q, sbAt_next hsb (hbar 0 p0 hp0), hE⟩
+      · exact CfgAsyncStep.barrier (flushSt s) hbar ⟨0, by simp [flushSt, hp0]⟩
 
 /-- **Environment write.** An allowed environment write keeps the invariant and changes the
 flushed state only in memory. -/

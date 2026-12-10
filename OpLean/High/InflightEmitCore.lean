@@ -507,29 +507,42 @@ private theorem gfx11FixBlocks_step_sim {NW W : Nat} {p q : Cdna3Program} {ss : 
         rw [projHz_updWave, gfx11FixBlocks_cfgFtNext hq pos]
       rw [← heq]
       exact hstep
-  | barrier ps hps hbar =>
+  | barrier hbar hexist =>
       right
-      have hfacts : ∀ w,
-          cfgInstrAt p (hzOrigPos p.blocks ss (ps w)) = some .sBarrier ∧
-            hzOrigPos p.blocks ss ((ps w).1, (ps w).2 + 1) =
-              ((hzOrigPos p.blocks ss (ps w)).1, (hzOrigPos p.blocks ss (ps w)).2 + 1) := by
-        intro w
-        rcases gfx11FixBlocks_cfgInstrAt_some hq (hbar w) with ⟨hnop, _⟩ | hok
+      have hfacts : ∀ w pos, s.pos w = some pos →
+          cfgInstrAt p (hzOrigPos p.blocks ss pos) = some .sBarrier ∧
+            hzOrigPos p.blocks ss (pos.1, pos.2 + 1) =
+              ((hzOrigPos p.blocks ss pos).1, (hzOrigPos p.blocks ss pos).2 + 1) := by
+        intro w pos hpos
+        rcases gfx11FixBlocks_cfgInstrAt_some hq (hbar w pos hpos) with ⟨hnop, _⟩ | hok
         · simp [Cdna3Instr.isHzNop] at hnop
         · exact hok
-      have hps' : ∀ w, (projHz p.blocks ss s).pos w = some (hzOrigPos p.blocks ss (ps w)) := by
-        intro w; simp [projHz, hps w]
-      have hstep := InflightFtStep.barrier (projHz p.blocks ss s)
-        (fun w => hzOrigPos p.blocks ss (ps w)) hps' (fun w => (hfacts w).1)
+      have hbar' : ∀ w p', (projHz p.blocks ss s).pos w = some p' →
+          cfgInstrAt p p' = some .sBarrier := by
+        intro w p' hp'
+        cases hpw : s.pos w with
+        | none => simp [projHz, hpw] at hp'
+        | some pos =>
+            simp only [projHz, hpw, Option.map_some, Option.some.injEq] at hp'
+            subst hp'
+            exact (hfacts w pos hpw).1
+      have hexist' : ∃ w, (projHz p.blocks ss s).pos w ≠ none := by
+        obtain ⟨w₁, hw₁⟩ := hexist
+        refine ⟨w₁, ?_⟩
+        cases h1 : s.pos w₁ with
+        | none => exact absurd h1 hw₁
+        | some pos => simp [projHz, h1]
+      have hstep := InflightFtStep.barrier (projHz p.blocks ss s) hbar' hexist'
       have heq :
           ({ (projHz p.blocks ss s) with
-            pos := fun w =>
-              some ((hzOrigPos p.blocks ss (ps w)).1, (hzOrigPos p.blocks ss (ps w)).2 + 1) } :
+            pos := fun w => ((projHz p.blocks ss s).pos w).map fun p' => (p'.1, p'.2 + 1) } :
             InflightState NW W) =
-            projHz p.blocks ss { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) } := by
+            projHz p.blocks ss { s with pos := fun w => (s.pos w).map fun pos => (pos.1, pos.2 + 1) } := by
         refine InflightState.ext_fields rfl ?_ rfl
         funext w
-        simp [projHz, (hfacts w).2]
+        cases hpw : s.pos w with
+        | none => simp [projHz, hpw]
+        | some pos => simp [projHz, hpw, (hfacts w pos hpw).2]
       rw [← heq]
       exact hstep
 
@@ -1203,52 +1216,67 @@ private theorem prologue_step_sim {NW W : Nat} {p q : Cdna3Program} {pro : List 
           · simp [projPro, updWave, huw]
       rw [← heq]
       exact hstep_p
-  | barrier ps hps hbar =>
-      have hge : ∀ w, (ps w).1 = 0 → pro.length ≤ (ps w).2 := by
-        intro w h0
+  | barrier hbar hexist =>
+      have hge : ∀ w pos, s.pos w = some pos → pos.1 = 0 → pro.length ≤ pos.2 := by
+        intro w pos hpos h0
         by_contra hlt
-        have hlt' : (ps w).2 < pro.length := by omega
-        have hp0 : ps w = (0, (ps w).2) := Prod.ext h0 rfl
-        have hbw := hbar w
+        have hlt' : pos.2 < pro.length := by omega
+        have hp0 : pos = (0, pos.2) := Prod.ext h0 rfl
+        have hbw := hbar w pos hpos
         rw [hp0] at hbw
         obtain ⟨ins', hins', _, hsal⟩ := pro_cfgInstrAt_lt hq hne hpro hlt'
         rw [hins'] at hbw; cases hbw
         simp [isSalMov] at hsal
-      let ps' : Fin NW → CfgPos := fun w =>
-        if (ps w).1 = 0 then (0, (ps w).2 - pro.length) else ps w
-      have hps' : ∀ w, (projPro pro s).pos w = some (ps' w) := by
-        intro w
-        simp only [projPro, hps w, proPos_some_ge pro.length (hge w)]; rfl
-      have hbar' : ∀ w, cfgInstrAt p (ps' w) = some .sBarrier := by
-        intro w
-        have := hbar w
-        rwa [pro_cfgInstrAt_ge hq (hge w)] at this
-      have hge_w : ∀ w idx, s.pos w = some (0, idx) → pro.length ≤ idx := by
-        intro w idx h0
-        rw [hps w] at h0
-        simp only [Option.some.injEq] at h0
-        have h1 : (ps w).1 = 0 := by rw [h0]
-        have h2 : (ps w).2 = idx := by rw [h0]
-        rw [← h2]; exact hge w h1
+      have hbar' : ∀ w p', (projPro pro s).pos w = some p' → cfgInstrAt p p' = some .sBarrier := by
+        intro w p' hp'
+        cases hpw : s.pos w with
+        | none => simp [projPro, proPos, hpw] at hp'
+        | some pos =>
+            have h1 := proPos_some_ge pro.length (hge w pos hpw)
+            simp only [projPro, hpw] at hp'
+            rw [h1] at hp'
+            simp only [Option.some.injEq] at hp'
+            subst hp'
+            have hbw := hbar w pos hpw
+            rwa [pro_cfgInstrAt_ge hq (hge w pos hpw)] at hbw
+      have hexist' : ∃ w, (projPro pro s).pos w ≠ none := by
+        obtain ⟨w₁, hw₁⟩ := hexist
+        refine ⟨w₁, ?_⟩
+        cases h1 : s.pos w₁ with
+        | none => exact absurd h1 hw₁
+        | some pos =>
+            simp only [projPro, h1, proPos_some_ge pro.length (hge w₁ pos h1)]
+            intro h; cases h
+      have hge_w : ∀ w idx, s.pos w = some (0, idx) → pro.length ≤ idx :=
+        fun w idx h0 => hge w (0, idx) h0 rfl
       have hge_next : ∀ w idx,
-          (some ((ps w).1, (ps w).2 + 1) : Option CfgPos) = some (0, idx) → pro.length ≤ idx := by
-        intro w idx h0; simp only [Option.some.injEq, Prod.mk.injEq] at h0
-        have := hge w h0.1; omega
-      have hinv' : ProInv pro { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) } := by
+          ((s.pos w).map fun pos => (pos.1, pos.2 + 1)) = some (0, idx) → pro.length ≤ idx := by
+        intro w idx h0
+        cases hpw : s.pos w with
+        | none => simp [hpw] at h0
+        | some pos =>
+            simp only [hpw, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h0
+            have := hge w pos hpw h0.1; omega
+      have hinv' : ProInv pro { s with pos := fun w => (s.pos w).map fun pos => (pos.1, pos.2 + 1) } := by
         intro w idx hu hlt'
         have := hge_next w idx hu; omega
       refine ⟨hinv', Or.inr ?_⟩
-      have hstep_p := InflightFtStep.barrier (projPro pro s) ps' hps' hbar'
+      have hstep_p := InflightFtStep.barrier (projPro pro s) hbar' hexist'
       have heq :
-          ({ (projPro pro s) with pos := fun w => some ((ps' w).1, (ps' w).2 + 1) } :
+          ({ (projPro pro s) with
+            pos := fun w => ((projPro pro s).pos w).map fun p' => (p'.1, p'.2 + 1) } :
             InflightState NW W) =
-          projPro pro { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) } := by
+          projPro pro { s with pos := fun w => (s.pos w).map fun pos => (pos.1, pos.2 + 1) } := by
         refine InflightState.ext_fields ?_ ?_ rfl
         · refine BvWorkgroupState.ext_fields rfl rfl rfl ?_
           funext w
           simp [projPro, proRem_eq_nil (hge_w w), proRem_eq_nil (hge_next w)]
         · funext w
-          simpa [projPro, ps'] using (pro_next_ge pro (hge w)).2.symm
+          cases hpw : s.pos w with
+          | none => simp [projPro, proPos, hpw]
+          | some pos =>
+              simp only [projPro, hpw, proPos_some_ge pro.length (hge w pos hpw), Option.map_some]
+              exact (pro_next_ge pro (hge w pos hpw)).2.symm
       rw [← heq]
       exact hstep_p
 

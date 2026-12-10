@@ -278,10 +278,12 @@ inductive InflightStep {NW W : Nat} (prog : Cdna3Program) :
   | fallOff (s : InflightState NW W) (w : Fin NW) (p : CfgPos) :
       s.pos w = some p → cfgInstrAt prog p = none →
       InflightStep prog s { s with pos := updWave s.pos w none }
-  /-- Every wave stands at an `s_barrier`; all pass it together. Nothing is drained. -/
-  | barrier (s : InflightState NW W) (ps : Fin NW → CfgPos) :
-      (∀ w, s.pos w = some (ps w)) → (∀ w, cfgInstrAt prog (ps w) = some .sBarrier) →
-      InflightStep prog s { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) }
+  /-- Every running wave stands at an `s_barrier` (and at least one wave is running; halted waves
+  count as arrived, matching AMDGPU hardware); all running waves pass it together. Nothing is drained. -/
+  | barrier (s : InflightState NW W) :
+      (∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier) →
+      (∃ w, s.pos w ≠ none) →
+      InflightStep prog s { s with pos := fun w => (s.pos w).map fun p => (p.1, p.2 + 1) }
 
 /-- Reflexive-transitive closure of `InflightStep`. -/
 inductive InflightExec {NW W : Nat} (prog : Cdna3Program) :

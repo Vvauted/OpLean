@@ -178,3 +178,9 @@ public import OpLean.High.InflightMatrixKernels
 public import OpLean.High.LinearGTrace
 public import OpLean.High.InflightLowMultiWave
 public import OpLean.High.InflightAll
+public import OpLean.Lang.Progress
+public import OpLean.Lang.DefUse
+public import OpLean.Lang.DefUseCfg
+public import OpLean.Lang.DefUseInflight
+public import OpLean.High.EmittedProgress
+public import OpLean.High.InitFidelity

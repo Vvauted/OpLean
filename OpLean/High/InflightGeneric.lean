@@ -109,10 +109,12 @@ inductive InflightFtStep {NW W : Nat} (prog : Cdna3Program) :
   | fallThrough (s : InflightState NW W) (w : Fin NW) (p : CfgPos) :
       s.pos w = some p → cfgInstrAt prog p = none →
       InflightFtStep prog s { s with pos := updWave s.pos w (cfgFtNext prog p) }
-  /-- Every wave stands at an `s_barrier`; all pass it together. Nothing is drained. -/
-  | barrier (s : InflightState NW W) (ps : Fin NW → CfgPos) :
-      (∀ w, s.pos w = some (ps w)) → (∀ w, cfgInstrAt prog (ps w) = some .sBarrier) →
-      InflightFtStep prog s { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) }
+  /-- Every running wave stands at an `s_barrier` (and at least one wave is running; halted waves
+  count as arrived, matching AMDGPU hardware); all running waves pass it together. Nothing is drained. -/
+  | barrier (s : InflightState NW W) :
+      (∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier) →
+      (∃ w, s.pos w ≠ none) →
+      InflightFtStep prog s { s with pos := fun w => (s.pos w).map fun p => (p.1, p.2 + 1) }
 
 /-- Reflexive-transitive closure of `InflightFtStep`. -/
 inductive InflightFtExec {NW W : Nat} (prog : Cdna3Program) :
@@ -187,14 +189,17 @@ theorem inflightFtStep_elide_sim {NW W : Nat} {prog : Cdna3Program}
         rw [applyWaveResult_waveView_self]
       exact ⟨e ▸ InflightStep.exec s w p _ hp hx rfl rfl,
         inflightState_good_upd hG (fun q hq => by cases hq; exact cfgGoodPos_target hT nid)⟩
-  | barrier ps hps hbar =>
-    have hbar' : ∀ w, cfgInstrAt prog (ps w) = some .sBarrier :=
-      fun w => elideFallthrough_cfgInstrAt_some (hbar w)
-    refine ⟨.barrier s ps hps hbar', ?_⟩
+  | barrier hbar hexist =>
+    have hbar' : ∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier :=
+      fun w p hp => elideFallthrough_cfgInstrAt_some (hbar w p hp)
+    refine ⟨.barrier s hbar' hexist, ?_⟩
     intro u q hq
-    simp only [Option.some.injEq] at hq
-    subst hq
-    exact cfgGoodPos_next hT (hbar' u) (by intro h; cases h) (fun t h => by cases h)
+    cases hpu : s.pos u with
+    | none => simp [hpu] at hq
+    | some pu =>
+      simp only [hpu, Option.map_some, Option.some.injEq] at hq
+      subst hq
+      exact cfgGoodPos_next hT (hbar' u pu hpu) (by intro h; cases h) (fun t h => by cases h)
 
 /-- **Simulation.** For a program whose blocks all end in `s_endpgm` or `s_branch`, every
 in-flight fallthrough execution of the elided program from a state whose waves stand at good

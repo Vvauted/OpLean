@@ -77,10 +77,12 @@ inductive CfgFtAsyncStep {NW W : Nat} (prog : Cdna3Program) :
   | fallThrough (s : CfgAsyncState NW W) (w : Fin NW) (p : CfgPos) :
       s.pos w = some p → cfgInstrAt prog p = none →
       CfgFtAsyncStep prog s { s with pos := fun u => if u = w then cfgFtNext prog p else s.pos u }
-  /-- Every wave stands at an `s_barrier`; all pass it together. -/
-  | barrier (s : CfgAsyncState NW W) (ps : Fin NW → CfgPos) :
-      (∀ w, s.pos w = some (ps w)) → (∀ w, cfgInstrAt prog (ps w) = some .sBarrier) →
-      CfgFtAsyncStep prog s { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) }
+  /-- Every running wave stands at an `s_barrier` (and at least one wave is running; halted waves
+  count as arrived, matching AMDGPU hardware); all running waves pass it together. -/
+  | barrier (s : CfgAsyncState NW W) :
+      (∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier) →
+      (∃ w, s.pos w ≠ none) →
+      CfgFtAsyncStep prog s { s with pos := fun w => (s.pos w).map fun p => (p.1, p.2 + 1) }
 
 /-- Reflexive-transitive closure of `CfgFtAsyncStep`. -/
 inductive CfgFtAsyncExec {NW W : Nat} (prog : Cdna3Program) :
@@ -347,14 +349,17 @@ theorem cfgFtAsyncStep_elide_sim {NW W : Nat} {prog : Cdna3Program}
       split at hq
       · cases hq; exact cfgGoodPos_target hT nid
       · exact hG u q hq
-  | barrier ps hps hbar =>
-    have hbar' : ∀ w, cfgInstrAt prog (ps w) = some .sBarrier :=
-      fun w => elideFallthrough_cfgInstrAt_some (hbar w)
-    refine ⟨.barrier s ps hps hbar', ?_⟩
+  | barrier hbar hexist =>
+    have hbar' : ∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier :=
+      fun w p hp => elideFallthrough_cfgInstrAt_some (hbar w p hp)
+    refine ⟨.barrier s hbar' hexist, ?_⟩
     intro u q hq
-    simp only [Option.some.injEq] at hq
-    subst hq
-    exact cfgGoodPos_next hT (hbar' u) (by intro h; cases h) (fun t h => by cases h)
+    cases hpu : s.pos u with
+    | none => simp [hpu] at hq
+    | some pu =>
+      simp only [hpu, Option.map_some, Option.some.injEq] at hq
+      subst hq
+      exact cfgGoodPos_next hT (hbar' u pu hpu) (by intro h; cases h) (fun t h => by cases h)
 
 /-- **Simulation.** For a program whose blocks all end in `s_endpgm` or `s_branch`, every
 fallthrough execution of the elided program from a state whose waves stand at good positions is a

@@ -77,10 +77,12 @@ inductive CfgAsyncStep {NW W : Nat} (prog : Cdna3Program) :
   | fallOff (s : CfgAsyncState NW W) (w : Fin NW) (p : CfgPos) :
       s.pos w = some p → cfgInstrAt prog p = none →
       CfgAsyncStep prog s { s with pos := fun u => if u = w then none else s.pos u }
-  /-- Every wave stands at an `s_barrier`; all pass it together. -/
-  | barrier (s : CfgAsyncState NW W) (ps : Fin NW → CfgPos) :
-      (∀ w, s.pos w = some (ps w)) → (∀ w, cfgInstrAt prog (ps w) = some .sBarrier) →
-      CfgAsyncStep prog s { s with pos := fun w => some ((ps w).1, (ps w).2 + 1) }
+  /-- Every running wave stands at an `s_barrier` (and at least one wave is running; halted waves
+  count as arrived, matching AMDGPU hardware); all running waves pass it together. -/
+  | barrier (s : CfgAsyncState NW W) :
+      (∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier) →
+      (∃ w, s.pos w ≠ none) →
+      CfgAsyncStep prog s { s with pos := fun w => (s.pos w).map fun p => (p.1, p.2 + 1) }
 
 /-- Reflexive-transitive closure of `CfgAsyncStep`. -/
 inductive CfgAsyncExec {NW W : Nat} (prog : Cdna3Program) :

@@ -525,10 +525,47 @@ private theorem simInv_step {NW W : Nat} (prog : Cdna3Program) (w0 : Fin NW)
       · show (if u = w then _ else _) = _ ∨ ((if u = w then _ else _) = none ∧ _)
         rw [ite_eq_right hu]
         exact hpos u
-  | barrier ps hps hbar =>
+  | barrier hbar hexist =>
+      obtain ⟨w₁, hw₁⟩ := hexist
+      have ⟨p₁, hp₁⟩ : ∃ p, s.pos w₁ = some p := by
+        cases h : s.pos w₁ with
+        | none => exact absurd h hw₁
+        | some p => exact ⟨p, rfl⟩
+      have hX₁ : (LS prog w0 st₀ (n w₁)).1 = some p₁ := hXof w₁ p₁ hp₁
+      have hIS₁ : IS prog w0 st₀ (n w₁) = some .sBarrier := by
+        unfold IS; rw [hX₁]; exact hbar w₁ p₁ hp₁
+      have hallSome : ∀ u, (s.pos u).isSome = true := by
+        intro u
+        cases hpu : s.pos u with
+        | some _ => rfl
+        | none =>
+            exfalso
+            have hISu : IS prog w0 st₀ (n u) = none := by
+              rcases hpos u with h | ⟨_, h⟩
+              · rw [hpu] at h; unfold IS; rw [← h]; rfl
+              · exact h
+            rcases Nat.lt_trichotomy (n u) (n w₁) with hlt | heq0 | hlt
+            · exact hpre w₁ (n u) hlt hISu
+            · rw [heq0, hIS₁] at hISu; cases hISu
+            · have := nbar_lt _ hIS₁ hlt
+              have := hnb w₁ u
+              omega
+      let ps : Fin NW → CfgPos := fun w => (s.pos w).getD (0, 0)
+      have hps : ∀ w, s.pos w = some (ps w) := by
+        intro w
+        have hsw := hallSome w
+        dsimp only [ps]
+        cases hpw : s.pos w with
+        | none => rw [hpw] at hsw; cases hsw
+        | some _ => rfl
+      have hbar' : ∀ w, cfgInstrAt prog (ps w) = some .sBarrier := fun w => hbar w (ps w) (hps w)
+      have hmap : (fun w => (s.pos w).map fun p => (p.1, p.2 + 1)) =
+          (fun w => some ((ps w).1, (ps w).2 + 1)) := by
+        funext w; simp [hps w]
+      rw [hmap]
       have hX : ∀ w, (LS prog w0 st₀ (n w)).1 = some (ps w) := fun w => hXof w _ (hps w)
       have hIS : ∀ w, IS prog w0 st₀ (n w) = some .sBarrier := by
-        intro w; unfold IS; rw [hX w]; exact hbar w
+        intro w; unfold IS; rw [hX w]; exact hbar' w
       have heq : ∀ w, n w = n w0 := by
         intro w
         rcases Nat.lt_trichotomy (n w) (n w0) with h | h | h
@@ -542,7 +579,7 @@ private theorem simInv_step {NW W : Nat} (prog : Cdna3Program) (w0 : Fin NW)
       have hstep : ∀ w, LS prog w0 st₀ (n w0 + 1) =
           (some ((ps w).1, (ps w).2 + 1), (LS prog w0 st₀ (n w0)).2) := by
         intro w
-        rw [LS_succ, lstep_some prog w0 (by rw [← heq w]; exact hX w) (hbar w)]
+        rw [LS_succ, lstep_some prog w0 (by rw [← heq w]; exact hX w) (hbar' w)]
         rfl
       refine ⟨fun _ => n w0 + 1, ?_, ?_, hker, ?_, fun _ _ => rfl, ?_⟩
       · intro w

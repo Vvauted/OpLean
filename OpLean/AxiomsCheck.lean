@@ -1081,3 +1081,25 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.industrialWmmaGemmRdna3_emitted_inflight_refines_hbm
 #print axioms OpLean.High.gfx1100VerifiedCatalog_emitted_binary_and_inflight_ready
 #print axioms OpLean.High.oplean_gfx1100_emitted_inflight_sound
+
+-- Step 7: Hardware Init-State Fidelity (`DefUse`), Relaxed `s_barrier`, & Deadlock-Free Progress (`OpLean.Lang.{Progress,DefUse,DefUseCfg,DefUseInflight}`, `OpLean.High.{EmittedProgress,InitFidelity}`):
+#print axioms OpLean.Lang.cfgAsync_progress
+#print axioms OpLean.Lang.inflight_progress
+#print axioms OpLean.Lang.cfgAsyncRun_exists
+#print axioms OpLean.Lang.inflightRun_exists
+#print axioms OpLean.Lang.cfgFtAsync_progress
+#print axioms OpLean.Lang.inflightFt_progress
+#print axioms OpLean.High.inflightFtRun_emitted_exists
+#print axioms OpLean.Lang.salMovSgprs_userSgprPrologue_defAgree
+#print axioms OpLean.Lang.cfgAsyncRun_defTransfer
+#print axioms OpLean.Lang.inflightRun_defTransfer
+#print axioms OpLean.Lang.fastDefUseCheck_sound
+#print axioms OpLean.Lang.inflightFtRun_emitted_defTransfer
+#print axioms OpLean.Lang.inflightRun_noLdsRead_ldsIndep
+#print axioms OpLean.High.inflightFt_emitted_anyLaunch_anyLds_of_walkCert
+#print axioms OpLean.High.inflightFt_emitted_anyLaunch_anyLds_of_lockTraceCert
+#print axioms OpLean.High.inflightFt_emitted_anyLaunch_anyLds_of_noLdsRead
+#print axioms OpLean.High.inflightFtRun_emitted_anyLaunch_exists
+#print axioms OpLean.High.lowerHKernel_emitted_inflightFt_anyLaunch_of_check
+#print axioms OpLean.High.gfx1100VerifiedCatalog_all_defUseOk
+#print axioms OpLean.High.gfx1100VerifiedCatalog_emitted_anyLaunch_and_progress

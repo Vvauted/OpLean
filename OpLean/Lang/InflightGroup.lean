@@ -240,12 +240,15 @@ theorem step_waveInvU {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
       refine ⟨(hinv u).ok, (hinv u).pw, fun p' hp' => ?_⟩
       simp at hp'
     · exact waveInvU_congr (hinv u) rfl (updWave_ne _ _ hu)
-  | barrier ps hall hbar =>
-    obtain ⟨Q, hsb, hE⟩ := (hinv u).sb (ps u) (hall u)
+  | barrier hbar _ =>
     refine ⟨(hinv u).ok, (hinv u).pw, fun p' hp' => ?_⟩
-    simp only [Option.some.injEq] at hp'
-    subst hp'
-    exact ⟨Q, sbAt_next hsb (hbar u), hE⟩
+    cases hpu : s.pos u with
+    | none => simp [hpu] at hp'
+    | some pu =>
+      simp only [hpu, Option.map_some, Option.some.injEq] at hp'
+      subst hp'
+      obtain ⟨Q, hsb, hE⟩ := (hinv u).sb pu hpu
+      exact ⟨Q, sbAt_next hsb (hbar u pu hpu), hE⟩
 
 /-- **Perform** leaves the flush of the performing wave unchanged. -/
 theorem perform_flush_eq {prog : Cdna3Program} {s : InflightState NW W} {w : Fin NW}
@@ -1517,9 +1520,11 @@ theorem cstep {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     by_cases hu : u = w
     · subst hu; rw [ite_pos' rfl, updWave_self]
     · rw [ite_neg' hu, updWave_ne _ _ hu, hcpos]
-  | barrier ps hall hbar =>
-    refine ⟨_, ?_, Or.inr (CfgAsyncStep.barrier c ps (fun w => by rw [hcpos]; exact hall w) hbar)⟩
-    exact ⟨hwave', rfl, hI.ker, hI.sg, hI.sc⟩
+  | barrier hbar hexist =>
+    refine ⟨_, ?_, Or.inr (CfgAsyncStep.barrier c
+      (fun w p hp => hbar w p (by rw [← hcpos]; exact hp))
+      (let ⟨w₁, hw₁⟩ := hexist; ⟨w₁, by rw [hcpos]; exact hw₁⟩))⟩
+    exact ⟨hwave', by funext w; dsimp only; rw [hcpos], hI.ker, hI.sg, hI.sc⟩
 
 theorem cexec {prog : Cdna3Program} (hsafe : CfgSafe prog.toSbCfg)
     (hwf : progInflightWf prog = true)
@@ -2068,13 +2073,49 @@ theorem mstep_barrier {prog : Cdna3Program} (hNW : 0 < NW)
     (hdrf : DrfInflightAlongLockstep prog.arch σ st₀)
     {s s' : InflightState NW W} {n : Fin NW → Nat} {T : Fin NW → List (Nat × InflightOp W)}
     (h : MInv prog σ st₀ s n T) (hwave' : ∀ u, WaveInvU prog s' u)
-    {ps : Fin NW → CfgPos} (hall : ∀ w, s.pos w = some (ps w))
-    (hbar : ∀ w, cfgInstrAt prog (ps w) = some .sBarrier)
-    (hwg : s'.wg = s.wg) (hpos' : s'.pos = fun w => some ((ps w).1, (ps w).2 + 1))
+    (hbar : ∀ w p, s.pos w = some p → cfgInstrAt prog p = some .sBarrier)
+    (hexist : ∃ w, s.pos w ≠ none)
+    (hwg : s'.wg = s.wg) (hpos' : s'.pos = fun w => (s.pos w).map fun p => (p.1, p.2 + 1))
     (hpend : s'.pend = s.pend) :
     ∃ n', MInv prog σ st₀ s' n' T := by
   have hD := drfAlong_of_drfInflight (W := W) hdrf
   let w0 : Fin NW := ⟨0, hNW⟩
+  obtain ⟨w₁, hw₁⟩ := hexist
+  have ⟨p₁, hp₁⟩ : ∃ p, s.pos w₁ = some p := by
+    cases h1 : s.pos w₁ with
+    | none => exact absurd h1 hw₁
+    | some p => exact ⟨p, rfl⟩
+  have hw1_pos := h.pos w₁
+  rw [hp₁] at hw1_pos
+  obtain ⟨_, _, hdrop₁, -, -⟩ := walk_step hw1_pos (hbar w₁ p₁ hp₁)
+  have hσb₁ : σ[n w₁]? = some .sBarrier := (drop_eq_cons hdrop₁).1
+  have hlt₁ : n w₁ < σ.length := (List.getElem?_eq_some_iff.1 hσb₁).1
+  have hallSome : ∀ u, (s.pos u).isSome = true := by
+    intro u
+    cases hpu : s.pos u with
+    | some _ => rfl
+    | none =>
+        exfalso
+        have hwu := h.pos u
+        rw [hpu] at hwu
+        generalize hdrop : σ.drop (n u) = d at hwu
+        cases hwu with
+        | halted _ =>
+            have hge : σ.length ≤ n u := List.drop_eq_nil_iff.1 hdrop
+            have := instrEpochOf_lt_of_barrier σ hσb₁ (by omega : n w₁ < n u)
+            have := h.tags.ep w₁ u
+            omega
+  let ps : Fin NW → CfgPos := fun w => (s.pos w).getD (0, 0)
+  have hall : ∀ w, s.pos w = some (ps w) := by
+    intro w
+    have hsw := hallSome w
+    dsimp only [ps]
+    cases hpw : s.pos w with
+    | none => rw [hpw] at hsw; cases hsw
+    | some _ => rfl
+  have hbar' : ∀ w, cfgInstrAt prog (ps w) = some .sBarrier := fun w => hbar w (ps w) (hall w)
+  have hpos'' : s'.pos = fun w => some ((ps w).1, (ps w).2 + 1) := by
+    rw [hpos']; funext w; simp [hall w]
   have hwk : ∀ w, ∃ b rest, σ.drop (n w) = .sBarrier :: rest ∧
       LockWalk prog (cfgSucc (ps w) .sBarrier b)
         (MProg.lockRun [cfgItem .sBarrier] (MProg.lockAt (σ.map (cfgItem (W := W))) st₀ (n w)))
@@ -2082,7 +2123,7 @@ theorem mstep_barrier {prog : Cdna3Program} (hNW : 0 < NW)
     intro w
     have hw0 := h.pos w
     rw [hall w] at hw0
-    obtain ⟨b, rest, hdrop, -, hrest⟩ := walk_step hw0 (hbar w)
+    obtain ⟨b, rest, hdrop, -, hrest⟩ := walk_step hw0 (hbar' w)
     exact ⟨b, rest, hdrop, hrest⟩
   have hσb : ∀ w, σ[n w]? = some .sBarrier := fun w => by
     obtain ⟨b, rest, hdrop, -⟩ := hwk w
@@ -2104,7 +2145,7 @@ theorem mstep_barrier {prog : Cdna3Program} (hNW : 0 < NW)
     fun u => by rw [hpend]; exact h.tags.snd u, fun u ke hke => ?_, fun u => ?_⟩, ?_⟩
   · obtain ⟨b, rest, hdrop, hrest⟩ := hwk u
     rw [heq u] at hdrop hrest
-    rw [hpos', lockAt_succ_item st₀ (hσb w0), (drop_eq_cons hdrop).2]
+    rw [hpos'', lockAt_succ_item st₀ (hσb w0), (drop_eq_cons hdrop).2]
     exact hrest
   · obtain ⟨h1, h2, h3⟩ := h.tags.tag u ke hke
     refine ⟨by rw [← heq u]; omega, h2, by rw [hwg]; exact h3⟩
@@ -2148,8 +2189,8 @@ theorem mstep {prog : Cdna3Program} (hNW : 0 < NW) (hsafe : CfgSafe prog.toSbCfg
     exact ⟨_, _, hT'⟩
   | fallOff w p hpos hi =>
     exact ⟨_, _, mstep_fallOff h hwave' hpos hi rfl rfl rfl⟩
-  | barrier ps hall hbar =>
-    obtain ⟨n', hn'⟩ := mstep_barrier hNW hdrf h hwave' hall hbar rfl rfl rfl
+  | barrier hbar hexist =>
+    obtain ⟨n', hn'⟩ := mstep_barrier hNW hdrf h hwave' hbar hexist rfl rfl rfl
     exact ⟨_, _, hn'⟩
 
 theorem mexec {prog : Cdna3Program} (hNW : 0 < NW) (hsafe : CfgSafe prog.toSbCfg)
