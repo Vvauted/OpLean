@@ -1924,7 +1924,7 @@ private lemma emitStoreMatrixElemsAux_loop_bvWP (hk : HKernel) (ptrs : Nat → B
       rw [hEqHbm] at hMF
       exact hMF
 
-private lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
+lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hwf : hk.wfForMatrixRefinement = true) :
     ∀ {s : HStmt} (allow : Bool) {hst₀ : HMatrixState} {Q : HMatrixState → Prop},

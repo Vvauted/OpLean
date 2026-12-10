@@ -3927,7 +3927,7 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
         ptrs_st := hMatch.ptrs_st
         u32s_st := hMatch.u32s_st }
 
-private lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
+lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hwf : hk.wfForRefinement 1 hk.ctaThreads = true)
     {s : HStmt} (hsWf : s.wfRef (Nat.log2 hk.ctaThreads) hk.tensors.length hk.u32Params.length = true)
@@ -5087,7 +5087,7 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
       ptrs_st := hMatch.ptrs_st
       u32s_st := hMatch.u32s_st }
 
-private lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
+lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hwf : hk.wfForRefinement NW W = true)
     {s : HStmt} {hst₀ : HWgState NW W} {Q : HWgState NW W → Prop}
