@@ -1333,3 +1333,9 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Examples.IR.multiWaveWmmaGemm128Rdna3_ir_gates
 #print axioms OpLean.Examples.IR.fa2_run_spec
 #print axioms OpLean.Examples.IR.fa2_endToEnd_via_IR
+#print axioms OpLean.Compiler.IR.wgAddr_inj
+#print axioms OpLean.Compiler.IR.wgWriteLanes_at
+#print axioms OpLean.Compiler.IR.wgWriteLanes_frame
+#print axioms OpLean.Compiler.IR.run_complete_wg
+#print axioms OpLean.Compiler.IR.tileWg_spec_of_irSpec
+#print axioms OpLean.Compiler.IR.tileWg_inflightSound_via_IR
