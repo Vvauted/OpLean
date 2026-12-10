@@ -1072,3 +1072,12 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 -- Hardware FP parameterization ([HwFp]), single-rounding f32Fma, and WmmaIntExact consistency:
 #print axioms OpLean.Lang.f32AddMul_nat
 #print axioms OpLean.Lang.refFp_wmmaIntExact
+
+-- Final 3 Multi-Wave Low-Level RDNA3 Kernels & Complete 58-Kernel RDNA3 `vk.emitted` Suite (`OpLean.High.InflightLowMultiWave`, `OpLean.High.InflightAll`):
+#print axioms OpLean.High.roofWgWP_straight_lockRun
+#print axioms OpLean.High.DrfAlongLockstep.append_barrier
+#print axioms OpLean.High.fusedFmaReduceRdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.swizzledTranspose64Rdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.industrialWmmaGemmRdna3_emitted_inflight_refines_hbm
+#print axioms OpLean.High.gfx1100VerifiedCatalog_emitted_binary_and_inflight_ready
+#print axioms OpLean.High.oplean_gfx1100_emitted_inflight_sound

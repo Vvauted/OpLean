@@ -175,3 +175,6 @@ public import OpLean.High.InflightCrossCertsU
 public import OpLean.High.InflightCrossCertUnhoist
 public import OpLean.High.InflightCrossCertFa2
 public import OpLean.High.InflightMatrixKernels
+public import OpLean.High.LinearGTrace
+public import OpLean.High.InflightLowMultiWave
+public import OpLean.High.InflightAll

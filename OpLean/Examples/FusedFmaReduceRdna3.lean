@@ -415,7 +415,7 @@ private lemma bSum_block_le_total (f : Nat → Nat) :
   omega
 
 omit [OpLean.Lang.HwFp] in
-private lemma bSum_le_total (f : Nat → Nat) (k t : Nat) (hk : k ≤ 7) (ht : t < 128) :
+lemma bSum_le_total (f : Nat → Nat) (k t : Nat) (hk : k ≤ 7) (ht : t < 128) :
     bSum f k t ≤ (List.range 128).foldl (fun s j => s + f j) 0 := by
   have hp : 0 < 2 ^ k := Nat.pow_pos (by omega)
   have heq : (t / 2 ^ k) * 2 ^ k + t % 2 ^ k = t := by
@@ -427,53 +427,53 @@ private lemma bSum_le_total (f : Nat → Nat) (k t : Nat) (hk : k ≤ 7) (ht : t
   exact bSum_block_le_total f k (t / 2 ^ k) (t % 2 ^ k) hk (by omega) (Nat.mod_lt t hp)
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl7 (x : Nat) (hx : 128 * x < 2 ^ 32) :
+lemma bv32_shl7 (x : Nat) (hx : 128 * x < 2 ^ 32) :
     BitVec.ofNat 32 x <<< 7 = BitVec.ofNat 32 (128 * x) := by
   roof_bv_word
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl2_elem (base idx : Nat) (h : 4 * (base + idx) < 2 ^ 32) :
+lemma bv32_shl2_elem (base idx : Nat) (h : 4 * (base + idx) < 2 ^ 32) :
     ((BitVec.ofNat 32 base + BitVec.ofNat 32 idx) <<< ((2#32).toNat % 32)) =
       BitVec.ofNat 32 (4 * (base + idx)) := by
   roof_bv_word
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl2_elem_to64 (base idx : Nat) (h : 4 * (base + idx) < 2 ^ 32) :
+lemma bv32_shl2_elem_to64 (base idx : Nat) (h : 4 * (base + idx) < 2 ^ 32) :
     ((BitVec.ofNat 32 base + BitVec.ofNat 32 idx) <<< ((2#32).toNat % 32)).zeroExtend 64 =
       BitVec.ofNat 64 (4 * (base + idx)) := by
   roof_bv_word
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_movk_f32_one :
+lemma bv32_movk_f32_one :
     16256#32 <<< 16 = natToF32Bits 1 := by
   decide
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl2_tid (t : Nat) (ht : 4 * t < 2 ^ 32) :
+lemma bv32_shl2_tid (t : Nat) (ht : 4 * t < 2 ^ 32) :
     BitVec.ofNat 32 t <<< ((2#32).toNat % 32) = BitVec.ofNat 32 (4 * t) := by
   roof_bv_word
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl2_tid_toNat (t : Nat) (ht : 4 * t < 2 ^ 32) :
+lemma bv32_shl2_tid_toNat (t : Nat) (ht : 4 * t < 2 ^ 32) :
     (BitVec.ofNat 32 t <<< ((2#32).toNat % 32)).toNat = 4 * t := by
   rw [bv32_shl2_tid t ht, BitVec.toNat_ofNat, Nat.mod_eq_of_lt ht]
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_xor_comm_pow2 (k : Nat) (t : Nat) (hk : k < 7) (ht : t < 128) :
+lemma bv32_xor_comm_pow2 (k : Nat) (t : Nat) (hk : k < 7) (ht : t < 128) :
     (BitVec.ofNat 32 (2 ^ k) ^^^ BitVec.ofNat 32 t) = BitVec.ofNat 32 (t ^^^ 2 ^ k) := by
   have h1 : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
   rw [BitVec.xor_comm]
   roof_bv_word
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl2_xor (k t : Nat) (hk : k < 7) (ht : t < 128) :
+lemma bv32_shl2_xor (k t : Nat) (hk : k < 7) (ht : t < 128) :
     (BitVec.ofNat 32 (t ^^^ 2 ^ k) <<< ((2#32).toNat % 32)).toNat = 4 * (t ^^^ 2 ^ k) := by
   have h1 : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
   have hx : t ^^^ 2 ^ k < 128 := Nat.xor_lt_two_pow (n := 7) ht h1
   exact bv32_shl2_tid_toNat (t ^^^ 2 ^ k) (by omega)
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_shl1_pow2 (k : Nat) (hk : k < 7) :
+lemma bv32_shl1_pow2 (k : Nat) (hk : k < 7) :
     BitVec.ofNat 32 (2 ^ k) <<< ((1#32).toNat % 32) = BitVec.ofNat 32 (2 ^ (k + 1)) := by
   have h1 : 2 ^ k < 128 := Nat.pow_lt_pow_right (by omega) hk
   have h2 : 2 ^ (k + 1) = 2 * 2 ^ k := by rw [Nat.pow_succ]; omega
@@ -481,7 +481,7 @@ private lemma bv32_shl1_pow2 (k : Nat) (hk : k < 7) :
   roof_bv_word
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b = c := by
+lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b = c := by
   apply BitVec.eq_of_toNat_eq
   have h1 := congrArg BitVec.toNat h
   simp only [BitVec.toNat_add] at h1
@@ -489,7 +489,7 @@ private lemma bv64_add_left_cancel {a b c : BitVec 64} (h : a + b = a + c) : b =
   omega
 
 omit [OpLean.Lang.HwFp] in
-private lemma elemAddr64_inj (outPtr : BitVec 64) (wgX : Nat) (hbound : 4 * (wgX * 128 + 128) < 2 ^ 32) :
+lemma elemAddr64_inj (outPtr : BitVec 64) (wgX : Nat) (hbound : 4 * (wgX * 128 + 128) < 2 ^ 32) :
     ∀ i₁ i₂ : Fin 128, elemAddr64 outPtr wgX i₁.val = elemAddr64 outPtr wgX i₂.val → i₁ = i₂ := by
   intro i₁ i₂ heq
   have hi1 := i₁.isLt; have hi2 := i₂.isLt
@@ -547,21 +547,21 @@ structure WaveButterflyMidInv (outPtr : BitVec 64) (wgX : Nat) (val0 : Nat → N
   v3 : ∀ l : Fin 32, wp.vgprs l 3 = natToF32Bits (bSum val0 (k + 1) (w.val * 32 + l.val))
   v8 : ∀ l : Fin 32, wp.vgprs l 8 = natToF32Bits 1
 
-private def ownedWaveLds (w : Fin 4) (a : Nat) : Prop :=
+def ownedWaveLds (w : Fin 4) (a : Nat) : Prop :=
   ∃ l : Fin 32, a = 4 * (w.val * 32 + l.val)
 
 omit [OpLean.Lang.HwFp] in
-private lemma ownedWaveLds_disj :
+lemma ownedWaveLds_disj :
     ∀ w₁ w₂ : Fin 4, ∀ a, w₁ ≠ w₂ → ownedWaveLds w₁ a → ¬ ownedWaveLds w₂ a := by
   rintro w₁ w₂ a hne ⟨l₁, rfl⟩ ⟨l₂, heq⟩
   have hl1 := l₁.isLt; have hl2 := l₂.isLt
   exact hne (Fin.ext (by omega))
 
-private def ownedWaveHbm (outPtr : BitVec 64) (wgX : Nat) (w : Fin 4) (a : BitVec 64) : Prop :=
+def ownedWaveHbm (outPtr : BitVec 64) (wgX : Nat) (w : Fin 4) (a : BitVec 64) : Prop :=
   ∃ l : Fin 32, a = elemAddr64 outPtr wgX (w.val * 32 + l.val)
 
 omit [OpLean.Lang.HwFp] in
-private lemma ownedWaveHbm_disj (outPtr : BitVec 64) (wgX : Nat)
+lemma ownedWaveHbm_disj (outPtr : BitVec 64) (wgX : Nat)
     (hbound : 4 * (wgX * 128 + 128) < 2 ^ 32) :
     ∀ w₁ w₂ : Fin 4, ∀ a, w₁ ≠ w₂ →
       ownedWaveHbm outPtr wgX w₁ a → ¬ ownedWaveHbm outPtr wgX w₂ a := by

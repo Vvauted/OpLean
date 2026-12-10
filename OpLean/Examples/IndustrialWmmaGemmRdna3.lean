@@ -427,22 +427,22 @@ theorem sync_safe :
   roof_sync
   roof_sync_pingpong ppInv0, ppInv1
 
-private def ppProlog : GStmt :=
+def ppProlog : GStmt :=
   match IndustrialWmmaGemmRdna3.body with
   | .ctaGrid _ _ _ (.pingPong _ _ _ _ pr _ _ _) => pr
   | s => s
 
-private def ppPhase0 : GStmt :=
+def ppPhase0 : GStmt :=
   match IndustrialWmmaGemmRdna3.body with
   | .ctaGrid _ _ _ (.pingPong _ _ _ _ _ p0 _ _) => p0
   | s => s
 
-private def ppPhase1 : GStmt :=
+def ppPhase1 : GStmt :=
   match IndustrialWmmaGemmRdna3.body with
   | .ctaGrid _ _ _ (.pingPong _ _ _ _ _ _ p1 _) => p1
   | s => s
 
-private def ppEpilog : GStmt :=
+def ppEpilog : GStmt :=
   match IndustrialWmmaGemmRdna3.body with
   | .ctaGrid _ _ _ (.pingPong _ _ _ _ _ _ _ ep) => ep
   | s => s
@@ -770,7 +770,7 @@ private lemma cCellAddr64_inj {cPtr : BitVec 64} {stride r₁ c₁ r₂ c₂ : N
   exact ⟨rfl, by omega⟩
 
 omit [OpLean.Lang.HwFp] in
-private lemma waveCTileAddrs64_disj {bm bn ti tj : Nat} {cPtr : BitVec 64}
+lemma waveCTileAddrs64_disj {bm bn ti tj : Nat} {cPtr : BitVec 64}
     (hti : ti < bm) (htj : tj < bn) (hDimC : 4 * ((128 * bm) * (128 * bn)) < 2 ^ 32) :
     ∀ (w₁ w₂ : Fin 8) (a : BitVec 64), w₁ ≠ w₂ →
       waveCTileAddrs64 (128 * bn) cPtr ti tj w₁ a →
@@ -938,7 +938,7 @@ private lemma swizReadHi_eq_write (baseOff : Nat) (l : Fin 32) (hl : l.val < 16)
   rw [h1, h2]
 
 omit [OpLean.Lang.HwFp] in
-private lemma range_foldl_step16 (f : Nat → Nat) (t : Nat) :
+lemma range_foldl_step16 (f : Nat → Nat) (t : Nat) :
     (List.range (16 * t)).foldl (fun s k => s + f k) 0 +
       (List.finRange 16).foldl (fun s k => s + f (16 * t + k.val)) 0 =
     (List.range (16 * (t + 1))).foldl (fun s k => s + f k) 0 := by
@@ -967,7 +967,7 @@ def ownedLdsImage (ldsOff : Nat) (w : Fin 8) (a : Nat) : Prop :=
   ∃ (l : Fin 32) (d : Nat), d < 4 ∧ a = swizWriteByte (ldsOff + 512 * w.val) l + 4 * d
 
 omit [OpLean.Lang.HwFp] in
-private lemma ownedLdsImage_range {ldsOff : Nat} (_hlOff : ldsOff % 4 = 0) {w : Fin 8} {a : Nat}
+lemma ownedLdsImage_range {ldsOff : Nat} (_hlOff : ldsOff % 4 = 0) {w : Fin 8} {a : Nat}
     (ha : ownedLdsImage ldsOff w a) :
     ldsOff + 512 * w.val ≤ a ∧ a < ldsOff + 512 * w.val + 512 := by
   rcases ha with ⟨l, d, hd, rfl⟩
@@ -976,7 +976,7 @@ private lemma ownedLdsImage_range {ldsOff : Nat} (_hlOff : ldsOff % 4 = 0) {w : 
   omega
 
 omit [OpLean.Lang.HwFp] in
-private lemma ownedLdsImage_disj {ldsOff : Nat} (hlOff : ldsOff % 4 = 0) :
+lemma ownedLdsImage_disj {ldsOff : Nat} (hlOff : ldsOff % 4 = 0) :
     ∀ (w₁ w₂ : Fin 8) (a : Nat), w₁ ≠ w₂ →
       ownedLdsImage ldsOff w₁ a → ¬ ownedLdsImage ldsOff w₂ a := by
   intro w₁ w₂ a hne h1 h2
@@ -1870,7 +1870,7 @@ private lemma prolog_pref_wp {prog : Cdna3Program} {base exitId : Nat}
     rw [hz3 _ l hlo hhi]
     exact natToF32Bits_zero.symm
 
-private theorem prolog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
+theorem prolog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     (bm bn kLoop ti tj : Nat) (aPtr bPtr cPtr : BitVec 64) (wgZ : BitVec 32)
     (hKlt : 32 * (kLoop + 1) < 2 ^ 32) (hN8 : 8 * (128 * bn) < 2 ^ 32)
     (hTi128 : 128 * ti < 2 ^ 32) (hTj128 : 128 * tj < 2 ^ 32)
@@ -1936,7 +1936,7 @@ private theorem prolog_wg_wp {prog : Cdna3Program} {base exitId : Nat}
 -- ---------------------------------------------------------------------------
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_swiz512_toNat (w : Fin 8) (l : Fin 32) (ldsOff : Nat) :
+lemma bv32_swiz512_toNat (w : Fin 8) (l : Fin 32) (ldsOff : Nat) :
     (BitVec.ofNat 32 (swizWriteByte (512 * w.val) l)).toNat + ldsOff =
       swizWriteByte (ldsOff + 512 * w.val) l := by
   have hw := w.isLt
@@ -1994,7 +1994,7 @@ private theorem ldsWrite_single_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     exact bvWriteLanesNatWidth_b128_eq_of_inj _ _ _
       (fun l₁ l₂ _ _ h1 h2 he => swizWriteByte_inj _ l₁ l₂ h1 h2 he) l hd
 
-private theorem writeABStage_wg_wp {prog : Cdna3Program} {base exitId : Nat}
+theorem writeABStage_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     {st : BvWorkgroupState 8 32} (waitVmK regA regB aBase bBase t ti tj : Nat)
     (hbEq : bBase = aBase + 4096) (haOff : aBase % 4 = 0)
     (A B : Nat → Nat → Nat)
@@ -2035,7 +2035,7 @@ private theorem writeABStage_wg_wp {prog : Cdna3Program} {base exitId : Nat}
   exact hAwritten tw l d hd
 
 -- Shared 2×4 WMMA compute (`24` instrs, split into 4 tiny chunks `11, 5, 5, 3` via `splitSeqAt`)
-private def wmma2x4Stmt (aBase bBase : Nat) : GStmt :=
+def wmma2x4Stmt (aBase bBase : Nat) : GStmt :=
   .seq (.ldsRead (GRegSpan.v 24 4) 4 aBase .b128 (.xorSwizzle 4 4) 0)
   (.seq (.ldsRead (GRegSpan.v 28 4) 5 (aBase + 256) .b128 (.xorSwizzle 4 4) 0)
   (.seq (.ldsRead (GRegSpan.v 32 4) 4 (aBase + 512) .b128 (.xorSwizzle 4 4) 0)
@@ -2800,7 +2800,7 @@ private lemma wmma2x4_single_wp {prog : Cdna3Program} {base exitId : Nat}
        fun l r hr => (hr4 l r hr).trans ((hr3 l r hr).trans ((hr2 l r hr).trans (hr1 l r hr))),
        hacc⟩)
 
-private theorem wmma2x4_wg_wp {prog : Cdna3Program} {base exitId : Nat}
+theorem wmma2x4_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     {st : BvWorkgroupState 8 32}
     (A B : Nat → Nat → Nat) (ti tj t aBase bBase : Nat)
     (hA_val : ∀ (r : Fin 128) (k : Fin 16), A (ti * 128 + r.val) (16 * t + k.val) < 256)
@@ -2852,13 +2852,13 @@ private theorem wmma2x4_wg_wp {prog : Cdna3Program} {base exitId : Nat}
 -- Shared `phase0`, `phase1`, `epilog` & Full Multi-Wave Refinement Theorem
 -- ---------------------------------------------------------------------------
 
-private def prefetchABStmt (regA regB : Nat) : GStmt :=
+def prefetchABStmt (regA regB : Nat) : GStmt :=
   .seq (.valuOp (.v 1 1) .add [.reg (.s 16 1), .reg (.v 1 1)] 1)
   (.seq (.valuOp (.v 2 1) .add [.reg (.s 16 1), .reg (.v 2 1)] 1)
   (.seq (.globalLoad (.v regA 4) 1 4 0 .b128 4 128)
         (.globalLoad (.v regB 4) 2 6 0 .b128 4 128)))
 
-private theorem prefetchAB_wg_wp {prog : Cdna3Program} {base exitId : Nat}
+theorem prefetchAB_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     {st : BvWorkgroupState 8 32} (kLoop ti tj prevK regA regB : Nat)
     (aPtr bPtr : BitVec 64) (A B : Nat → Nat → Nat) (hbmInit : BitVec 64 → BitVec 32)
     (hRegA : 8 = regA ∨ 16 = regA) (hRegB : regB = regA + 4)
@@ -2972,7 +2972,7 @@ private theorem prefetchAB_wg_wp {prog : Cdna3Program} {base exitId : Nat}
         (fun w => (hP w).2.2.2.2.2.2))
 
 omit [OpLean.Lang.HwFp] in
-private lemma waveHeaderInv_setScc (bm bn kLoop ti tj : Nat) (aPtr bPtr cPtr : BitVec 64)
+lemma waveHeaderInv_setScc (bm bn kLoop ti tj : Nat) (aPtr bPtr cPtr : BitVec 64)
     (A B : Nat → Nat → Nat) (w : Fin 8) (i : Nat) {wp : BvWavePriv 32}
     (h : WaveHeaderInv bm bn kLoop ti tj aPtr bPtr cPtr A B w i wp) (b : Bool) :
     WaveHeaderInv bm bn kLoop ti tj aPtr bPtr cPtr A B w i { wp with scc := b } :=
@@ -3058,7 +3058,7 @@ private theorem phase0_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     hAccF w⟩
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_bump_iter (i : Nat) (hi : i + 1 < 2 ^ 32) :
+lemma bv32_bump_iter (i : Nat) (hi : i + 1 < 2 ^ 32) :
     BitVec.ofNat 32 i + 1#32 = BitVec.ofNat 32 (i + 1) := by
   have hi0 : i < 2 ^ 32 := by omega
   roof_bv_word
@@ -3175,7 +3175,7 @@ private lemma bv32_epilog_c_addr0 (bm bn ti tj : Nat) (w : Fin 8) (l : Fin 32)
       Nat.mul_comm (128 * bn), Nat.mul_comm _ 4]
   exact Nat.mod_eq_of_lt (by omega)
 
-private lemma epilog_c_addr_wg_wp {prog : Cdna3Program} {base exitId : Nat}
+lemma epilog_c_addr_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     {st : BvWorkgroupState 8 32} (bm bn kLoop ti tj : Nat) (cPtr : BitVec 64)
     (hti : ti < bm) (htj : tj < bn)
     (hDimC : 4 * ((128 * bm) * (128 * bn)) < 2 ^ 32)
@@ -3235,14 +3235,14 @@ private lemma epilog_c_addr_wg_wp {prog : Cdna3Program} {base exitId : Nat}
           have hr : 56 ≤ accBase ms ns + ele.val := by unfold accBase; omega
           dsimp only [privOfWaveState]; rw [(hP w).2.2.2 _ hr l]; exact hAcc w ms ns l ele))
 
-private def storeRowGroupWith (rowGrp : Nat) (tail : GStmt) : GStmt :=
+def storeRowGroupWith (rowGrp : Nat) (tail : GStmt) : GStmt :=
   .seq (.globalStore (.v (56 + rowGrp) 1) 24 8 0 .b32 1 32)
   (.seq (.globalStore (.v (72 + rowGrp) 1) 24 8 64 .b32 1 32)
   (.seq (.globalStore (.v (88 + rowGrp) 1) 24 8 128 .b32 1 32)
   (.seq (.globalStore (.v (104 + rowGrp) 1) 24 8 192 .b32 1 32)
   (.seq (.valuOp (.v 24 1) .add [.reg (.s 17 1), .reg (.v 24 1)] 1) tail))))
 
-private def storeRowGroupLastStmt : GStmt :=
+def storeRowGroupLastStmt : GStmt :=
   .seq (.globalStore (.v 71 1) 24 8 0 .b32 1 32)
   (.seq (.globalStore (.v 87 1) 24 8 64 .b32 1 32)
   (.seq (.globalStore (.v 103 1) 24 8 128 .b32 1 32)
@@ -3250,7 +3250,7 @@ private def storeRowGroupLastStmt : GStmt :=
   (.seq (.waitVs 0) (.waitVm 0)))))
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv64_epilog_store_addr (bm bn ti tj rowGrp ns : Nat) (hGrp : rowGrp < 16) (hns : ns < 4)
+lemma bv64_epilog_store_addr (bm bn ti tj rowGrp ns : Nat) (hGrp : rowGrp < 16) (hns : ns < 4)
     (cPtr : BitVec 64) (w : Fin 8) (l : Fin 32)
     (hti : ti < bm) (htj : tj < bn) (hDimC : 4 * ((128 * bm) * (128 * bn)) < 2 ^ 32) :
     let baseOff := 64 * ns
@@ -3281,7 +3281,7 @@ private lemma bv64_epilog_store_addr (bm bn ti tj rowGrp ns : Nat) (hGrp : rowGr
   omega
 
 omit [OpLean.Lang.HwFp] in
-private lemma bv32_epilog_bump_v24 (bm bn ti tj rowGrp : Nat) (hGrp : rowGrp < 15)
+lemma bv32_epilog_bump_v24 (bm bn ti tj rowGrp : Nat) (hGrp : rowGrp < 15)
     (w : Fin 8) (l : Fin 32) (hti : ti < bm) (_htj : tj < bn)
     (_hDimC : 4 * ((128 * bm) * (128 * bn)) < 2 ^ 32) :
     BitVec.ofNat 32 (8 * (128 * bn)) +
@@ -3587,7 +3587,7 @@ private lemma storeRowGroupLast_wp {prog : Cdna3Program} {base exitId : Nat}
     simp only [BitVec.add_zero, Nat.reduceAdd] at h
     exact h
 
-private theorem epilog_stores_wg_wp {prog : Cdna3Program} {base exitId : Nat}
+theorem epilog_stores_wg_wp {prog : Cdna3Program} {base exitId : Nat}
     {st : BvWorkgroupState 8 32} (bm bn kLoop ti tj : Nat) (cPtr : BitVec 64)
     (hti : ti < bm) (htj : tj < bn)
     (hDimC : 4 * ((128 * bm) * (128 * bn)) < 2 ^ 32)
