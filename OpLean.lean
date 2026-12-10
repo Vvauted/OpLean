@@ -197,6 +197,13 @@ public import OpLean.Compiler.Language.Realize
 public import OpLean.Examples.Language.FlagshipGpuPrograms
 public import OpLean.Llm.SpecFull
 public import OpLean.Grid.InflightGrid
+public import OpLean.Grid.GridSound
+public import OpLean.Grid.PtrProv
+public import OpLean.Grid.GridCatalog
+public import OpLean.Grid.GridGemm
+public import OpLean.Grid.GridLane
+public import OpLean.Grid.GridProvAll
+public import OpLean.Grid.Pipeline
 public import OpLean.Language.Ast
 public import OpLean.Compiler.Language.Compile
 public import OpLean.Examples.Language.CompiledGpuProgramsDefs
