@@ -46,8 +46,10 @@ theorem rmsV_cert : CertGates rmsVHk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 theorem rmsV_facts : VKernelFacts rmsVHk 4 := by decide +kernel
 
+theorem rmsNorm256_front : rmsNorm256.front = true := by decide +kernel
+
 theorem rmsNorm256_compileV_isSome : rmsNorm256.compileV.isSome = true :=
-  Prog.compileV_isSome_of rmsV_elabV rmsV_sync
+  Prog.compileV_isSome_of rmsNorm256_front rmsV_elabV rmsV_sync
     (semGates_of rmsV_mixKernelOk rmsV_defUse rmsV_phaseRace rmsV_inflight) rmsV_cert rmsV_facts
 
 /-- The compiled RMSNorm kernel. -/
@@ -73,8 +75,10 @@ theorem smV_cert : CertGates smVHk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 theorem smV_facts : VKernelFacts smVHk 4 := by decide +kernel
 
+theorem softmax256_front : softmax256.front = true := by decide +kernel
+
 theorem softmax256_compileV_isSome : softmax256.compileV.isSome = true :=
-  Prog.compileV_isSome_of smV_elabV smV_sync
+  Prog.compileV_isSome_of softmax256_front smV_elabV smV_sync
     (semGates_of smV_mixKernelOk smV_defUse smV_phaseRace smV_inflight) smV_cert smV_facts
 
 /-- The compiled softmax kernel. -/

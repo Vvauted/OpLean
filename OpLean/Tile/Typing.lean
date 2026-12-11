@@ -26,10 +26,13 @@ public import OpLean.AMDGPU.HwTarget
   epoch (`Stmt.epochs`: maximal barrier-free straight-line runs; loops, conditionals and
   cross-wave reductions are implicit barriers) no write of one wave overlaps an access of another
   wave (`Rect.Disj`, exact for rectangles with the same symbolic origin).
-* **Resources** `Budget p`: fragment VGPRs + 32 reserved + WMMA operand / staging VGPRs `8·(1 + opRows + opCols)` `≤ 256` per lane, operand registers addressable, shared `≤ 64 KiB`.
-* **Program well-formedness** `ProgOk p`: wave count, fragment layouts vs wave grid and shapes,
-  output views injective (`cs = 1`, `cols ≤ rs`), written through a single view, whose ownership
-  covers every non-trivial grid axis.
+* **Program well-formedness** `ProgOk p`: wave count (`2 ≤ waves`, declared restriction),
+  fragment layouts vs wave grid and shapes, output views injective (`cs = 1`, `cols ≤ rs`),
+  written through a single view, whose ownership covers every non-trivial grid axis; at least one
+  buffer; non-empty fragments and shared buffers; even row strides of `bf16` views; row vectors
+  aligned with 16-row WMMA sub-tiles.
+* The typing is **hardware-independent**: resource capacities (registers, LDS, SGPR slots) are
+  not part of `WellTyped`; they are `Fits hw p` (`OpLean.Tile.Fits`).
 * `WellTyped p` and the decidable checker `typeCheck p`, with **`typeCheck_iff`**.
 * `LaunchPre p L`: the launch-time facts and gather obligations hold.
 -/
@@ -65,7 +68,10 @@ inductive Buf where
 abbrev Scope := List (Nat × Lin)
 abbrev Ctx := List Buf
 
-def wavesOk (n : Nat) : Prop := n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 ∨ n = 16
+/-- Admissible wave counts: a power of two `2 ≤ n ≤ 16`. **Declared restriction** (design v2.1
+A5 (i)): `n = 1` is excluded because the multi-wave machine theorem is stated for `n + 2` waves;
+the rule is dropped once the one-wave instance exists. -/
+def wavesOk (n : Nat) : Prop := n = 2 ∨ n = 4 ∨ n = 8 ∨ n = 16
 
 /-- `a ≤ b` coefficient-wise, directly or through one launch fact. -/
 def LeF (facts : List (Lin × Lin)) (a b : Lin) : Prop :=
@@ -158,19 +164,18 @@ def FBuf.WF (waves : Nat) (f : FBuf) : Prop :=
 instance (waves : Nat) (f : FBuf) : Decidable (f.WF waves) := by
   rcases f with ⟨R, C, dt, ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _⟩ <;> dsimp only [FBuf.WF] <;> infer_instance
 
-/-- VGPRs per lane of a fragment. -/
-def FBuf.vgprs (f : FBuf) : Nat :=
+/-- Row vectors are aligned with the 16-row WMMA sub-tiles of their wave rows (the compact
+C-layout row-vector kind `rowc`: `rows % (16 · wr) = 0`). -/
+def FBuf.RowvOk (f : FBuf) : Prop :=
   match f.layout with
-  | .wmma .a wr _ => f.rows / (16 * wr) * (f.cols / 16) * 8
-  | .wmma .b _ wc => f.rows / (16 * wc) * (f.cols / 16) * 8
-  | .wmma .c wr wc => f.rows / (16 * wr) * (f.cols / (16 * wc)) * 8
-  | .blk wr wc => (f.rows / wr * (f.cols / wc) + 31) / 32
-  -- C-layout row vector: a lane holds every other row of its wave's rows (`wmmaRowOf`)
-  | .rowv wr _ => (f.rows / wr + 1) / 2
-  | .colv _ wc => f.cols / wc
-  | .rep => f.rows * f.cols
+  | .rowv wr _ => f.rows % (16 * wr) = 0
+  | _ => True
 
-def SBuf.bytes (s : SBuf) : Nat := s.rows * s.cols * s.dt.bytes
+instance (f : FBuf) : Decidable f.RowvOk := by
+  rcases f with ⟨R, C, dt, ⟨_, _⟩ | ⟨_ | _ | _, _, _⟩ | ⟨_, _⟩ | ⟨_, _⟩ | _⟩ <;> dsimp only [FBuf.RowvOk] <;> infer_instance
+
+/-- All coefficients even (the value is even under every valuation). -/
+def linEven (l : Lin) : Bool := l.all (· % 2 == 0)
 
 /-- Row-vector partner layouts of a distribution (`R × 1` operands broadcast along rows). -/
 def RowPartner : FLayout → FLayout → Prop
@@ -690,57 +695,44 @@ def OutViewOk (p : Prog) (v : GView) : Prop :=
 
 instance (p : Prog) (v : GView) : Decidable (OutViewOk p v) := by dsimp only [OutViewOk]; infer_instance
 
-/-- **Program well-formedness.** -/
+/-- **Program well-formedness.** Wave count (`wavesOk`, with the declared restriction `waves ≥ 2`),
+fragment layouts vs wave grid and shapes, output views, a single view per output buffer, and
+(design v2.1 A1/A4) at least one buffer, non-empty fragments and shared buffers, even row strides
+of the views of `bf16` buffers (packed pairs: every row starts at a 4-byte boundary), row vectors
+aligned with the 16-row WMMA sub-tiles of their wave rows. -/
 def ProgOk (p : Prog) : Prop :=
   wavesOk p.waves ∧ (∀ f ∈ p.frags, f.WF p.waves) ∧
   (∀ v ∈ p.views, OptP p.bufs[v.buf]? fun B => B.role = .output → OutViewOk p v) ∧
   (∀ b, b < p.bufs.length → OptP p.bufs[b]? fun B =>
-    B.role = .output → (p.views.filter (·.buf == b)).length ≤ 1)
+    B.role = .output → (p.views.filter (·.buf == b)).length ≤ 1) ∧
+  p.bufs ≠ [] ∧
+  (∀ f ∈ p.frags, 0 < f.rows ∧ 0 < f.cols) ∧
+  (∀ s ∈ p.shared, 0 < s.rows ∧ 0 < s.cols) ∧
+  (∀ v ∈ p.views, OptP p.bufs[v.buf]? fun B => B.dt = .bf16 → linEven v.rs = true) ∧
+  (∀ f ∈ p.frags, f.RowvOk)
 
 instance (p : Prog) : Decidable (ProgOk p) := by dsimp only [ProgOk, wavesOk]; infer_instance
 
-/-- WMMA sub-tile rows per wave of a fragment (`0` for the other layouts). -/
-def FBuf.subRows (f : FBuf) : Nat :=
-  match f.layout with
-  | .wmma _ wr _ => f.rows / (16 * wr)
-  | _ => 0
+theorem ProgOk.bufs_ne {p : Prog} (h : ProgOk p) : p.bufs ≠ [] := h.2.2.2.2.1
 
-/-- WMMA sub-tile columns per wave of a fragment (`0` for the other layouts). -/
-def FBuf.subCols (f : FBuf) : Nat :=
-  match f.layout with
-  | .wmma _ _ wc => f.cols / (16 * wc)
-  | _ => 0
+theorem ProgOk.two_le_waves {p : Prog} (h : ProgOk p) : 2 ≤ p.waves := by
+  have := h.1; simp only [wavesOk] at this; omega
 
-/-- WMMA operand rows / columns of the program's GEMMs (widest fragment). -/
-def Prog.opRows (p : Prog) : Nat := (p.frags.map FBuf.subRows).foldr max 0
-def Prog.opCols (p : Prog) : Nat := (p.frags.map FBuf.subCols).foldr max 0
-
-/-- **Resource budget**: fragment VGPRs + 32 reserved (addresses, loop counters, …) + the staging
-and WMMA operand VGPRs `8·(1 + opRows + opCols)` (one `A` operand per sub-tile row, one `B` operand
-per sub-tile column, HBM staging / epilogue registers) `≤ gfx1100.vgprs` per lane; operand registers
-addressable (`opRows + opCols ≤ regMapOperandSlots`); shared memory `≤ gfx1100.ldsBytes`. The `32` reserved
-VGPRs and the operand slots are implementation limits of the fixed register map (`RegMapLimits`). -/
-def Budget (p : Prog) : Prop :=
-  (p.frags.map FBuf.vgprs).sum + regMapReservedVgprs + 8 * (1 + p.opRows + p.opCols) ≤ OpLean.AMDGPU.gfx1100.vgprs ∧
-    p.opRows + p.opCols ≤ regMapOperandSlots ∧
-    (p.shared.map SBuf.bytes).sum ≤ OpLean.AMDGPU.gfx1100.ldsBytes
-
-instance (p : Prog) : Decidable (Budget p) := by dsimp only [Budget]; infer_instance
-
-/-- **Well-typed program.** -/
+/-- **Well-typed program** (hardware-independent: the capacities of a target are `Fits hw p`,
+`OpLean.Tile.Fits`). -/
 def WellTyped (p : Prog) : Prop :=
-  ProgOk p ∧ (∃ Γ, HasType p [] [] p.body Γ) ∧ RaceFree p ∧ Budget p
+  ProgOk p ∧ (∃ Γ, HasType p [] [] p.body Γ) ∧ RaceFree p
 
 /-- **The decidable type checker.** -/
 def Prog.typeCheck (p : Prog) : Bool :=
-  decide (ProgOk p) && (check p [] [] p.body).isSome && decide (RaceFree p) && decide (Budget p)
+  decide (ProgOk p) && (check p [] [] p.body).isSome && decide (RaceFree p)
 
 theorem Prog.typeCheck_iff (p : Prog) : p.typeCheck = true ↔ WellTyped p := by
   unfold Prog.typeCheck WellTyped
   simp only [Bool.and_eq_true, decide_eq_true_eq, Option.isSome_iff_exists, check_iff]
   constructor
-  · rintro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩; exact ⟨h1, h2, h3, h4⟩
-  · rintro ⟨h1, h2, h3, h4⟩; exact ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+  · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨h1, h2, h3⟩
+  · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2⟩, h3⟩
 
 /-- **Launch precondition**: launch facts and gather obligations. -/
 def LaunchPre (p : Prog) (L : Launch) : Prop :=

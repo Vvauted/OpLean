@@ -96,8 +96,6 @@ def rowSel (NW : Nat) (r : AExpr) : Option Bool :=
   if r = { cy := 16 * NW } then some true
   else if r = { cx := 16 * NW } then some false else none
 
-/-- All coefficients even (the value is even under every valuation). -/
-def linEven (l : Lin) : Bool := l.all (· % 2 == 0)
 
 /-- Parameter names. -/
 def pname (j : Nat) : String := String.ofList (List.replicate (j + 1) (Char.ofNat 112))

@@ -11,8 +11,8 @@ public import OpLean.Tile.GateStruct
 # Compiled-CFG gates of the in-flight theorems for every elaborated program (`OpLean.Tile.GateCfg`)
 
 D4, task 2 (structural part): the program-level side conditions of `GKernel.inflightCheck` other
-than the cross-barrier / WGP-coherence analyses hold for every well-typed elaborated program of the
-fragment `MixFrag`, without evaluating them:
+than the cross-barrier / WGP-coherence analyses hold for every well-typed elaborated program that fits
+`gfx1100` (`Fits`) and lies in the fragment `MixFrag`, without evaluating them:
 
 * `progInflightWf (compileKernel (lowerHKernel hk))` (block control well-formedness and register
   frame well-formedness of every compiled instruction),
@@ -262,8 +262,9 @@ theorem progInflightWf_of_checkAll (k : GKernel) (harch : k.arch = "gfx1100")
 
 section Elab
 
-variable {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p) (hF : MixFrag p)
-include he hW hF
+variable {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p) (hFit : Fits gfx1100 p)
+  (hF : MixFrag p)
+include he hW hFit hF
 
 /-- **`progInflightWf`, compiled and body control purity, universally.** -/
 theorem inflightStruct_of_elab :
@@ -272,9 +273,9 @@ theorem inflightStruct_of_elab :
       (lowerHKernel hk).body.checkAll instrCtrlPure (fun _ => true) = true := by
   have hA : (lowerHKernel hk).arch = "gfx1100" := by
     obtain ⟨c, bd, -, -, rfl⟩ := elab_inv he; rfl
-  exact progInflightWf_of_checkAll _ hA (gok_lowerHKernel_elab he hW hF).1.2.2.2.2.2
+  exact progInflightWf_of_checkAll _ hA (gok_lowerHKernel_elab he hW hFit hF).1.2.2.2.2.2
 
-omit hW hF in
+omit hW hFit hF in
 /-- The launch conjunct of the in-flight check. -/
 theorem launchOk_of_elab : (lowerHKernel hk).launchOk p.waves 32 = true := by
   obtain ⟨c, bd, -, -, rfl⟩ := elab_inv he
@@ -284,7 +285,7 @@ theorem launchOk_of_elab : (lowerHKernel hk).launchOk p.waves 32 = true := by
 theorem inflightCheck_of_elab (hWg : wgpOk (compileKernel (lowerHKernel hk)) = true)
     (hX : crossOk (compileKernel (lowerHKernel hk)) = true) :
     (lowerHKernel hk).inflightCheck p.waves 32 = true := by
-  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hF
+  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hFit hF
   have hNW : 0 < p.waves := by
     obtain ⟨c, bd, hc, -, -⟩ := elab_inv he; have := (mkCtx_ok hc).waves; omega
   exact GKernel.inflightCheck_of hNW hcp hbp hwf hWg hX (launchOk_of_elab he)
@@ -292,7 +293,7 @@ theorem inflightCheck_of_elab (hWg : wgpOk (compileKernel (lowerHKernel hk)) = t
 theorem inflightCheck_of_elab_iff :
     (lowerHKernel hk).inflightCheck p.waves 32 =
       (wgpOk (compileKernel (lowerHKernel hk)) && crossOk (compileKernel (lowerHKernel hk))) := by
-  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hF
+  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hFit hF
   have hNW : 2 ≤ p.waves := by
     obtain ⟨c, bd, hc, -, -⟩ := elab_inv he; exact (mkCtx_ok hc).waves
   have hL := launchOk_of_elab he
@@ -303,7 +304,7 @@ theorem inflightCheck_of_elab_iff :
 
 /-- `cfgAsyncCheckG` of an elaborated kernel reduces to the IR-level `asyncCheckG`. -/
 theorem cfgAsyncCheckG_of_elab [HwFp] : hk.cfgAsyncCheckG p.waves = hk.asyncCheckG p.waves := by
-  obtain ⟨-, hcp, hbp⟩ := inflightStruct_of_elab he hW hF
+  obtain ⟨-, hcp, hbp⟩ := inflightStruct_of_elab he hW hFit hF
   simp [HKernel.cfgAsyncCheckG, hcp, hbp]
 
 end Elab

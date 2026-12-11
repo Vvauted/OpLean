@@ -209,20 +209,6 @@ def rStmt (p : Prog) (nS : Nat) : Stmt → Option HStmt
   | .reduce dst src (.word op) .rows _ => rReduce p dst src op
   | _ => none
 
-/-- Number of kernel scalars referenced by map operands. -/
-def opNScalars : List Operand → Nat
-  | [] => 0
-  | .scalar q :: os => max (q + 1) (opNScalars os)
-  | _ :: os => opNScalars os
-
-/-- Number of kernel scalars of a row program. -/
-def Stmt.rScalars : Stmt → Nat
-  | .seq a b | .ite _ a b => max a.rScalars b.rScalars
-  | .loop _ _ _ b => b.rScalars
-  | .map _ _ ops => opNScalars ops
-  | .epi _ e => epiNScalars e
-  | _ => 0
-
 /-- Static conditions of the row elaboration: power-of-two wave count `2 ≤ NW ≤ 16`, the
 fragments, constants and scalars fit the 40 scalar tile registers, at most 16 size parameters,
 every buffer `f32` and covered by a row view whose row count is at least the grid width (so every

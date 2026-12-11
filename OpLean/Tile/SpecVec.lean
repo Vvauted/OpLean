@@ -251,7 +251,7 @@ theorem rmsNorm256_compile_sound (L : Launch) (X : Tensor.MatF32) (Wr : Nat → 
           Tensor.rmsNormW 8 X (fun _ _ => L.scalars 0) (fun _ c => Wr c) K.wgY j) ∧
       (∀ a, (∀ j, j < 256 → K.ptrs 2 + BitVec.ofNat 64 (4 * (K.wgY * 256 + j)) ≠ a) →
         h a = K.hbm a)) := by
-  have hS := Prog.compileV_sound rmsNorm256 rmsNorm256Vk rmsNorm256Vk_compileV rmsNorm256_wellTyped
+  have hS := Prog.compileV_sound rmsNorm256 rmsNorm256Vk rmsNorm256Vk_compileV
     L (launchPre_of_noFacts _ rfl rfl L) sz K hI hRL hka
     (by show K.wgX < (Lin.const 1).eval L.P; rw [eval_const]; omega)
     (by show K.wgY < (prm 0).eval L.P; rw [prm0_eval]; exact hby) noteBytes stLaunch hLaunch
@@ -279,7 +279,7 @@ theorem softmax256_compile_sound (L : Launch) (X : Tensor.MatF32)
           Tensor.softmaxShift 8 X (Tensor.rowAllReduce .fmax 8 X) K.wgY j) ∧
       (∀ a, (∀ j, j < 256 → K.ptrs 1 + BitVec.ofNat 64 (4 * (K.wgY * 256 + j)) ≠ a) →
         h a = K.hbm a)) := by
-  have hC := Prog.compileV_sound softmax256 softmax256Vk softmax256Vk_compileV softmax256_wellTyped
+  have hC := Prog.compileV_sound softmax256 softmax256Vk softmax256Vk_compileV
     L (launchPre_of_noFacts _ rfl rfl L) sz K hI hRL hka
     (by show K.wgX < (Lin.const 1).eval L.P; rw [eval_const]; omega)
     (by show K.wgY < (prm 0).eval L.P; rw [prm0_eval]; exact hby) noteBytes stLaunch hLaunch

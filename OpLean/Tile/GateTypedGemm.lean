@@ -27,7 +27,7 @@ open OpLean.Lang OpLean.AMDGPU OpLean.Language OpLean.High OpLean.Compiler.IR Op
 set_option linter.concreteInstances false
 
 theorem gemm128_relu_frontOk : FrontOk (gemm128 .relu) :=
-  ⟨gemm128_relu_typeCheck, gemm128_mixFrag .relu (by decide), by simp [gemm128]⟩
+  ⟨gemm128_relu_typeCheck, (fits_iff _ _).2 (gemm128_fits .relu (by decide)), gemm128_mixFrag .relu⟩
 
 theorem tileGemmRelu_residual : ResidualGates tileGemmRelu_hk (gemm128 .relu).waves = true := by
   simp only [ResidualGates, Bool.and_eq_true]

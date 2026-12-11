@@ -31,37 +31,49 @@ set_option linter.concreteInstances false
 
 /-- **The tile compiler for row programs.** -/
 def Prog.compileR (p : Prog) : Option VerifiedKernel :=
-  match p.elabR with
-  | none => none
-  | some hk =>
-      match hS : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body with
-      | none => none
-      | some pst =>
-          if hG : semGates hk p.waves = true ∧ CertGates hk then
-            some (compileToVerifiedKernel hk pst hS hG.2.1 hG.2.2.1 hG.2.2.2.1 True trivial
-              hG.2.2.2.2.1 hG.2.2.2.2.2)
-          else none
+  if p.front = true then
+    match p.elabR with
+    | none => none
+    | some hk =>
+        match hS : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body with
+        | none => none
+        | some pst =>
+            if hG : semGates hk p.waves = true ∧ CertGates hk then
+              some (compileToVerifiedKernel hk pst hS hG.2.1 hG.2.2.1 hG.2.2.2.1 True trivial
+                hG.2.2.2.2.1 hG.2.2.2.2.2)
+            else none
+  else none
+
+/-- A compiled program is well-typed and fits `gfx1100`. -/
+theorem Prog.compileR_front {p : Prog} {vk : VerifiedKernel} (h : p.compileR = some vk) :
+    WellTyped p ∧ Fits gfx1100 p := by
+  unfold Prog.compileR at h
+  split at h
+  · rename_i hf; exact (Prog.front_iff p).1 hf
+  · cases h
 
 theorem Prog.compileR_inv {p : Prog} {vk : VerifiedKernel} (h : p.compileR = some vk) :
     ∃ hk, p.elabR = some hk ∧ vk.kernel = lowerHKernel hk ∧ GatesMix hk p.waves ∧ CertGates hk := by
   unfold Prog.compileR at h
   split at h
-  · cases h
-  · rename_i hk he
-    split at h
+  · split at h
     · cases h
-    · split at h
-      · rename_i hG
-        cases h
-        exact ⟨hk, he, rfl, gatesMix_of_semGates hG.1, hG.2⟩
+    · rename_i hk he
+      split at h
       · cases h
+      · split at h
+        · rename_i hG
+          cases h
+          exact ⟨hk, he, rfl, gatesMix_of_semGates hG.1, hG.2⟩
+        · cases h
+  · cases h
 
-theorem Prog.compileR_isSome_of {p : Prog} {hk : HKernel} (he : p.elabR = some hk)
+theorem Prog.compileR_isSome_of {p : Prog} {hk : HKernel} (hf : p.front = true) (he : p.elabR = some hk)
     (hS : (checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body).isSome = true)
     (hG : semGates hk p.waves = true) (hC : CertGates hk) : p.compileR.isSome = true := by
   obtain ⟨pst, hpst⟩ := Option.isSome_iff_exists.1 hS
   unfold Prog.compileR
-  simp only [he]
+  simp only [hf, ↓reduceIte, he]
   split
   · rename_i h; rw [h] at hpst; cases hpst
   · rw [dif_pos ⟨hG, hC⟩]; rfl
@@ -269,13 +281,14 @@ theorem launchOkMixR_of_elab (p : Prog) (hk : HKernel) (he : p.elabR = some hk) 
 /-- **End-to-end theorem of the tile compiler for row programs (per workgroup).** The statement of
 `Prog.compile_sound` for `Prog.compileR`. -/
 theorem Prog.compileR_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compileR = some vk)
-    (hW : WellTyped p) (L : Launch) (hL : LaunchPre p L) (sz : Nat → Nat) (K : KLaunch)
+    (L : Launch) (hL : LaunchPre p L) (sz : Nat → Nat) (K : KLaunch)
     (hI : IRLaunch p (collectLins p) L sz K.hbm K.ptrs K.u32s) (hka : TileKernargR p K)
     (hbx : K.wgX < p.gridX.eval L.P) (hby : K.wgY < p.gridY.eval L.P)
     (noteBytes : ByteArray) (stLaunch : BvWorkgroupState p.waves 32)
     (hLaunch : AbiLaunchAgree vk.emitted.userSgprPad vk.compiled.abi K.hbm K.kernarg
       (BitVec.ofNat 32 K.wgX) (BitVec.ofNat 32 K.wgY) (BitVec.ofNat 32 K.wgZ) stLaunch) :
     InflightSound p.waves vk noteBytes stLaunch (TileOut p L K) := by
+  have hW := (Prog.compileR_front hc).1
   obtain ⟨hk, he, hvk, hG, -⟩ := Prog.compileR_inv hc
   have hLo := launchOkMixR_of_elab p hk he hW L hL sz K hI hka hbx hby
   obtain ⟨st, t, hst, ht, hout, hfr, -⟩ :=

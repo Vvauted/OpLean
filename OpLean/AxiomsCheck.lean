@@ -1578,6 +1578,8 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.InDim.bound
 #print axioms OpLean.TileLang.check_iff
 #print axioms OpLean.TileLang.Prog.typeCheck_iff
+#print axioms OpLean.TileLang.ProgOk.bufs_ne
+#print axioms OpLean.TileLang.ProgOk.two_le_waves
 #print axioms OpLean.TileLang.Rect.Disj.sound
 #print axioms OpLean.TileLang.gemm128_relu_typeCheck
 #print axioms OpLean.TileLang.gemm128_id_typeCheck
@@ -1664,13 +1666,20 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.gemm128_mkCtx_complete
 #print axioms OpLean.TileLang.opRA_eq
 #print axioms OpLean.TileLang.opCB_eq
-#print axioms OpLean.TileLang.Budget.irBudget
-#print axioms OpLean.TileLang.mkCtx_complete_of_wellTyped
+#print axioms OpLean.TileLang.Stmt.nScalars_le_rScalars
+#print axioms OpLean.TileLang.fits_iff
+#print axioms OpLean.TileLang.Fits.lins
+#print axioms OpLean.TileLang.Fits.elabParams
+#print axioms OpLean.TileLang.Fits.irBudget
+#print axioms OpLean.TileLang.mkCtx_complete_of_fits
+#print axioms OpLean.TileLang.gemm128_fits
 #print axioms OpLean.TileLang.epi_param
 #print axioms OpLean.TileLang.epiStmt_spec
 #print axioms OpLean.TileLang.mixRace_of_raceGate
 #print axioms OpLean.TileLang.gatesMix_of_semGates
 #print axioms OpLean.TileLang.semGates_of
+#print axioms OpLean.TileLang.Prog.front_iff
+#print axioms OpLean.TileLang.Prog.compile_front
 #print axioms OpLean.TileLang.Prog.compile_inv
 #print axioms OpLean.TileLang.Prog.compile_isSome_of
 #print axioms OpLean.TileLang.hasScalarLeaf_of_frag
@@ -1687,6 +1696,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.tileGemmId_crossCheck
 #print axioms OpLean.TileLang.tileGemmAffine_crossCheck
 #print axioms OpLean.TileLang.compile_isSome_of_parts
+#print axioms OpLean.TileLang.gemm128_relu_front
 #print axioms OpLean.TileLang.gemm128_relu_compile_isSome
 #print axioms OpLean.TileLang.gemm128_id_compile_isSome
 #print axioms OpLean.TileLang.gemm128_affine_compile_isSome
@@ -1735,6 +1745,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.elabR_inv
 #print axioms OpLean.TileLang.run_bcasts
 #print axioms OpLean.TileLang.elabR_correct
+#print axioms OpLean.TileLang.Prog.compileR_front
 #print axioms OpLean.TileLang.Prog.compileR_inv
 #print axioms OpLean.TileLang.Prog.compileR_isSome_of
 #print axioms OpLean.TileLang.kernargR_of_tile
@@ -1753,6 +1764,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.rmsRow_phaseRace
 #print axioms OpLean.TileLang.rmsRow_inflight
 #print axioms OpLean.TileLang.rmsRow_cert
+#print axioms OpLean.TileLang.rmsNormRow256_front
 #print axioms OpLean.TileLang.rmsNormRow256_compileR_isSome
 #print axioms OpLean.TileLang.rmsNormRowVk_compileR
 #print axioms OpLean.TileLang.smRow_sync
@@ -1761,6 +1773,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.smRow_phaseRace
 #print axioms OpLean.TileLang.smRow_inflight
 #print axioms OpLean.TileLang.smRow_cert
+#print axioms OpLean.TileLang.softmaxRow256_front
 #print axioms OpLean.TileLang.softmaxRow256_compileR_isSome
 #print axioms OpLean.TileLang.softmaxRowVk_compileR
 #print axioms OpLean.TileLang.rmsNormRow256_block_spec
@@ -1857,6 +1870,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.run_doubles
 #print axioms OpLean.TileLang.run_vOne
 #print axioms OpLean.TileLang.elabV_correct
+#print axioms OpLean.TileLang.Prog.compileV_front
 #print axioms OpLean.TileLang.Prog.compileV_inv
 #print axioms OpLean.TileLang.launchOkMixV_of_elab
 #print axioms OpLean.TileLang.Prog.compileV_sound
@@ -1869,6 +1883,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.rmsV_inflight
 #print axioms OpLean.TileLang.rmsV_cert
 #print axioms OpLean.TileLang.rmsV_facts
+#print axioms OpLean.TileLang.rmsNorm256_front
 #print axioms OpLean.TileLang.rmsNorm256_compileV_isSome
 #print axioms OpLean.TileLang.rmsNorm256Vk_compileV
 #print axioms OpLean.TileLang.smV_sync
@@ -1878,6 +1893,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.smV_inflight
 #print axioms OpLean.TileLang.smV_cert
 #print axioms OpLean.TileLang.smV_facts
+#print axioms OpLean.TileLang.softmax256_front
 #print axioms OpLean.TileLang.softmax256_compileV_isSome
 #print axioms OpLean.TileLang.softmax256Vk_compileV
 #print axioms OpLean.TileLang.rmsNorm256_block_spec

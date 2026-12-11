@@ -14,8 +14,8 @@ public import OpLean.Compiler.IR.TheoremMixX
 # The typed tile compiler: universal gates are not evaluated (`OpLean.Tile.GateTyped`)
 
 `Prog.compileT` is the tile compiler in which every gate that is now a *theorem* about elaborated
-programs is no longer evaluated: it type-checks the program (`Prog.typeCheck`), checks the syntactic
-fragment (`MixFrag`, at least one buffer), elaborates, and evaluates only the **residual gates**
+programs is no longer evaluated: it type-checks the program (`Prog.typeCheck`), checks the resources
+against `gfx1100` (`fits`) and the syntactic fragment (`MixFrag`), elaborates, and evaluates only the **residual gates**
 (`ResidualGates`):
 
 * `progDefUseOk` (def-use certificate of the compiled program),
@@ -52,8 +52,9 @@ def ResidualGates (hk : HKernel) (NW : Nat) : Bool :=
     wgpOk (compileKernel (lowerHKernel hk)) &&
     gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk)))
 
-/-- Decidable front-end conditions of the typed compiler. -/
-def FrontOk (p : Prog) : Prop := p.typeCheck = true ∧ MixFrag p ∧ p.bufs ≠ []
+/-- Decidable front-end conditions of the typed compiler: the type checker and the resource check
+(`Prog.front`), and the syntactic fragment `MixFrag`. -/
+def FrontOk (p : Prog) : Prop := p.typeCheck = true ∧ fits gfx1100 p = true ∧ MixFrag p
 
 instance (p : Prog) : Decidable (FrontOk p) := by unfold FrontOk; infer_instance
 
@@ -65,11 +66,12 @@ def Prog.compileT (p : Prog) : Option VerifiedKernel :=
     | some hk =>
         if hR : ResidualGates hk p.waves = true then
           have hW : WellTyped p := (Prog.typeCheck_iff p).1 hF.1
+          have hFit : Fits gfx1100 p := (fits_iff gfx1100 p).1 hF.2.1
           have hG : gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk))) = true := by
             simp only [ResidualGates, Bool.and_eq_true] at hR; exact hR.2
-          some (compileToVerifiedKernelT hk (syncTriple_of_elab he) (checkLayoutSafe_of_elab he hW hF.2.1)
-            (checkAbiValid_of_elab he hF.2.1 hF.2.2) (checkRealizable_of_elab he hW hF.2.1) True trivial
-            hG (cdna3KernelEmitCheck_of_elab he))
+          some (compileToVerifiedKernelT hk (syncTriple_of_elab he)
+            (checkLayoutSafe_of_elab he hW hFit hF.2.2) (checkAbiValid_of_elab he hW hFit)
+            (checkRealizable_of_elab he hW hFit hF.2.2) True trivial hG (cdna3KernelEmitCheck_of_elab he))
         else none
   else none
 
@@ -106,9 +108,9 @@ variable [HwFp]
 /-- **The in-flight check with the structured cross-barrier proviso, from `wgpOk` alone**: every
 other conjunct of `inflightCheckX` is a theorem for elaborated kernels. -/
 theorem inflightCheckX_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
-    (hF : MixFrag p) (hWg : wgpOk (compileKernel (lowerHKernel hk)) = true) :
+    (hFit : Fits gfx1100 p) (hF : MixFrag p) (hWg : wgpOk (compileKernel (lowerHKernel hk)) = true) :
     (lowerHKernel hk).inflightCheckX p.waves 32 = true := by
-  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hF
+  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hFit hF
   have hNW : 0 < p.waves := by
     obtain ⟨c, bd, hc, -, -⟩ := elab_inv he; have := (mkCtx_ok hc).waves; omega
   exact GKernel.inflightCheckX_of hNW hcp hbp hwf hWg (xStructOk_of_elab he) (launchOk_of_elab he)
@@ -121,10 +123,11 @@ theorem gatesMix_of_compileT {p : Prog} {vk : VerifiedKernel} (h : p.compileT = 
     ∃ hk, p.elab = some hk ∧ vk.kernel = lowerHKernel hk ∧ GatesMixX hk p.waves := by
   obtain ⟨hF, hk, he, hvk, hR⟩ := Prog.compileT_inv h
   have hW : WellTyped p := (Prog.typeCheck_iff p).1 hF.1
+  have hFit : Fits gfx1100 p := (fits_iff gfx1100 p).1 hF.2.1
   simp only [ResidualGates, Bool.and_eq_true] at hR
   obtain ⟨⟨⟨hD, hP⟩, hWg⟩, -⟩ := hR
-  exact ⟨hk, he, hvk, mixKernelOk_of_elab he hW hF.2.1, hD, hP,
-    inflightCheckX_of_elab he hW hF.2.1 hWg⟩
+  exact ⟨hk, he, hvk, mixKernelOk_of_elab he hW hFit hF.2.2, hD, hP,
+    inflightCheckX_of_elab he hW hFit hF.2.2 hWg⟩
 
 /-- **End-to-end theorem of the typed compiler (per workgroup)** — `compile_sound_typed`: no
 typing hypothesis (the compiler type-checks), the universal gates are theorems. -/

@@ -15,8 +15,8 @@ public import OpLean.Tile.GemmCrossCert
   tile, 8 waves, serial K-loop) for the three epilogues — elaboration, lowering, and every gate of
   `Prog.compile` (machine-theorem gates `MixKernelOk`, `progDefUseOk`, `raceGate`; sync, layout, ABI,
   realisability and emission certificates) closed by kernel evaluation.
-* **`gemm128_compile_sound`**: for every epilogue accepted by the type checker and every `vk` with
-  `(gemm128 epi).compile = some vk`: every complete in-flight run of `vk.emitted` on block
+* **`gemm128_compile_sound`**: for every epilogue and every `vk` with
+  `(gemm128 epi).compile = some vk` (the compiler type-checks): every complete in-flight run of `vk.emitted` on block
   `(bx, by)` writes `Tensor.map epi (Tensor.matmul A Bᵀ)` on the block's `128 × 128` tile of `C`
   and leaves every other HBM address unchanged; a run exists; no deadlock; ELF certificate.
 * `gemm128_relu_compile_sound`: the same for the compiled ReLU kernel `gemm128ReluVk`, against
@@ -42,7 +42,7 @@ variable (hk : HKernel)
 /-- The per-gate kernel evaluations of `Prog.compile` for an elaborated kernel, the in-flight
 check of the lowered kernel coming from `cfgAsyncCheckG` + `progInflightWf` + `wgpTailCheck` +
 the chunked `crossCheck` certificate. -/
-theorem compile_isSome_of_parts {p : Prog} (he : p.elab = some hk)
+theorem compile_isSome_of_parts {p : Prog} (hf : p.front = true) (he : p.elab = some hk)
     (hS : (checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body).isSome = true)
     (hK : MixKernelOk hk p.waves = true) (hD : progDefUseOk (compileKernel (lowerHKernel hk)) = true)
     (hP : phaseRaceCheck hk p.waves = true) (hA : hk.cfgAsyncCheckG p.waves = true)
@@ -50,7 +50,7 @@ theorem compile_isSome_of_parts {p : Prog} (he : p.elab = some hk)
     (hT : wgpTailCheck (compileKernel (lowerHKernel hk)) = true)
     (hX : crossCheck (compileKernel (lowerHKernel hk)) = true) (hC : CertGates hk) :
     p.compile.isSome = true :=
-  Prog.compile_isSome_of he hS
+  Prog.compile_isSome_of hf he hS
     (semGates_of hK hD hP (HKernel.cfgAsyncCheckG_gkernelInflightCheck hA hW hT hX)) hC
 
 end Gates
@@ -76,8 +76,10 @@ theorem tileGemmRelu_wgpTail : wgpTailCheck (compileKernel (lowerHKernel tileGem
 theorem tileGemmRelu_cert : CertGates tileGemmRelu_hk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+theorem gemm128_relu_front : (gemm128 .relu).front = true := by decide +kernel
+
 theorem gemm128_relu_compile_isSome : (gemm128 .relu).compile.isSome = true :=
-  compile_isSome_of_parts _ tileGemmRelu_elab tileGemmRelu_sync tileGemmRelu_mixKernelOk tileGemmRelu_defUse
+  compile_isSome_of_parts _ gemm128_relu_front tileGemmRelu_elab tileGemmRelu_sync tileGemmRelu_mixKernelOk tileGemmRelu_defUse
     tileGemmRelu_phaseRace tileGemmRelu_cfgAsyncG tileGemmRelu_progWf tileGemmRelu_wgpTail
     tileGemmRelu_crossCheck tileGemmRelu_cert
 
@@ -96,8 +98,10 @@ theorem tileGemmId_wgpTail : wgpTailCheck (compileKernel (lowerHKernel tileGemmI
 theorem tileGemmId_cert : CertGates tileGemmId_hk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+theorem gemm128_id_front : (gemm128 .id).front = true := by decide +kernel
+
 theorem gemm128_id_compile_isSome : (gemm128 .id).compile.isSome = true :=
-  compile_isSome_of_parts _ tileGemmId_elab tileGemmId_sync tileGemmId_mixKernelOk tileGemmId_defUse
+  compile_isSome_of_parts _ gemm128_id_front tileGemmId_elab tileGemmId_sync tileGemmId_mixKernelOk tileGemmId_defUse
     tileGemmId_phaseRace tileGemmId_cfgAsyncG tileGemmId_progWf tileGemmId_wgpTail
     tileGemmId_crossCheck tileGemmId_cert
 
@@ -116,9 +120,12 @@ theorem tileGemmAffine_wgpTail : wgpTailCheck (compileKernel (lowerHKernel tileG
 theorem tileGemmAffine_cert : CertGates tileGemmAffine_hk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+theorem gemm128_affine_front : (gemm128 (.seq (.scale 0) (.seq (.bias 1) .relu))).front = true := by
+  decide +kernel
+
 theorem gemm128_affine_compile_isSome :
     (gemm128 (.seq (.scale 0) (.seq (.bias 1) .relu))).compile.isSome = true :=
-  compile_isSome_of_parts _ tileGemmAffine_elab tileGemmAffine_sync tileGemmAffine_mixKernelOk
+  compile_isSome_of_parts _ gemm128_affine_front tileGemmAffine_elab tileGemmAffine_sync tileGemmAffine_mixKernelOk
     tileGemmAffine_defUse tileGemmAffine_phaseRace tileGemmAffine_cfgAsyncG tileGemmAffine_progWf
     tileGemmAffine_wgpTail tileGemmAffine_crossCheck tileGemmAffine_cert
 
@@ -134,7 +141,7 @@ variable [HwFp]
 
 /-- **End-to-end theorem of the elaborated GEMM** (per workgroup, against the tensor
 specification). -/
-theorem gemm128_compile_sound (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck = true)
+theorem gemm128_compile_sound (epi : EpilogueAst)
     (vk : VerifiedKernel) (hc : (gemm128 epi).compile = some vk) (L : Launch) (A Bt : Tensor.MatBf16)
     (hA : ∀ i k, i < 128 * L.P 0 → k < 32 * L.P 2 → (L.G 0 (i * (32 * L.P 2) + k)).truncate 16 = A i k)
     (hB : ∀ j k, j < 128 * L.P 1 → k < 32 * L.P 2 → (L.G 1 (j * (32 * L.P 2) + k)).truncate 16 = Bt j k)
@@ -152,10 +159,9 @@ theorem gemm128_compile_sound (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck
       (∀ a, (∀ r c, r < 128 → c < 128 →
           K.ptrs 2 + BitVec.ofNat 64 (4 * ((128 * K.wgY + r) * (128 * L.P 1) + (128 * K.wgX + c))) ≠ a) →
         h a = K.hbm a)) := by
-  have hW := gemm128_wellTyped epi htc
   have hgx : (gemm128 epi).gridX.eval L.P = L.P 1 := by simp [gemm128, lin_param_eval]
   have hgy : (gemm128 epi).gridY.eval L.P = L.P 0 := by simp [gemm128, lin_param_eval]
-  have hS := Prog.compile_sound (gemm128 epi) vk hc hW L (launchPre_of_noFacts _ rfl rfl L) sz K hI hka
+  have hS := Prog.compile_sound (gemm128 epi) vk hc L (launchPre_of_noFacts _ rfl rfl L) sz K hI hka
     (by rw [hgx]; exact hbx) (by rw [hgy]; exact hby) noteBytes stLaunch hLaunch
   refine InflightSound.mono (fun h hT => ?_) hS
   obtain ⟨st, hst, hout, hfr⟩ := hT
@@ -184,7 +190,7 @@ theorem gemm128_relu_compile_sound (L : Launch) (A Bt : Tensor.MatBf16)
           K.ptrs 2 + BitVec.ofNat 64 (4 * ((128 * K.wgY + r) * (128 * L.P 1) + (128 * K.wgX + c))) ≠ a) →
         h a = K.hbm a)) :=
   InflightSound.mono (fun _ h => ⟨fun r c hr hc => by rw [h.1 r c hr hc]; rfl, h.2⟩)
-    (gemm128_compile_sound .relu gemm128_relu_typeCheck gemm128ReluVk gemm128ReluVk_compile L A Bt hA hB
+    (gemm128_compile_sound .relu gemm128ReluVk gemm128ReluVk_compile L A Bt hA hB
       sz K hI hka hbx hby noteBytes stLaunch hLaunch)
 
 end Sound

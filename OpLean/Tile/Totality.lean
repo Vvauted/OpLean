@@ -407,7 +407,7 @@ its own tiles. -/
 theorem block_total (p : Prog) (L : Launch) (hW : WellTyped p) (hL : LaunchPre p L) (bx by_ : Nat)
     (hbx : bx < p.gridX.eval L.P) (hby : by_ < p.gridY.eval L.P) :
     ∃ st, blockRun M p L bx by_ = some st ∧ OutOwn p ⟨L, bx, by_⟩ st := by
-  obtain ⟨-, ⟨Γ, hT⟩, -, -⟩ := hW
+  obtain ⟨-, ⟨Γ, hT⟩, -⟩ := hW
   obtain ⟨st, e, -, o, -⟩ := exec_total M p ⟨L, bx, by_⟩ hL hT BState.init
     (fun b hb => by cases hb) ⟨hbx, hby, fun i t hl => by simp [List.lookup] at hl⟩
     (fun b n h => absurd rfl h)
@@ -494,7 +494,7 @@ theorem ownedBy_disjoint (p : Prog) (hP : ProgOk p) (P : Nat → Nat) {bx₁ by�
   have hmem₁ : V ∈ p.views := List.mem_of_getElem? hv₁
   have hmem₂ : V₂ ∈ p.views := List.mem_of_getElem? hv₂
   have hblt : V.buf < p.bufs.length := (List.getElem?_eq_some_iff.1 hb₁).1
-  have huniq := hP.2.2.2 V.buf hblt
+  have huniq := hP.2.2.2.1 V.buf hblt
   rw [hb₁] at huniq
   have hlen := huniq hr₁
   have hV : V = V₂ := eq_of_mem_of_length_le_one

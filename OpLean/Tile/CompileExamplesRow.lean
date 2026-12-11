@@ -41,8 +41,10 @@ theorem rmsRow_inflight : (lowerHKernel rmsRowHk).inflightCheck 8 32 = true := b
 theorem rmsRow_cert : CertGates rmsRowHk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+theorem rmsNormRow256_front : rmsNormRow256.front = true := by decide +kernel
+
 theorem rmsNormRow256_compileR_isSome : rmsNormRow256.compileR.isSome = true :=
-  Prog.compileR_isSome_of rmsRow_elabR rmsRow_sync
+  Prog.compileR_isSome_of rmsNormRow256_front rmsRow_elabR rmsRow_sync
     (semGates_of rmsRow_mixKernelOk rmsRow_defUse rmsRow_phaseRace rmsRow_inflight) rmsRow_cert
 
 /-- The compiled RMSNorm row kernel. -/
@@ -67,8 +69,10 @@ theorem smRow_inflight : (lowerHKernel smRowHk).inflightCheck 8 32 = true := by 
 theorem smRow_cert : CertGates smRowHk :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+theorem softmaxRow256_front : softmaxRow256.front = true := by decide +kernel
+
 theorem softmaxRow256_compileR_isSome : softmaxRow256.compileR.isSome = true :=
-  Prog.compileR_isSome_of smRow_elabR smRow_sync
+  Prog.compileR_isSome_of softmaxRow256_front smRow_elabR smRow_sync
     (semGates_of smRow_mixKernelOk smRow_defUse smRow_phaseRace smRow_inflight) smRow_cert
 
 /-- The compiled softmax row kernel. -/

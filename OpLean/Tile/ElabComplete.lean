@@ -6,6 +6,7 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.Tile.ElabExamples
+public import OpLean.Tile.Fits
 
 /-!
 # Tile elaboration: completeness of the allocation (`OpLean.Tile.ElabComplete`)
@@ -13,14 +14,13 @@ public import OpLean.Tile.ElabExamples
 The first piece of D4. **`mkCtx_complete`**: for a well-typed program whose fragments are WMMA
 accumulator tiles and whose shared buffers are cooperative `bf16` staging buffers, the static
 register / LDS allocation (`mkCtx`) succeeds as soon as the **IR register budget** `IRBudget`
-holds: fragment VGPRs (exactly as counted by the typing budget `Budget`, `FBuf.vgprs`) plus the
-staging and WMMA-operand VGPRs `8·(1 + opRA + opCB)` fit into the `224` VGPRs left by the typing
-budget's reservation. The 32 reserved VGPRs alone do not cover the operand registers of a `gemm`
-on shared operands (`gemm128` needs `8·(1 + 4 + 2) = 56`; `gemm128_irBudget`), so the typing
-`Budget` contains this term (`Prog.opRows`, `Prog.opCols`): `Budget.irBudget`, and
-`mkCtx_complete_of_wellTyped` needs no budget hypothesis beyond `WellTyped`. Statement-level completeness of
-`elabS` is by construction: each elaborated construct is accepted exactly under the syntactic
-conditions checked in `ECtx.elabLoad` / `elabStore` / `elabGemm` / the loop case.
+holds: fragment VGPRs (`FBuf.vgprs`) plus the staging and WMMA-operand VGPRs `8·(1 + opRA + opCB)`
+fit into the `224` VGPRs of the fixed accumulator map. The resource condition `Fits hw p`
+(`OpLean.Tile.Fits`, design v2.1 A1) contains this term (`Fits.accMap`, `Fits.operands`):
+`Fits.irBudget`, and `mkCtx_complete_of_fits` needs no budget hypothesis beyond `WellTyped` and
+`Fits hw` (the `u32` slot bound of the size parameters is `Fits.lins`). Statement-level
+completeness of `elabS` is by construction: each elaborated construct is accepted exactly under the
+syntactic conditions checked in `ECtx.elabLoad` / `elabStore` / `elabGemm` / the loop case.
 -/
 
 @[expose] public section
@@ -121,23 +121,33 @@ theorem opCB_eq (p : Prog) : opCB p = p.opCols := by
   obtain ⟨R, C, dt, l⟩ := F
   cases l <;> rfl
 
-/-- **The typing budget implies the IR register budget** (D4: the refined `Budget` contains the
-WMMA operand / staging term `8·(1 + opRows + opCols)`). -/
-theorem Budget.irBudget {p : Prog} (h : Budget p) : IRBudget p := by
-  obtain ⟨h1, h2, -⟩ := h
-  simp only [OpLean.AMDGPU.gfx1100_vgprs] at h1
+/-- **The resource condition implies the IR register budget** (the accumulator-map and operand-slot
+capacities of `Fits`). -/
+theorem Fits.irBudget {hw : OpLean.AMDGPU.HwTarget} {p : Prog} (h : Fits hw p) : IRBudget p := by
+  have h1 := h.accMap
+  have h2 := h.operands
   refine ⟨?_, ?_⟩ <;> rw [opRA_eq, opCB_eq] <;> omega
 
-/-- **Completeness of the allocation from the typing alone.** -/
-theorem mkCtx_complete_of_wellTyped (p : Prog) (hW : WellTyped p) (hN : 2 ≤ p.waves) (hF : AccFrags p)
-    (hS : StagingShared p) (hlins : (collectLins p).length ≤ 16) :
+/-- **Completeness of the allocation from the typing and the resource condition.** -/
+theorem mkCtx_complete_of_fits {hw : OpLean.AMDGPU.HwTarget} (p : Prog) (hW : WellTyped p)
+    (hFit : Fits hw p) (hF : AccFrags p) (hS : StagingShared p) :
     ∃ c, mkCtx p = some c ∧ c.geos = p.frags.map accGeoOf ∧ c.a0 + c.nAcc ≤ 28 :=
-  mkCtx_complete p hW hN hF hS hlins hW.2.2.2.irBudget
+  mkCtx_complete p hW hW.1.two_le_waves hF hS hFit.lins hFit.irBudget
 
 /-- The GEMM satisfies the IR budget (`64` fragment VGPRs + `56` staging / operand VGPRs) but its
-operand registers exceed the typing budget's `32` reserved VGPRs. -/
+operand registers exceed the `32` reserved VGPRs of `Fits.vgprs` (hence the separate operand term). -/
 theorem gemm128_irBudget : IRBudget (gemm128 .relu) ∧ 8 * (1 + opRA (gemm128 .relu) + opCB (gemm128 .relu)) = 56 := by
   decide +kernel
+
+/-- The GEMM fits `gfx1100` (for every epilogue with at most 13 kernel scalars). -/
+theorem gemm128_fits (epi : EpilogueAst) (h : epiNScalars epi ≤ 13) : Fits OpLean.AMDGPU.gfx1100 (gemm128 epi) := by
+  have hl : (collectLins (gemm128 epi)).length = 3 := by rw [gemm128_collectLins]; rfl
+  have hid : Fits OpLean.AMDGPU.gfx1100 (gemm128 .id) := by decide +kernel
+  refine ⟨hid.vgprs, hid.accMap, hid.operands, hid.lds, hid.ptrs, ?_, ?_⟩
+  · rw [hl]
+    simp [gemm128, Stmt.seqs, Stmt.rScalars, gemm128LoopBody]
+    omega
+  · simp [gemm128, Stmt.seqs, Stmt.binds, gemm128LoopBody]
 
 theorem gemm128_mkCtx_complete :
     ∃ c, mkCtx (gemm128 .relu) = some c ∧ c.geos = (gemm128 .relu).frags.map accGeoOf ∧ c.a0 + c.nAcc ≤ 28 :=

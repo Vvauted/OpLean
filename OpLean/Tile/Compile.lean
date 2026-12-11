@@ -11,14 +11,15 @@ public import OpLean.Compiler.IR.TheoremMix
 /-!
 # The tile compiler and its end-to-end theorem (`OpLean.Tile.Compile`)
 
-* **`Prog.compile : Prog → Option VerifiedKernel`**: elaboration (`Prog.elab`), lowering
+* **`Prog.compile : Prog → Option VerifiedKernel`**: type check and resource check (`Prog.front` =
+  `typeCheck && fits gfx1100`, design v2.1 A2), elaboration (`Prog.elab`), lowering
   (`lowerHKernel`), and the construction of the proof-carrying binary bundle, with **every gate
   checked inside**: the gates of the compositional machine theorem (`MixKernelOk`, `progDefUseOk`,
   the race gate `raceGate`, which implies `MixRace`) and the certificates of `VerifiedKernel`
   (`checkSyncAuto`, layout, ABI, realisability, gfx11 / CDNA3 emission checks). If one gate fails,
   `compile` returns `none`.
-* **`Prog.compile_sound`** (first end-to-end theorem of the tile language): for a well-typed
-  program that compiles, every launch satisfying the tile launch precondition (`LaunchPre`), every
+* **`Prog.compile_sound`** (first end-to-end theorem of the tile language): for a program that
+  compiles (hence well-typed, `Prog.compile_front`), every launch satisfying the tile launch precondition (`LaunchPre`), every
   IR launch representing it (`IRLaunch`, `TileKernarg`) and every block of the grid, every complete
   free-running in-flight run of the emitted binary `vk.emitted` writes exactly the block's output
   of the tile semantics (`blockRun hwModel`) at the output addresses and leaves every other HBM
@@ -81,42 +82,62 @@ def CertGates (hk : HKernel) : Prop :=
 
 instance (hk : HKernel) : Decidable (CertGates hk) := by unfold CertGates; infer_instance
 
-/-- **The tile compiler**: elaboration, lowering, and the verified binary bundle; every gate of
-the end-to-end theorem is checked (`none` if one fails). -/
+/-- Front end of every tile compiler (design v2.1 A2): the type checker and the resource check
+against the target (`gfx1100`). -/
+def Prog.front (p : Prog) : Bool := p.typeCheck && fits gfx1100 p
+
+theorem Prog.front_iff (p : Prog) : p.front = true ↔ WellTyped p ∧ Fits gfx1100 p := by
+  simp only [Prog.front, Bool.and_eq_true, Prog.typeCheck_iff, fits_iff]
+
+/-- **The tile compiler**: type check and resource check (`Prog.front`), elaboration, lowering,
+and the verified binary bundle; every gate of the end-to-end theorem is checked (`none` if one
+fails). -/
 def Prog.compile (p : Prog) : Option VerifiedKernel :=
-  match p.elab with
-  | none => none
-  | some hk =>
-      match hS : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body with
-      | none => none
-      | some pst =>
-          if hG : semGates hk p.waves = true ∧ CertGates hk then
-            some (compileToVerifiedKernel hk pst hS hG.2.1 hG.2.2.1 hG.2.2.2.1 True trivial
-              hG.2.2.2.2.1 hG.2.2.2.2.2)
-          else none
+  if p.front = true then
+    match p.elab with
+    | none => none
+    | some hk =>
+        match hS : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body with
+        | none => none
+        | some pst =>
+            if hG : semGates hk p.waves = true ∧ CertGates hk then
+              some (compileToVerifiedKernel hk pst hS hG.2.1 hG.2.2.1 hG.2.2.2.1 True trivial
+                hG.2.2.2.2.1 hG.2.2.2.2.2)
+            else none
+  else none
+
+/-- A compiled program is well-typed and fits `gfx1100`. -/
+theorem Prog.compile_front {p : Prog} {vk : VerifiedKernel} (h : p.compile = some vk) :
+    WellTyped p ∧ Fits gfx1100 p := by
+  unfold Prog.compile at h
+  split at h
+  · rename_i hf; exact (Prog.front_iff p).1 hf
+  · cases h
 
 theorem Prog.compile_inv {p : Prog} {vk : VerifiedKernel} (h : p.compile = some vk) :
     ∃ hk, p.elab = some hk ∧ vk.kernel = lowerHKernel hk ∧ GatesMix hk p.waves ∧ CertGates hk := by
   unfold Prog.compile at h
   split at h
-  · cases h
-  · rename_i hk he
-    split at h
+  · split at h
     · cases h
-    · split at h
-      · rename_i hG
-        cases h
-        exact ⟨hk, he, rfl, gatesMix_of_semGates hG.1, hG.2⟩
+    · rename_i hk he
+      split at h
       · cases h
+      · split at h
+        · rename_i hG
+          cases h
+          exact ⟨hk, he, rfl, gatesMix_of_semGates hG.1, hG.2⟩
+        · cases h
+  · cases h
 
-/-- `compile` succeeds as soon as elaboration succeeds and every gate passes (used to close the
-gates one by one by kernel evaluation). -/
-theorem Prog.compile_isSome_of {p : Prog} {hk : HKernel} (he : p.elab = some hk)
+/-- `compile` succeeds as soon as the front end accepts, elaboration succeeds and every gate
+passes (used to close the gates one by one by kernel evaluation). -/
+theorem Prog.compile_isSome_of {p : Prog} {hk : HKernel} (hf : p.front = true) (he : p.elab = some hk)
     (hS : (checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body).isSome = true)
     (hG : semGates hk p.waves = true) (hC : CertGates hk) : p.compile.isSome = true := by
   obtain ⟨pst, hpst⟩ := Option.isSome_iff_exists.1 hS
   unfold Prog.compile
-  simp only [he]
+  simp only [hf, ↓reduceIte, he]
   split
   · rename_i h; rw [h] at hpst; cases hpst
   · rw [dif_pos ⟨hG, hC⟩]; rfl
@@ -368,21 +389,22 @@ theorem launchOkMix_of_elab (p : Prog) (hk : HKernel) (he : p.elab = some hk) (h
     rw [← mkCtx_lins hc] at hI
     exact elabS_storeBounds hok hI hL.1 hbx hby p.body [] [] Γ [] bd hT hb
 
-/-- **End-to-end theorem of the tile compiler (per workgroup).** For a well-typed tile program
-that compiles to `vk`, every tile launch `L` meeting the launch precondition, every IR launch `K`
+/-- **End-to-end theorem of the tile compiler (per workgroup).** For a tile program that compiles
+to `vk` (hence well-typed: `Prog.compile_front`), every tile launch `L` meeting the launch precondition, every IR launch `K`
 representing it (`IRLaunch`: buffer placement, inputs, view bounds, parameters; `TileKernarg`:
 kernel-argument layout) at a block `(K.wgX, K.wgY)` of the grid, and every hardware launch state
 agreeing with the ABI: every complete free-running in-flight run of the emitted binary writes
 exactly the tile semantics' output of the block and leaves every other HBM address unchanged; a
 complete run exists; the machine never deadlocks; ELF certificate. -/
 theorem Prog.compile_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compile = some vk)
-    (hW : WellTyped p) (L : Launch) (hL : LaunchPre p L) (sz : Nat → Nat) (K : KLaunch)
+    (L : Launch) (hL : LaunchPre p L) (sz : Nat → Nat) (K : KLaunch)
     (hI : IRLaunch p (collectLins p) L sz K.hbm K.ptrs K.u32s) (hka : TileKernarg p K)
     (hbx : K.wgX < p.gridX.eval L.P) (hby : K.wgY < p.gridY.eval L.P)
     (noteBytes : ByteArray) (stLaunch : BvWorkgroupState p.waves 32)
     (hLaunch : AbiLaunchAgree vk.emitted.userSgprPad vk.compiled.abi K.hbm K.kernarg
       (BitVec.ofNat 32 K.wgX) (BitVec.ofNat 32 K.wgY) (BitVec.ofNat 32 K.wgZ) stLaunch) :
     InflightSound p.waves vk noteBytes stLaunch (TileOut p L K) := by
+  have hW := (Prog.compile_front hc).1
   obtain ⟨hk, he, hvk, hG, -⟩ := Prog.compile_inv hc
   have hLo := launchOkMix_of_elab p hk he hW L hL sz K hI hka hbx hby
   obtain ⟨st, t, hst, ht, hout, hfr, -⟩ :=

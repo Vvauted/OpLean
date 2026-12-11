@@ -70,12 +70,11 @@ theorem gemm128_relu_grid_sound (L : Launch) (A Bt : Tensor.MatBf16)
     (∀ a, (∀ bx by_ r c, bx < L.P 1 → by_ < L.P 0 → r < 128 → c < 128 →
         ptrs 2 + BitVec.ofNat 64 (4 * ((128 * by_ + r) * (128 * L.P 1) + (128 * bx + c))) ≠ a) →
       gsF.hbm a = hbm₀ a) := by
-  have hW := gemm128_wellTyped .relu gemm128_relu_typeCheck
   have hgx : (gemm128 .relu).gridX.eval L.P = L.P 1 := by simp [gemm128, lin_param_eval]
   have hgy : (gemm128 .relu).gridY.eval L.P = L.P 0 := by simp [gemm128, lin_param_eval]
   have hchk : ptrProvCheck gemm128ReluVk.emitted (tileProvSpec (gemm128 .relu) 148) = true := by
     rw [emitted_of_compile gemm128ReluVk_compile tileGemmRelu_elab]; exact tileGemmRelu_ptrProv
-  obtain ⟨hP, hO⟩ := Prog.compile_grid_sound (gemm128 .relu) gemm128ReluVk gemm128ReluVk_compile hW L
+  obtain ⟨hP, hO⟩ := Prog.compile_grid_sound (gemm128 .relu) gemm128ReluVk gemm128ReluVk_compile L
     (launchPre_of_noFacts _ rfl rfl L) sz hbm₀ ptrs u32s kernarg hI hka hsz 148 hchk hsep hC hExec
   refine ⟨fun bx by_ r c hbx hby hr hc => ?_, fun a ha => hO a fun bx by_ st b n hbx hby hst hn => ?_⟩
   · obtain ⟨st, hst, hout⟩ := hP bx by_ (by rw [hgx]; exact hbx) (by rw [hgy]; exact hby)

@@ -20,6 +20,7 @@ public import OpLean.Tile.Examples
 public import OpLean.Tile.GemmSpec
 public import OpLean.Tile.Totality
 public import OpLean.Tile.Elab
+public import OpLean.Tile.Fits
 public import OpLean.Tile.ElabBasic
 public import OpLean.Tile.ElabLeaf
 public import OpLean.Tile.ElabSimA

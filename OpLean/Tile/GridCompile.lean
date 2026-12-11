@@ -153,7 +153,7 @@ windows) and pointer provenance of the emitted binary: **every complete concurre
 with the tile semantics' output of every block at the output addresses, and every address written
 by no block unchanged. -/
 theorem Prog.compile_grid_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compile = some vk)
-    (hW : WellTyped p) (L : Launch) (hL : LaunchPre p L) (sz : Nat → Nat)
+    (L : Launch) (hL : LaunchPre p L) (sz : Nat → Nat)
     (hbm₀ : BitVec 64 → BitVec 32) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (kernarg : Nat → BitVec 32)
     (hI : IRLaunch p (collectLins p) L sz hbm₀ ptrs u32s)
@@ -170,6 +170,7 @@ theorem Prog.compile_grid_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compile
     (∀ a, (∀ bx by_ st b n, bx < p.gridX.eval L.P → by_ < p.gridY.eval L.P →
         blockRun hwModel p L bx by_ = some st → st.out b n ≠ none → addr4 ptrs b n ≠ a) →
       gsF.hbm a = hbm₀ a) := by
+  have hW := (Prog.compile_front hc).1
   obtain ⟨hk, he, hvk, hG, -⟩ := Prog.compile_inv hc
   obtain ⟨c, bd, hcx, -, -⟩ := elab_inv he
   obtain ⟨nW, hn⟩ : ∃ n, p.waves = n + 2 := ⟨p.waves - 2, by have := (mkCtx_ok hcx).waves; omega⟩
@@ -204,7 +205,7 @@ theorem Prog.compile_grid_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compile
     have hIh : IRLaunch p (collectLins p) L sz h ptrs u32s :=
       hI.congr_inputs fun a ha => hadm a (hinOut a ha)
     obtain ⟨hbx, hby⟩ := wg2D_lt g
-    exact Prog.compile_sound p vk hc hW L hL sz (K g h) hIh (hkaG g h) hbx hby ByteArray.empty _
+    exact Prog.compile_sound p vk hc L hL sz (K g h) hIh (hkaG g h) hbx hby ByteArray.empty _
       (abiLaunchAgree_refl _ _ _ _ _ _ _)
   -- tiles and postconditions
   let tile : Fin (gx * gy) → BitVec 64 → Prop := fun g a =>

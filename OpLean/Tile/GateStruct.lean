@@ -10,8 +10,9 @@ public import OpLean.Tile.GateComplete
 /-!
 # Structural certificate gates for every elaborated program (`OpLean.Tile.GateStruct`)
 
-D4, task 1: the structural gates of `Prog.compile` hold for **every** well-typed program of the
-fragment `MixFrag` that elaborates, without evaluating them on the kernel:
+D4, task 1: the structural gates of `Prog.compile` hold for **every** well-typed program that fits
+`gfx1100` (`Fits`), lies in the fragment `MixFrag` and elaborates, without evaluating them on the
+kernel:
 
 * `checkLayoutSafeBool` of the lowered body (register kinds and ranges, scalar register indices,
   immediates, LDS offsets, `s_load` offsets, `v_wmma` operand separation);
@@ -850,7 +851,7 @@ theorem stg_bytes {c : ECtx} {p : Prog} (hc : CtxOk c p) (hlen : c.stg.length = 
 the fragment: `GOk` of the synchronised body w.r.t. the kernel's LDS allocation, and the allocation
 fits the 64 KiB of LDS. -/
 theorem gok_lowerHKernel_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
-    (hF : MixFrag p) :
+    (hFit : Fits gfx1100 p) (hF : MixFrag p) :
     GOk (lowerHKernel hk).ldsBytes (lowerHKernel hk).body ∧ (lowerHKernel hk).ldsBytes ≤ gfx1100.ldsBytes := by
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have hok := mkCtx_ok hc
@@ -860,7 +861,7 @@ theorem gok_lowerHKernel_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) 
   have hW2 : 2 ≤ p.waves := hok.waves
   have hstg := mkCtx_stg_length hc
   have hsum : (c.stg.map (512 * p.waves * ·)).sum ≤ 65536 := by
-    rw [stg_bytes hok hstg]; exact hW.2.2.2.2.2
+    rw [stg_bytes hok hstg]; exact hFit.lds
   have htot : totalSmemBytes (smSpecs p.waves 0 0 c.stg) ≤ 65536 :=
     foldl_max_le _ _ _ _ (by omega) fun x hx => by
       have := smSpecs_bound _ hW2 _ _ _ x hx; omega
@@ -884,9 +885,9 @@ theorem gok_lowerHKernel_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) 
   apply GOk.insertAutoSync
   have hU16 : (c.kernel p p.body.nScalars bd).u32Params.length ≤ 16 := by
     simp only [ECtx.kernel, ECtx.u32Names, List.length_append, List.length_map, List.length_range, hlins]
-    exact hF.params
+    exact hFit.elabParams
   have hT8 : (c.kernel p p.body.nScalars bd).tensors.length ≤ 8 := by
-    simp only [ECtx.kernel, List.length_map]; exact hF.bufs
+    simp only [ECtx.kernel, List.length_map]; exact hFit.ptrs
   refine GOk.seq (gok_prologue _ _ hT8 hU16 rfl ?_) ?_
   · show GOk _ (collectPipelinedLoopInit _ (.parGrid _ _ _ bd))
     simp only [collectPipelinedLoopInit, collect_elabS _ _ p.body [] bd hb]
@@ -906,12 +907,13 @@ theorem one_le_rdna3WavesPerSimd {v : Nat} (h0 : 0 < v) (h : v ≤ 256) : 1 ≤ 
 
 section Gates
 
-variable {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p) (hF : MixFrag p)
-include he hW hF
+variable {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p) (hFit : Fits gfx1100 p)
+  (hF : MixFrag p)
+include he hW hFit hF
 
 /-- **Layout gate, universally.** -/
 theorem checkLayoutSafe_of_elab : checkLayoutSafeBool (lowerHKernel hk).hw (lowerHKernel hk).body = true := by
-  have h := (gok_lowerHKernel_elab he hW hF).1.1
+  have h := (gok_lowerHKernel_elab he hW hFit hF).1.1
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have e4 : (lowerHKernel (c.kernel p p.body.nScalars bd)).hw = gfx1100 := by
     show HwTarget.ofArch "gfx1100" = gfx1100
@@ -921,7 +923,7 @@ theorem checkLayoutSafe_of_elab : checkLayoutSafeBool (lowerHKernel hk).hw (lowe
 /-- **Realisability gate, universally** (scratch, LDS allocation and static offsets, VGPR / AGPR /
 SGPR budgets, occupancy). -/
 theorem checkRealizable_of_elab : checkRealizableBool (lowerHKernel hk) hk.minWaves = true := by
-  obtain ⟨⟨-, hV, hA, hS, hL, -⟩, hlb⟩ := gok_lowerHKernel_elab he hW hF
+  obtain ⟨⟨-, hV, hA, hS, hL, -⟩, hlb⟩ := gok_lowerHKernel_elab he hW hFit hF
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have e1 : (lowerHKernel (c.kernel p p.body.nScalars bd)).vgprCount =
       max 8 ((((lowerHKernel (c.kernel p p.body.nScalars bd)).body.maxVgprUsed + 7) / 8) * 8) := rfl
@@ -943,7 +945,7 @@ theorem checkRealizable_of_elab : checkRealizableBool (lowerHKernel hk) hk.minWa
   repeat' apply And.intro
   all_goals first | omega | exact decide_eq_true hlb | (refine one_le_rdna3WavesPerSimd ?_ ?_ <;> omega)
 
-omit hW hF in
+omit hW hFit hF in
 /-- **CDNA3 emission gate**: vacuous for the elaborated kernels (`gfx1100`). -/
 theorem cdna3KernelEmitCheck_of_elab : cdna3KernelEmitCheck (lowerHKernel hk) = true := by
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
@@ -956,17 +958,18 @@ theorem allKernArgsValidBool_eq (kb : Nat) : ∀ xs : List GKernArg,
   | [] => rfl
   | x :: xs => by simp [allKernArgsValidBool, allKernArgsValidBool_eq kb xs]
 
-/-- **ABI gate, universally** (for programs with at least one buffer: an empty kernel-argument list
-is rejected by the gate). -/
-theorem checkAbiValid_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hF : MixFrag p)
-    (hB : p.bufs ≠ []) : checkAbiValidBool (lowerHKernel hk) = true := by
+/-- **ABI gate, universally** (an empty kernel-argument list is rejected by the gate; the typing
+requires at least one buffer, `ProgOk.bufs_ne`). -/
+theorem checkAbiValid_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
+    (hFit : Fits gfx1100 p) : checkAbiValidBool (lowerHKernel hk) = true := by
+  have hB := hW.1.bufs_ne
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have hlins := mkCtx_lins hc
   have hU16 : (c.kernel p p.body.nScalars bd).u32Params.length ≤ 16 := by
     simp only [ECtx.kernel, ECtx.u32Names, List.length_append, List.length_map, List.length_range, hlins]
-    exact hF.params
+    exact hFit.elabParams
   have hT8 : (c.kernel p p.body.nScalars bd).tensors.length ≤ 8 := by
-    simp only [ECtx.kernel, List.length_map]; exact hF.bufs
+    simp only [ECtx.kernel, List.length_map]; exact hFit.ptrs
   have hT0 : (c.kernel p p.body.nScalars bd).tensors ≠ [] := by
     simp only [ECtx.kernel, ne_eq, List.map_eq_nil_iff]; exact hB
   have habi : (lowerHKernel (c.kernel p p.body.nScalars bd)).abi = buildAbiConfig (c.kernel p p.body.nScalars bd) :=
@@ -998,14 +1001,14 @@ theorem checkAbiValid_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) 
         | cons _ _ => simp [List.zipIdx_cons]))
 
 /-- **The certificate gates of `Prog.compile`, universally up to the gfx11 emission check**: for a
-well-typed elaborated program of the fragment with at least one buffer, layout, ABI, realisability
-and CDNA3 gates hold; only `gfx11EmitCheck` (hazard fixing + instruction encoding of the emitted
-program) is still evaluated per kernel. -/
+well-typed elaborated program that fits `gfx1100` and lies in the fragment, layout, ABI,
+realisability and CDNA3 gates hold; only `gfx11EmitCheck` (hazard fixing + instruction encoding of
+the emitted program) is still evaluated per kernel. -/
 theorem certGates_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
-    (hF : MixFrag p) (hB : p.bufs ≠ [])
+    (hFit : Fits gfx1100 p) (hF : MixFrag p)
     (hG : gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk))) = true) : CertGates hk :=
-  ⟨checkLayoutSafe_of_elab he hW hF, checkAbiValid_of_elab he hF hB, checkRealizable_of_elab he hW hF, hG,
-    cdna3KernelEmitCheck_of_elab he⟩
+  ⟨checkLayoutSafe_of_elab he hW hFit hF, checkAbiValid_of_elab he hW hFit,
+    checkRealizable_of_elab he hW hFit hF, hG, cdna3KernelEmitCheck_of_elab he⟩
 
 /-- The structural gates of the elaborated GEMM from the universal theorems. -/
 theorem gemm128_structGates (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck = true) (hk : HKernel)
@@ -1013,8 +1016,9 @@ theorem gemm128_structGates (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck =
     checkLayoutSafeBool (lowerHKernel hk).hw (lowerHKernel hk).body = true ∧ checkAbiValidBool (lowerHKernel hk) = true ∧
       checkRealizableBool (lowerHKernel hk) hk.minWaves = true ∧ cdna3KernelEmitCheck (lowerHKernel hk) = true :=
   have hW := gemm128_wellTyped epi htc
-  have hF := gemm128_mixFrag epi h
-  ⟨checkLayoutSafe_of_elab he hW hF, checkAbiValid_of_elab he hF (by simp [gemm128]),
-    checkRealizable_of_elab he hW hF, cdna3KernelEmitCheck_of_elab he⟩
+  have hFit := gemm128_fits epi h
+  have hF := gemm128_mixFrag epi
+  ⟨checkLayoutSafe_of_elab he hW hFit hF, checkAbiValid_of_elab he hW hFit,
+    checkRealizable_of_elab he hW hFit hF, cdna3KernelEmitCheck_of_elab he⟩
 
 end OpLean.TileLang

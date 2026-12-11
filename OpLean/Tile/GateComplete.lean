@@ -10,9 +10,10 @@ public import OpLean.Tile.Compile
 /-!
 # Completeness of the structural machine gate for elaborated programs (`OpLean.Tile.GateComplete`)
 
-D4, first gate: **`mixKernelOk_of_elab`** — for every well-typed program that elaborates and lies
-in the syntactic fragment `MixFrag` (at most 8 buffers, at most 16 `u32` parameters, at least one
-shared buffer, loops not nested, the immediate fields of the cooperative loads in range), the
+D4, first gate: **`mixKernelOk_of_elab`** — for every well-typed program that elaborates, fits
+`gfx1100` (`Fits`: at most 8 buffers, at most 16 `u32` parameters, ...) and lies in the syntactic
+fragment `MixFrag` (at least one shared buffer, loops not nested, the immediate fields of the
+cooperative loads in range), the
 kernel-level gate of the compositional machine theorem `MixKernelOk` holds: the kernel conditions
 (`matKernelOk`: architecture, power-of-two wave count `≤ 16`, workgroup shape, ABI work-group ids,
 staging tiles) and `mixWf` on the elaborated body (every leaf is a matrix leaf satisfying
@@ -20,9 +21,8 @@ staging tiles) and `mixWf` on the elaborated body (every leaf is a matrix leaf s
 shared-tile ids in range, wave selectors, store layouts with power-of-two wave grids; loops only at
 top level with a parameter trip count). No kernel evaluation.
 
-The conditions of `MixFrag` are exactly the ones the IR imposes beyond the typing: the typing does
-not bound the number of buffers or parameters, admits nested loops, and leaves the numeric range of
-tile origins symbolic.
+The conditions of `MixFrag` are exactly the ones the IR imposes beyond the typing and `Fits`: the
+typing admits nested loops and leaves the numeric range of tile origins symbolic.
 -/
 
 @[expose] public section
@@ -53,18 +53,17 @@ def Stmt.loadsOk (p : Prog) : Stmt → Bool
       | none => true
   | _ => true
 
-/-- **Syntactic fragment of the machine gate** (beyond the typing). -/
+/-- **Syntactic fragment of the machine gate** (beyond the typing and the resource condition
+`Fits`): artefacts of the IR theorem and of the leaf formats (design v2 §9 deletes it). The
+resource parts (buffer-pointer and `u32` SGPR slots) are `Fits.ptrs` / `Fits.params`. -/
 structure MixFrag (p : Prog) : Prop where
-  bufs : p.bufs.length ≤ regMapPtrSlots
-  params : (collectLins p).length + p.body.nScalars ≤ regMapU32Slots
   shared : p.shared ≠ []
   flat : p.body.flatLoops true = true
   loads : p.body.loadsOk p = true
 
 instance (p : Prog) : Decidable (MixFrag p) :=
-  decidable_of_iff (p.bufs.length ≤ 8 ∧ (collectLins p).length + p.body.nScalars ≤ 16 ∧
-      p.shared ≠ [] ∧ p.body.flatLoops true = true ∧ p.body.loadsOk p = true)
-    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
+  decidable_of_iff (p.shared ≠ [] ∧ p.body.flatLoops true = true ∧ p.body.loadsOk p = true)
+    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
 
 /-! ## Arithmetic helpers -/
 
@@ -398,10 +397,11 @@ end Wf
 
 /-! ## The gate -/
 
-/-- **Completeness of `MixKernelOk`**: every well-typed elaborated program of the fragment
-`MixFrag` passes the kernel-level gate of the compositional machine theorem. -/
+/-- **Completeness of `MixKernelOk`**: every well-typed elaborated program that fits `gfx1100`
+and lies in the fragment `MixFrag` passes the kernel-level gate of the compositional machine
+theorem. -/
 theorem mixKernelOk_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
-    (hF : MixFrag p) : MixKernelOk hk p.waves = true := by
+    (hFit : Fits gfx1100 p) (hF : MixFrag p) : MixKernelOk hk p.waves = true := by
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have hok := mkCtx_ok hc
   have hlins := mkCtx_lins hc
@@ -412,7 +412,7 @@ theorem mixKernelOk_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (h
   have hU : (c.kernel p p.body.nScalars bd).u32Params.length = c.lins.length + p.body.nScalars := by
     simp [ECtx.kernel, ECtx.u32Names]
   have hU16 : (c.kernel p p.body.nScalars bd).u32Params.length ≤ 16 := by
-    rw [hU, hlins]; exact hF.params
+    rw [hU, hlins]; exact hFit.elabParams
   have hwf := mixWf_elabS hok (c.kernel p p.body.nScalars bd) p.body.nScalars
     (sOkOf (c.kernel p p.body.nScalars bd) p.waves) hT hU hU16 rfl hNW p.body true [] bd hb hF.flat
     hF.loads le_rfl
@@ -423,14 +423,14 @@ theorem mixKernelOk_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (h
   have hmat : matKernelOk (c.kernel p p.body.nScalars bd) p.waves = true := by
     have hpow : isPow2Bool p.waves = true := by
       rcases hNW with h | h | h | h <;> rw [h] <;> decide
-    have hb8 := hF.bufs
-    have hu16 := hF.params
+    have hb8 := hFit.ptrs
+    have hu16 := hFit.elabParams
     simp [matKernelOk, HKernel.wfForWgMatrixRefinement, matK, buildAbiConfig, ECtx.kernel,
       HKernel.ctaThreads, hpow, hne, HStmt.wfWgMatRef, HStmt.checkBarrierDiscipline, hb8, ECtx.u32Names, hlins, hu16]
     refine ⟨by omega, ?_⟩
     simp [HStmt.checkBarrierEpoch]
   simp only [MixKernelOk, Bool.and_eq_true, decide_eq_true_eq, hmat, Bool.or_true]
-  refine ⟨⟨⟨⟨by rw [hT]; exact hF.bufs, hU16⟩, by simp [ECtx.kernel]⟩, ?_⟩, by simp [ECtx.kernel]⟩
+  refine ⟨⟨⟨⟨by rw [hT]; exact hFit.ptrs, hU16⟩, by simp [ECtx.kernel]⟩, ?_⟩, by simp [ECtx.kernel]⟩
   simpa only [ECtx.kernel, mixWf] using hwf
 
 end OpLean.TileLang
@@ -439,12 +439,7 @@ namespace OpLean.TileLang
 
 open OpLean.Lang OpLean.AMDGPU OpLean.Language OpLean.High OpLean.Compiler.IR OpLean.Compiler.Language
 
-theorem gemm128_mixFrag (epi : EpilogueAst) (h : epiNScalars epi ≤ 13) : MixFrag (gemm128 epi) where
-  bufs := by simp [gemm128]
-  params := by
-    rw [gemm128_collectLins]
-    simp [gemm128, Stmt.seqs, Stmt.nScalars, gemm128LoopBody]
-    omega
+theorem gemm128_mixFrag (epi : EpilogueAst) : MixFrag (gemm128 epi) where
   shared := by simp [gemm128]
   flat := rfl
   loads := by
@@ -454,6 +449,6 @@ theorem gemm128_mixFrag (epi : EpilogueAst) (h : epiNScalars epi ≤ 13) : MixFr
 theorem gemm128_mixKernelOk (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck = true) (hk : HKernel)
     (he : (gemm128 epi).elab = some hk) (h : epiNScalars epi ≤ 13) :
     MixKernelOk hk (gemm128 epi).waves = true :=
-  mixKernelOk_of_elab he (gemm128_wellTyped epi htc) (gemm128_mixFrag epi h)
+  mixKernelOk_of_elab he (gemm128_wellTyped epi htc) (gemm128_fits epi h) (gemm128_mixFrag epi)
 
 end OpLean.TileLang
