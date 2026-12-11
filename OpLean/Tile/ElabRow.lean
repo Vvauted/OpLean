@@ -27,11 +27,14 @@ structure admitted by the compositional machine theorem `HKernel.compile_sound_m
   `WordExpr.eval`); operands are row fragments (`.full` or `.col` broadcast, which coincide on a
   `1 × C` tile), kernel scalars and the literals `0` / `-∞` (registers set by the prologue);
   registers: fragment `f` is scalar tile register `f`, then `0`, `-∞`, the scalars, temporaries;
+* `reduce dst src (word op) rows` (`tileReduce`): with the per-lane semantics of `reduce`, lane
+  `j` of the (lane-indexed) result holds its butterfly view, exactly as the IR butterfly;
+* `1 × 1` vector fragments share the representation of row fragments (lane `(w, l)` holds the
+  element `(0, 32 w + l)`), so `.row` / `.col` broadcasts are register reads;
 * `fill fr` with `0` / `-∞` (register copy), `skip`, `barrier ↦ syncThreads`, `seq`.
 
-Everything else (loops, conditionals, `reduce` statements, row broadcasts) is rejected (`none`):
-see `~/takeover/d3c/NOTES.md` for why the `reduce` statement (lane-0 broadcast semantics) is not
-implementable on the butterfly leaves for non-commutative combines.
+Everything else (loops, conditionals, `f32` max reductions — the IR has no max butterfly —,
+copies into `1 × 1` fragments — no broadcast load) is rejected (`none`).
 
 `RepR` is the representation relation of row programs (row fragment `f` ↔ scalar tile register
 `f`, lane `(w, l)` holding column `32 w + l`; write log ↔ HBM as in `Rep`; constant registers).
@@ -45,15 +48,36 @@ open OpLean.Lang OpLean.Language OpLean.High OpLean.Compiler.IR OpLean.Compiler.
 
 /-! ## Syntactic classes -/
 
-/-- A row fragment: `1 × 32·NW` `f32` words in the `blk 1 NW` layout (one word per lane). -/
+/-- A row fragment: `1 × 32·NW` `f32` words (one word per lane, column `32 w + l` in lane
+`(w, l)`). -/
 def rowFragB (NW : Nat) (F : FBuf) : Bool :=
-  decide (F.layout = .blk 1 NW ∧ F.rows = 1 ∧ F.cols = 32 * NW ∧ F.dt = .f32)
+  decide (F.rows = 1 ∧ F.cols = 32 * NW ∧ F.dt = .f32)
+
+/-- A lane fragment: a row fragment or a `1 × 1` `f32` vector (lane-indexed: lane `(w, l)` holds
+its element `(0, 32 w + l)`, e.g. its butterfly view after a `reduce`). -/
+def laneFragB (NW : Nat) (F : FBuf) : Bool :=
+  decide (F.rows = 1 ∧ (F.cols = 32 * NW ∨ F.cols = 1) ∧ F.dt = .f32)
 
 /-- Fragment `f` is a row fragment. -/
 def isRowFrag (p : Prog) (f : Nat) : Bool :=
   match p.frags[f]? with
   | some F => rowFragB p.waves F
   | none => false
+
+/-- Fragment `f` is a lane fragment. -/
+def isLaneFrag (p : Prog) (f : Nat) : Bool :=
+  match p.frags[f]? with
+  | some F => laneFragB p.waves F
+  | none => false
+
+/-- The word expression has no butterfly reduction. -/
+def wNoRed : WordExpr → Bool
+  | .input _ => true
+  | .un _ a => wNoRed a
+  | .bin _ a b => wNoRed a && wNoRed b
+  | .fma a b c => wNoRed a && wNoRed b && wNoRed c
+  | .reduce .. => false
+  | .cond _ a b => wNoRed a && wNoRed b
 
 /-- A row view: row-major, row stride `32·NW`, no offsets. -/
 def rowViewB (NW : Nat) (V : GView) : Bool :=
@@ -85,9 +109,7 @@ def tR (p : Prog) (nS : Nat) : Nat := p.frags.length + 2 + nS
 /-- Register holding operand `k` (no code: fragments, constants and scalars are in registers). -/
 def rOperand (p : Prog) (nS : Nat) (ops : List Operand) (k : Nat) : Option Nat :=
   match ops.getD k (.lit 0) with
-  | .fr f .full => if isRowFrag p f then some f else none
-  | .fr f .col => if isRowFrag p f then some f else none
-  | .fr _ .row => none
+  | .fr f _ => if isLaneFrag p f then some f else none
   | .scalar q => if q < nS then some (cR p q) else none
   | .lit w =>
       if w = 0#32 then some (zR p)
@@ -133,9 +155,12 @@ def rExpr (p : Prog) (nS stg : Nat) (ops : List Operand) : Nat → WordExpr → 
 /-- Butterfly stages of an `NW`-wave workgroup. -/
 def rStg (NW : Nat) : Nat := Nat.log2 (32 * NW)
 
-/-- `map dst e ops`. -/
+/-- Columns of fragment `f`. -/
+def fragCols (p : Prog) (f : Nat) : Nat := (p.frags.getD f default).cols
+
+/-- `map dst e ops` (a `1 × 1` destination only without butterflies: its stage count differs). -/
 def rMap (p : Prog) (nS dst : Nat) (e : WordExpr) (ops : List Operand) : Option HStmt :=
-  if isRowFrag p dst then
+  if isLaneFrag p dst = true ∧ (fragCols p dst = 32 * p.waves ∨ wNoRed e = true) then
     match rExpr p nS (rStg p.waves) ops (tR p nS) e with
     | some (s, r, n) => if n ≤ 40 then some (.seq s (.tileMap (.vec dst) .mov [.vec r] 0)) else none
     | none => none
@@ -159,9 +184,15 @@ def rStore (p : Prog) (f v : Nat) (r c : AExpr) : Option HStmt :=
       else none
   | none => none
 
+/-- `reduce dst src (word op) rows` along a row fragment: the cross-wave butterfly. -/
+def rReduce (p : Prog) (dst src : Nat) (op : WordRedOp) : Option HStmt :=
+  if isRowFrag p src = true ∧ isLaneFrag p dst = true then
+    some (.tileReduce (.vec dst) (.vec src) (wordRedOpToHReduceKind op) 1 (rStg p.waves))
+  else none
+
 /-- `fill fr w` (copy of a constant register). -/
 def rFill (p : Prog) (f : Nat) (w : Word) : Option HStmt :=
-  if isRowFrag p f then
+  if isLaneFrag p f then
     if w = 0#32 then some (.tileMap (.vec f) .mov [.vec (zR p)] 0)
     else if w = 0xFF800000#32 then some (.tileMap (.vec f) .mov [.vec (nR p)] 0) else none
   else none
@@ -175,6 +206,7 @@ def rStmt (p : Prog) (nS : Nat) : Stmt → Option HStmt
   | .copy (.fr f) (.view v r c) false => rStore p f v r c
   | .fill (.fr f) w => rFill p f w
   | .map dst e ops => rMap p nS dst e ops
+  | .reduce dst src (.word op) .rows _ => rReduce p dst src op
   | _ => none
 
 /-- Number of kernel scalars referenced by map operands. -/
@@ -238,7 +270,7 @@ structure RepR (p : Prog) (E : Env) (sz : Nat → Nat) (hbm0 : BitVec 64 → Bit
   hwgX : t.wgX = E.bx
   hptrs : t.ptrs = ptrs
   hu32s : t.u32s = u32s
-  frags : ∀ f T, isRowFrag p f = true → st.fr f = some T →
+  frags : ∀ f T, isLaneFrag p f = true → st.fr f = some T →
     ∀ (w : Fin p.waves) (l : Fin 32), t.regs w l (sReg f) = T 0 (32 * w.val + l.val)
   outOk : ∀ b n, st.out b n ≠ none →
     (∃ B, p.bufs[b]? = some B ∧ B.role = .output ∧ B.dt = .f32) ∧ n < sz b
