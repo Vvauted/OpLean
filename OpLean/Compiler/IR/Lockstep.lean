@@ -372,7 +372,7 @@ theorem scalarLeaf_sim (hk : HKernel) (n : Nat) (mOk : Bool)
       let V : Nat → Prop := fun r => 8 ≤ r ∧ r ≠ 8 + 4 * dst.id
       have hNo : NoWr V scalarProtS (lowerHStmtRawAux (scK hk).arch (scK hk).ctaThreads
           (scK hk).tensors (scK hk).u32Params (scK hk).smemTiles [] (.loadTile dst tid el tx .b32)) := by
-        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitLoopOffsets,
+        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitConst32, emitLoopOffsets,
           emitButterflyReduce, physTileReg, hdA, Bool.false_eq_true, if_false, ite_false, GRegSpan.v, GRegSpan.s]
         nowr
         all_goals first
@@ -408,7 +408,7 @@ theorem scalarLeaf_sim (hk : HKernel) (n : Nat) (mOk : Bool)
       let V : Nat → Prop := fun r => 8 ≤ r
       have hNo : NoWr V scalarProtS (lowerHStmtRawAux (scK hk).arch (scK hk).ctaThreads
           (scK hk).tensors (scK hk).u32Params (scK hk).smemTiles [] (.storeTile src tid el tx .b32)) := by
-        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitLoopOffsets,
+        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitConst32, emitLoopOffsets,
           emitButterflyReduce, physTileReg, hsA, Bool.false_eq_true, if_false, ite_false, GRegSpan.v, GRegSpan.s]
         nowr
         all_goals first
@@ -437,7 +437,7 @@ theorem scalarLeaf_sim (hk : HKernel) (n : Nat) (mOk : Bool)
       let V : Nat → Prop := fun r => 8 ≤ r ∧ r ≠ 8 + 4 * dst.id
       have hNo : NoWr V scalarProtS (lowerHStmtRawAux (scK hk).arch (scK hk).ctaThreads
           (scK hk).tensors (scK hk).u32Params (scK hk).smemTiles [] (.tileMap dst op srcs fl)) := by
-        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitLoopOffsets,
+        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitConst32, emitLoopOffsets,
           emitButterflyReduce, physVec1, GRegSpan.v, GRegSpan.s]
         nowr
         all_goals first
@@ -469,7 +469,7 @@ theorem scalarLeaf_sim (hk : HKernel) (n : Nat) (mOk : Bool)
       let V : Nat → Prop := fun r => 8 ≤ r ∧ r ≠ 8 + 4 * dst.id
       have hNo : NoWr V scalarProtS (lowerHStmtRawAux (scK hk).arch (scK hk).ctaThreads
           (scK hk).tensors (scK hk).u32Params (scK hk).smemTiles [] (.tileReduce dst src kind fl stg)) := by
-        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitLoopOffsets,
+        simp only [lowerHStmtRawAux, emitGlobalTileAddr, emitScalarMulConst, emitConst32, emitLoopOffsets,
           emitButterflyReduce, physVec1, GRegSpan.v, GRegSpan.s]
         nowr
         all_goals first

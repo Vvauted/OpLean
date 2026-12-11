@@ -59,6 +59,10 @@ structure HwTarget where
   maxWavesPerSimd : Nat
   /-- VGPR allocation granule of the kernel descriptor. -/
   vgprGranule : Nat
+  /-- Alignment (in registers) of multi-register VGPR / AGPR operand tuples: `1` on RDNA3 (no tuple
+  alignment rule), `2` on gfx90a and later CDNA targets, which require 64-bit-aligned register
+  tuples (LLVM `GCNSubtarget::needsAlignedVGPRs`, i.e. `hasGFX90AInsts`). -/
+  vgprTupleAlign : Nat
   /-- Largest non-negative integer inline constant (`0 … 64`). -/
   inlineConstMax : Nat
   /-- Exclusive bound of the non-negative FLAT / global immediate offset used by the checks
@@ -99,6 +103,7 @@ structure HwTarget where
   maxWorkgroupThreads := 1024
   maxWavesPerSimd := 16
   vgprGranule := 8
+  vgprTupleAlign := 1
   inlineConstMax := 64
   globalOffsetLimit := 4096
   smemOffsetLimit := 2 ^ 20
@@ -123,6 +128,7 @@ structure HwTarget where
   maxWorkgroupThreads := 1024
   maxWavesPerSimd := 8
   vgprGranule := 8
+  vgprTupleAlign := 2
   inlineConstMax := 64
   globalOffsetLimit := 4096
   smemOffsetLimit := 2 ^ 20
@@ -160,6 +166,7 @@ section Values
 @[simp] theorem gfx1100_maxWorkgroupThreads : gfx1100.maxWorkgroupThreads = 1024 := rfl
 @[simp] theorem gfx1100_maxWavesPerSimd : gfx1100.maxWavesPerSimd = 16 := rfl
 @[simp] theorem gfx1100_vgprGranule : gfx1100.vgprGranule = 8 := rfl
+@[simp] theorem gfx1100_vgprTupleAlign : gfx1100.vgprTupleAlign = 1 := rfl
 @[simp] theorem gfx1100_inlineConstMax : gfx1100.inlineConstMax = 64 := rfl
 @[simp] theorem gfx1100_globalOffsetLimit : gfx1100.globalOffsetLimit = 4096 := rfl
 @[simp] theorem gfx1100_smemOffsetLimit : gfx1100.smemOffsetLimit = 2 ^ 20 := rfl
@@ -182,6 +189,7 @@ section Values
 @[simp] theorem gfx942_maxWorkgroupThreads : gfx942.maxWorkgroupThreads = 1024 := rfl
 @[simp] theorem gfx942_maxWavesPerSimd : gfx942.maxWavesPerSimd = 8 := rfl
 @[simp] theorem gfx942_vgprGranule : gfx942.vgprGranule = 8 := rfl
+@[simp] theorem gfx942_vgprTupleAlign : gfx942.vgprTupleAlign = 2 := rfl
 @[simp] theorem gfx942_inlineConstMax : gfx942.inlineConstMax = 64 := rfl
 @[simp] theorem gfx942_globalOffsetLimit : gfx942.globalOffsetLimit = 4096 := rfl
 @[simp] theorem gfx942_smemOffsetLimit : gfx942.smemOffsetLimit = 2 ^ 20 := rfl

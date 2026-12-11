@@ -40,69 +40,8 @@ set_option linter.concreteInstances false
 
 variable [OpLean.Lang.HwFp]
 
-omit [OpLean.Lang.HwFp] in
-/-- The 15-bit-chunk materialisation of `emitConst32` computes `c mod 2^32`. -/
-theorem const32_val (c : Nat) :
-    (BitVec.ofNat 32 (c / 1073741824 % 4) <<< (15 &&& 31) + BitVec.ofNat 32 (c / 32768 % 32768)) <<<
-        (15 &&& 31) + BitVec.ofNat 32 (c % 32768) = BitVec.ofNat 32 c := by
-  have h15 : (15 &&& 31 : Nat) = 15 := by decide
-  rw [h15, bv_shl_eq_mul_pow _ (by decide : 15 < 32), bv_shl_eq_mul_pow _ (by decide : 15 < 32)]
-  apply BitVec.eq_of_toNat_eq
-  simp only [BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_ofNat]
-  omega
-
 section
 variable {W : Nat} (ws : BvWaveState W)
-theorem rxMovk_s (d k : Nat) : (execBvInstr (.sMovkI32 d k) ws).sgprs = bvSetIdx ws.sgprs d ((BitVec.ofNat 16 k).signExtend 32) := rfl
-theorem rxMovk_v (d k : Nat) : (execBvInstr (.sMovkI32 d k) ws).vgprs = ws.vgprs := rfl
-theorem rxMovk_h (d k : Nat) : (execBvInstr (.sMovkI32 d k) ws).hbm = ws.hbm := rfl
-theorem rxMovk_l (d k : Nat) : (execBvInstr (.sMovkI32 d k) ws).lds = ws.lds := rfl
-theorem rxMovk_k (d k : Nat) : (execBvInstr (.sMovkI32 d k) ws).kernarg = ws.kernarg := rfl
-theorem rxShl_s (d a k : Nat) : (execBvInstr (.sLshlB32 d a k) ws).sgprs = bvSetIdx ws.sgprs d (ws.sgprs a <<< (k &&& 31)) := rfl
-theorem rxShl_v (d a k : Nat) : (execBvInstr (.sLshlB32 d a k) ws).vgprs = ws.vgprs := rfl
-theorem rxShl_h (d a k : Nat) : (execBvInstr (.sLshlB32 d a k) ws).hbm = ws.hbm := rfl
-theorem rxShl_l (d a k : Nat) : (execBvInstr (.sLshlB32 d a k) ws).lds = ws.lds := rfl
-theorem rxShl_k (d a k : Nat) : (execBvInstr (.sLshlB32 d a k) ws).kernarg = ws.kernarg := rfl
-theorem rxAdd_s (d a b : Nat) : (execBvInstr (.sAddU32 d a b) ws).sgprs = bvSetIdx ws.sgprs d (ws.sgprs a + ws.sgprs b) := rfl
-theorem rxAdd_v (d a b : Nat) : (execBvInstr (.sAddU32 d a b) ws).vgprs = ws.vgprs := rfl
-theorem rxAdd_h (d a b : Nat) : (execBvInstr (.sAddU32 d a b) ws).hbm = ws.hbm := rfl
-theorem rxAdd_l (d a b : Nat) : (execBvInstr (.sAddU32 d a b) ws).lds = ws.lds := rfl
-theorem rxAdd_k (d a b : Nat) : (execBvInstr (.sAddU32 d a b) ws).kernarg = ws.kernarg := rfl
-end
-
-theorem exec_const32 {W : Nat} (ws : BvWaveState W) (dst tmp c : Nat) (hdt : dst ≠ tmp) :
-    (execStraightRO (emitConst32 dst tmp c) ws).sgprs dst = BitVec.ofNat 32 c ∧
-    (∀ s, s ≠ dst → s ≠ tmp → (execStraightRO (emitConst32 dst tmp c) ws).sgprs s = ws.sgprs s) ∧
-    (execStraightRO (emitConst32 dst tmp c) ws).vgprs = ws.vgprs ∧
-    (execStraightRO (emitConst32 dst tmp c) ws).hbm = ws.hbm ∧
-    (execStraightRO (emitConst32 dst tmp c) ws).lds = ws.lds ∧
-    (execStraightRO (emitConst32 dst tmp c) ws).kernarg = ws.kernarg := by
-  unfold emitConst32
-  split
-  · rename_i h
-    refine ⟨?_, fun s h1 _ => ?_, rfl, rfl, rfl, rfl⟩
-    · simp only [execStraightRO_letScalar_movk, rxMovk_s, bvSetIdx_same, bv_signExtend_ofNat16_lt c h]
-    · simp only [execStraightRO_letScalar_movk, rxMovk_s, bvSetIdx_of_ne _ _ h1]
-  · have hA : c / 1073741824 % 4 < 32768 := by omega
-    have hB : c / 32768 % 32768 < 32768 := by omega
-    have hD : c % 32768 < 32768 := by omega
-    have htd : tmp ≠ dst := fun h => hdt h.symm
-    simp only [execStraightRO_seq, execStraightRO_letScalar_movk, execStraightRO_letScalar_shl,
-        execStraightRO_letScalar_add, rxMovk_s, rxMovk_v, rxMovk_h, rxMovk_l, rxMovk_k, rxShl_s, rxShl_v, rxShl_h, rxShl_l,
-        rxShl_k, rxAdd_s, rxAdd_v, rxAdd_h, rxAdd_l, rxAdd_k]
-    refine ⟨?_, fun s h1 h2 => ?_, trivial, trivial, trivial, trivial⟩
-    · simp only [bvSetIdx_same, bvSetIdx_of_ne _ _ hdt,
-        bv_signExtend_ofNat16_lt _ hA, bv_signExtend_ofNat16_lt _ hB, bv_signExtend_ofNat16_lt _ hD]
-      exact const32_val c
-    · simp only [bvSetIdx_of_ne _ _ h1, bvSetIdx_of_ne _ _ h2]
-
-section
-variable {W : Nat} (ws : BvWaveState W)
-theorem rxMul_s (d a b : Nat) : (execBvInstr (.sMulI32 d a b) ws).sgprs = bvSetIdx ws.sgprs d (ws.sgprs a * ws.sgprs b) := rfl
-theorem rxMul_v (d a b : Nat) : (execBvInstr (.sMulI32 d a b) ws).vgprs = ws.vgprs := rfl
-theorem rxMul_h (d a b : Nat) : (execBvInstr (.sMulI32 d a b) ws).hbm = ws.hbm := rfl
-theorem rxMul_l (d a b : Nat) : (execBvInstr (.sMulI32 d a b) ws).lds = ws.lds := rfl
-theorem rxMul_k (d a b : Nat) : (execBvInstr (.sMulI32 d a b) ws).kernarg = ws.kernarg := rfl
 theorem rxSrc_v (l : Fin W) (r : Nat) : bvEvalValuSrc ws l (.reg (GRegSpan.v r 1)) = ws.vgprs l r := rfl
 theorem rxSrc_s (l : Fin W) (r : Nat) : bvEvalValuSrc ws l (.reg (GRegSpan.s r 1)) = ws.sgprs r := rfl
 theorem rxSrc_i (l : Fin W) (k : Nat) : bvEvalValuSrc ws l (.imm k) = BitVec.ofNat 32 k := rfl
@@ -245,10 +184,6 @@ theorem exec_loadRowsAux (NW cta tid dstId Y rs : Nat) (ptr : BitVec 64) (hcta :
       · rw [i5, e2l]
       · rw [i6, e2k]
       · rw [i7 l r hr, e2h]; rfl
-
-omit [OpLean.Lang.HwFp] in
-theorem emitConst32_straightRO (d t c : Nat) : IsStraightRO (emitConst32 d t c) = true := by
-  unfold emitConst32; split <;> rfl
 
 omit [OpLean.Lang.HwFp] in
 theorem emitRowsBase_straightRO (rs : Nat) : IsStraightRO (emitRowsBase rs) = true := by

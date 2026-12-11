@@ -385,16 +385,15 @@ theorem gok_matStoreAddr (lb NW j : Nat) (g : AccGeo) (sr sc : Nat) (hNW : 2 ≤
     h0, h0', ite_true] <;> gok_close
 
 theorem gok_matTileAddr (lb NW j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 : NW ≤ 16)
-    (hit : it < regMapLoopSlots) (hk : k ≤ 64) :
+    (hit : it < regMapLoopSlots) :
     GOk lb (emitMatrixTileAddrSpec (layAB NW) j it k bias byY) := by
   have hl : Nat.log2 NW ≤ 4 := log2_le_of_lt_pow (by omega)
   have h1 : ¬ NW ≤ 1 := by omega
-  have hkl : Nat.log2 k ≤ 6 := log2_le_64 hk
-  simp only [emitMatrixTileAddrSpec, layAB, h1, ite_false, emitScalarMulConst,
+  simp only [emitMatrixTileAddrSpec, layAB, h1, ite_false, emitScalarMulConst, emitConst32,
     MatrixTileSpec.rowShift, MatrixTileSpec.colShift, MatrixTileSpec.elemByteShift,
     MatrixTileSpec.chunkShift, MatrixTileSpec.chunksPerRow, MatrixTileSpec.chunkByteShift,
     MatrixTileSpec.chunkElems]
-  split_ifs <;> gok_close
+  split_ifs <;> (try simp only [Bool.and_eq_true, decide_eq_true_eq] at *) <;> gok_close
 
 theorem gok_loopInit (lb iS lS : Nat) (nm : String) (us : List String) (h1 : 2 ≤ iS) (h2 : iS < gfx1100.sgprs)
     (h3 : 2 ≤ lS) (h4 : lS < gfx1100.sgprs) : GOk lb (emitLoopInit iS lS (.param nm) us) := by
@@ -471,11 +470,11 @@ theorem gok_l_epi (id nL : Nat) :
       exact (gok_l_epi id nL a).seq (gok_l_epi id nL b)
 
 theorem gok_l_load (NW b j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 : NW ≤ 16)
-    (hit : it < regMapLoopSlots) (hk : k ≤ 64) :
+    (hit : it < regMapLoopSlots) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li
       (.loadMatrixTile gReg b j it k bias byY 256 16 .b128 (layAB NW)) none) := by
   simp only [lowerHStmtRawAux, Bool.false_eq_true, ite_false]
-  exact (gok_matTileAddr lb NW j it k bias byY hNW hN16 hit hk).seq (by
+  exact (gok_matTileAddr lb NW j it k bias byY hNW hN16 hit).seq (by
     simp only [gReg, physTileReg, TileReg.vec]; gok_close)
 
 theorem gok_l_stage (NW s o m t : Nat) (hs : lookupSmemTile sm s = smSpec NW s o m) (hNW : 2 ≤ NW)
@@ -630,11 +629,11 @@ theorem gok_elabS (nS : Nat) : ∀ (s : Stmt) (sc : List Nat) (h : HStmt), c.ela
       · rename_i v r col s
         obtain ⟨V, B, S, km, j, it, k16, byY, hv, hS', hkm, hj, hit, -, hcond, rfl⟩ := elabLoad_inv he
         simp only [Stmt.loadsOk, hit, decide_eq_true_eq] at hl
-        obtain ⟨hit18, hk64, -⟩ := hl
+        obtain ⟨hit18, -, -⟩ := hl
         have hsp := c.lookup_spec p.waves s km hkm
         refine gok_l_seqN lb cta ts us (smSpecs p.waves 0 0 c.stg) li _ km fun t ht li' => ?_
         simp only [lowerHStmtRawAux]
-        exact (gok_l_load lb cta ts us (smSpecs p.waves 0 0 c.stg) li' _ _ _ _ _ _ _ hW2 hW16 hit18 hk64).seq
+        exact (gok_l_load lb cta ts us (smSpecs p.waves 0 0 c.stg) li' _ _ _ _ _ _ _ hW2 hW16 hit18).seq
           (gok_l_stage lb cta ts us (smSpecs p.waves 0 0 c.stg) li' _ _ _ _ _ hsp hW2 (hstage s km t hkm ht) hlb (smOff_mod4 c _ _))
       · rename_i f v r col
         obtain ⟨V, B, g, j, hv, hg, hj, hcond, rfl⟩ := elabStore_inv he

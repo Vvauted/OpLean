@@ -131,13 +131,31 @@ def padMapSrcs (op : HMapOp) (srcs : List GRegSpan) : List GRegSpan :=
 -- 2. Real N-D Byte-Address Lowering & Multi-Stage LDS Butterfly Trees
 -- ===========================================================================
 
+/-- Materialise the 32-bit constant  into SGPR  ( is clobbered): one
+ when  (the immediate is sign-extended from 16 bits), otherwise three
+non-negative 15-bit chunks combined by  / . No range restriction. -/
+def emitConst32 (dst tmp c : Nat) : GStmt :=
+  if c < 32768 then .letScalar dst (.movk c) 0 0
+  else
+    .seq (.letScalar dst (.movk (c / 1073741824 % 4)) 0 0)
+    (.seq (.letScalar dst (.shl 15) dst 0)
+    (.seq (.letScalar tmp (.movk (c / 32768 % 32768)) 0 0)
+    (.seq (.letScalar dst .add dst tmp)
+    (.seq (.letScalar dst (.shl 15) dst 0)
+    (.seq (.letScalar tmp (.movk (c % 32768)) 0 0)
+          (.letScalar dst .add dst tmp))))))
+
+/-- `s[dst] = s[src] * imm` (32-bit) for ANY constant `imm`: `s_mov_b32` for `1`, one `s_lshl_b32`
+for a power of two below `2^32`, otherwise the constant is materialised in `s39` by `emitConst32`
+(scratch `s38`; a single `s_movk_i32` below `2^15`, so existing emissions are unchanged) and
+multiplied by `s_mul_i32`. -/
 def emitScalarMulConst (dst src imm : Nat) : GStmt :=
   if imm == 1 then
     .letScalar dst .mov src 0
-  else if isPow2Bool imm then
+  else if isPow2Bool imm && Nat.log2 imm < 32 then
     .letScalar dst (.shl (Nat.log2 imm)) src 0
   else
-    .seq (.letScalar 39 (.movk imm) 0 0) (.letScalar dst .mul src 39)
+    .seq (emitConst32 39 38 imm) (.letScalar dst .mul src 39)
 
 def emitLoopOffsets (sBase : Nat) : List (Nat × Nat) → GStmt
   | [] => .skip
@@ -226,20 +244,6 @@ def emitButterflyReduce (ctaThreads : Nat) (dst src : TileReg) (kind : HReduceKi
   (.seq (.letScalar 76 (.movk 0) 0 0)
   (.seq (.letScalar 77 (.movk stg) 0 0)
         (.forRange "lds_butterfly" 76 77 (.const stg) loopBody))))))))
-
-/-- Materialise the 32-bit constant  into SGPR  ( is clobbered): one
- when  (the immediate is sign-extended from 16 bits), otherwise three
-non-negative 15-bit chunks combined by  / . No range restriction. -/
-def emitConst32 (dst tmp c : Nat) : GStmt :=
-  if c < 32768 then .letScalar dst (.movk c) 0 0
-  else
-    .seq (.letScalar dst (.movk (c / 1073741824 % 4)) 0 0)
-    (.seq (.letScalar dst (.shl 15) dst 0)
-    (.seq (.letScalar tmp (.movk (c / 32768 % 32768)) 0 0)
-    (.seq (.letScalar dst .add dst tmp)
-    (.seq (.letScalar dst (.shl 15) dst 0)
-    (.seq (.letScalar tmp (.movk (c % 32768)) 0 0)
-          (.letScalar dst .add dst tmp))))))
 
 /-- Row base of  / :  (32-bit). -/
 def emitRowsBase (rowStride : Nat) : GStmt :=
@@ -1046,12 +1050,21 @@ private theorem foldl_seq_sLoad_io_flops (env : String → Nat) (xs : List GStmt
       simp [IoFlopsBarrierEq, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6,
             b1, b2, b3, b4, b5, b6]
 
+private theorem emitConst32_zero_io_flops (env : String → Nat) (dst tmp c : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitConst32 dst tmp c)) HardwareCost.zero := by
+  unfold emitConst32
+  split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
 private theorem emitScalarMulConst_zero_io_flops (env : String → Nat) (dst src imm : Nat) :
     IoFlopsBarrierEq (stmtCost env (emitScalarMulConst dst src imm)) HardwareCost.zero := by
   unfold emitScalarMulConst
   split
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+  · split
+    · simp [IoFlopsBarrierEq, stmtCost, HardwareCost.zero]
+    · rcases emitConst32_zero_io_flops env 39 38 imm with ⟨a1, a2, a3, a4, a5, a6⟩
+      simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero,
+        a1, a2, a3, a4, a5, a6]
 
 private lemma io_zero_unpack {c : HardwareCost} (h : IoFlopsBarrierEq c HardwareCost.zero) :
     c.hbmReadElems = 0 ∧ c.hbmWriteElems = 0 ∧ c.hbmTransactions = 0 ∧
@@ -1106,11 +1119,6 @@ private theorem emitButterflyReduce_cost_eq (env : String → Nat)
     by_cases hfm : (kind == .fmax) = true <;>
     simp [hds, hfl, hfm, IoFlopsBarrierEq, stmtCost, GDimExpr.eval, HardwareCost.seq,
           HardwareCost.repeatN, HardwareCost.zero]
-
-private theorem emitConst32_zero_io_flops (env : String → Nat) (dst tmp c : Nat) :
-    IoFlopsBarrierEq (stmtCost env (emitConst32 dst tmp c)) HardwareCost.zero := by
-  unfold emitConst32
-  split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
 
 private theorem emitRowElemAddr_zero_io_flops (env : String → Nat) (cta e : Nat) :
     IoFlopsBarrierEq (stmtCost env (emitRowElemAddr cta e)) HardwareCost.zero := by

@@ -36,290 +36,10 @@ open OpLean.AMDGPU
 variable [OpLean.Lang.HwFp]
 
 -- ===========================================================================
--- 1. Pure Straight-Line Read-Only Workgroup Lifter & BitVec Utilities
+-- 1. Straight-Line Read-Only Workgroup Helpers & BitVec Utilities
+-- (`execStraightRO` / `IsStraightRO`: `High/StraightRO.lean`; the lifters
+-- `bvGStmtWP_lift_ro` / `bvWgGStmtWP_lift_ro`: `High/Refinement.lean`)
 -- ===========================================================================
-
-/-- Pure functional evaluator for straight-line read-only `GStmt` sequences (`hbm`/`lds`/`kernarg`
-are never modified). -/
-def execStraightRO {W : Nat} : GStmt → BvWaveState W → BvWaveState W
-  | .skip, st => st
-  | .seq a b, st => execStraightRO b (execStraightRO a st)
-  | s, st =>
-      match compileAtomicInstr? s with
-      | some ins => execBvInstr ins st
-      | none => st
-
-/-- Boolean recognizer for straight-line read-only `GStmt` blocks (`skip`, `seq`, and read-only
-atomic instructions preserving `hbm`, `lds`, and `kernarg`). -/
-def IsStraightRO : GStmt → Bool
-  | .skip => true
-  | .seq a b => IsStraightRO a && IsStraightRO b
-  | .letScalar .. | .sLoad .. | .valu .. | .valuOp .. | .globalLoad .. | .ldsRead .. | .dsSwizzle .. | .wmma .. => true
-  | _ => false
-
-@[simp] theorem execStraightRO_skip {W : Nat} (st : BvWaveState W) :
-    execStraightRO .skip st = st := rfl
-
-@[simp] theorem execStraightRO_seq {W : Nat} (a b : GStmt) (st : BvWaveState W) :
-    execStraightRO (.seq a b) st = execStraightRO b (execStraightRO a st) := rfl
-
-@[simp] theorem execStraightRO_letScalar_mov {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst .mov s0 s1) st = execBvInstr (.sMovB32 dst s0) st := rfl
-@[simp] theorem execStraightRO_letScalar_add {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst .add s0 s1) st = execBvInstr (.sAddU32 dst s0 s1) st := rfl
-@[simp] theorem execStraightRO_letScalar_sub {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst .sub s0 s1) st = execBvInstr (.sSubU32 dst s0 s1) st := rfl
-@[simp] theorem execStraightRO_letScalar_cmpLt {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst .cmpLt s0 s1) st = execBvInstr (.sCmpLtU32 s0 s1) st := rfl
-@[simp] theorem execStraightRO_letScalar_mul {W : Nat} (dst s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst .mul s0 s1) st = execBvInstr (.sMulI32 dst s0 s1) st := rfl
-@[simp] theorem execStraightRO_letScalar_shl {W : Nat} (dst imm s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst (.shl imm) s0 s1) st = execBvInstr (.sLshlB32 dst s0 imm) st := rfl
-@[simp] theorem execStraightRO_letScalar_addImm {W : Nat} (dst imm s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst (.addImm imm) s0 s1) st = execBvInstr (.sAddImmU32 dst s0 imm) st := rfl
-@[simp] theorem execStraightRO_letScalar_movk {W : Nat} (dst imm s0 s1 : Nat) (st : BvWaveState W) :
-    execStraightRO (.letScalar dst (.movk imm) s0 s1) st = execBvInstr (.sMovkI32 dst imm) st := rfl
-@[simp] theorem execStraightRO_sLoad {W : Nat} (sdst count sbase offset : Nat) (st : BvWaveState W) :
-    execStraightRO (.sLoad sdst count sbase offset) st = execBvInstr (.sLoad count sdst sbase offset) st := rfl
-@[simp] theorem execStraightRO_valu {W : Nat} (dst : GRegSpan) (op : GValuOp) (srcs : List GRegSpan)
-    (k : Nat) (st : BvWaveState W) :
-    execStraightRO (.valu dst op srcs k) st = execBvInstr (.vAlu op dst srcs) st := rfl
-@[simp] theorem execStraightRO_valuOp {W : Nat} (dst : GRegSpan) (op : GValuOp) (srcs : List GValuSrc)
-    (k : Nat) (st : BvWaveState W) :
-    execStraightRO (.valuOp dst op srcs k) st = execBvInstr (.vAluOp op dst srcs) st := rfl
-@[simp] theorem execStraightRO_globalLoad {W : Nat} (dst : GRegSpan) (vaddr saddr off : Nat)
-    (w : GWidth) (tx el : Nat) (st : BvWaveState W) :
-    execStraightRO (.globalLoad dst vaddr saddr off w tx el) st =
-      execBvInstr (.globalLoad w dst vaddr saddr off) st := rfl
-@[simp] theorem execStraightRO_ldsRead {W : Nat} (dst : GRegSpan) (addr off : Nat)
-    (w : GWidth) (sw : GSwizzle) (rep : Nat) (st : BvWaveState W) :
-    execStraightRO (.ldsRead dst addr off w sw rep) st = execBvInstr (.dsRead w dst addr off) st := rfl
-@[simp] theorem execStraightRO_dsSwizzle {W : Nat} (dst : GRegSpan) (srcVgpr off : Nat)
-    (st : BvWaveState W) :
-    execStraightRO (.dsSwizzle dst srcVgpr off) st = execBvInstr (.dsSwizzle dst srcVgpr off) st := rfl
-@[simp] theorem execStraightRO_wmma {W : Nat} (dst sA sB sC : GRegSpan) (k l n : Nat) (m : String)
-    (st : BvWaveState W) :
-    execStraightRO (.wmma dst sA sB sC k l n m) st = execBvInstr (.vWmma m dst sA sB sC) st := rfl
-
-omit [OpLean.Lang.HwFp] in
-lemma bvLoadKernargs_shared_eq {W : Nat} (st : BvWaveState W) (sdst count sbase offset : Nat) :
-    (bvLoadKernargs st sdst count sbase offset).hbm = st.hbm ∧
-    (bvLoadKernargs st sdst count sbase offset).lds = st.lds ∧
-    (bvLoadKernargs st sdst count sbase offset).kernarg = st.kernarg := by
-  unfold bvLoadKernargs
-  dsimp only
-  suffices h : ∀ (b : Nat) (ds : List Nat) (cur : BvWaveState W),
-      (ds.foldl (fun cur d => { cur with sgprs := bvSetIdx cur.sgprs (sdst + d) (st.kernarg (b + 4 * d)) }) cur).hbm = cur.hbm ∧
-      (ds.foldl (fun cur d => { cur with sgprs := bvSetIdx cur.sgprs (sdst + d) (st.kernarg (b + 4 * d)) }) cur).lds = cur.lds ∧
-      (ds.foldl (fun cur d => { cur with sgprs := bvSetIdx cur.sgprs (sdst + d) (st.kernarg (b + 4 * d)) }) cur).kernarg = cur.kernarg from
-    h ((bvAddr64 (st.sgprs sbase) (st.sgprs (sbase + 1))).toNat + offset) (List.range count) st
-  intro b ds cur
-  induction ds generalizing cur with
-  | nil => exact ⟨rfl, rfl, rfl⟩
-  | cons d rest ih => exact ih _
-
-omit [OpLean.Lang.HwFp] in
-lemma bvWriteSpanDwords_shared_eq {W : Nat} (st : BvWaveState W) (sp : GRegSpan)
-    (count : Nat) (vals : Fin W → Nat → BitVec 32) :
-    (bvWriteSpanDwords st sp count vals).hbm = st.hbm ∧
-    (bvWriteSpanDwords st sp count vals).lds = st.lds ∧
-    (bvWriteSpanDwords st sp count vals).kernarg = st.kernarg := by
-  unfold bvWriteSpanDwords
-  suffices h : ∀ (ds : List Nat) (cur : BvWaveState W),
-      (ds.foldl (fun cur d => match sp.kind with
-        | .vgpr => { cur with vgprs := bvSetLaneReg cur.vgprs (sp.base + d) (fun l => vals l d) }
-        | .agpr => { cur with agprs := bvSetLaneReg cur.agprs (sp.base + d) (fun l => vals l d) }
-        | .sgpr => let sv := if hW : 0 < W then vals ⟨0, hW⟩ d else 0#32
-          { cur with sgprs := bvSetIdx cur.sgprs (sp.base + d) sv }) cur).hbm = cur.hbm ∧
-      (ds.foldl (fun cur d => match sp.kind with
-        | .vgpr => { cur with vgprs := bvSetLaneReg cur.vgprs (sp.base + d) (fun l => vals l d) }
-        | .agpr => { cur with agprs := bvSetLaneReg cur.agprs (sp.base + d) (fun l => vals l d) }
-        | .sgpr => let sv := if hW : 0 < W then vals ⟨0, hW⟩ d else 0#32
-          { cur with sgprs := bvSetIdx cur.sgprs (sp.base + d) sv }) cur).lds = cur.lds ∧
-      (ds.foldl (fun cur d => match sp.kind with
-        | .vgpr => { cur with vgprs := bvSetLaneReg cur.vgprs (sp.base + d) (fun l => vals l d) }
-        | .agpr => { cur with agprs := bvSetLaneReg cur.agprs (sp.base + d) (fun l => vals l d) }
-        | .sgpr => let sv := if hW : 0 < W then vals ⟨0, hW⟩ d else 0#32
-          { cur with sgprs := bvSetIdx cur.sgprs (sp.base + d) sv }) cur).kernarg = cur.kernarg from
-    h (List.range count) st
-  intro ds cur
-  induction ds generalizing cur with
-  | nil => exact ⟨rfl, rfl, rfl⟩
-  | cons d rest ih =>
-      cases hkd : sp.kind <;> simp only [hkd] at ih ⊢ <;> exact ih _
-
-theorem execBvInstr_wmma_ro {W : Nat} (m : String) (vdst srcA srcB accSrc : GRegSpan)
-    (st : BvWaveState W) :
-    (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).hbm = st.hbm ∧
-    (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).lds = st.lds ∧
-    (execBvInstr (.vWmma m vdst srcA srcB accSrc) st).kernarg = st.kernarg := by
-  dsimp only [execBvInstr, execWmma16x16x16Bf16]
-  split
-  · exact bvWriteSpanDwords_shared_eq st vdst 8 _
-  · exact ⟨rfl, rfl, rfl⟩
-
-theorem isStraightRO_atomic_spec {W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
-    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip) :
-    ∃ op ins, s.atomicSbOp? = some op ∧ compileAtomicInstr? s = some ins ∧
-      ∀ st : BvWaveState W,
-        (execBvInstr ins st).hbm = st.hbm ∧
-        (execBvInstr ins st).lds = st.lds ∧
-        (execBvInstr ins st).kernarg = st.kernarg := by
-  cases s with
-  | skip => exact absurd rfl hnsk
-  | seq a b => exact absurd rfl (hns a b)
-  | letScalar dst op src0 src1 =>
-      cases op <;> exact ⟨_, _, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
-  | sLoad sdst count sbase offset =>
-      exact ⟨_, _, rfl, rfl, fun st => bvLoadKernargs_shared_eq st sdst count sbase offset⟩
-  | valu _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ 1 _⟩
-  | valuOp _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ 1 _⟩
-  | globalLoad _ _ _ _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ _ _⟩
-  | ldsRead _ _ _ _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ _ _⟩
-  | dsSwizzle _ _ _ => exact ⟨_, _, rfl, rfl, fun st => bvWriteSpanDwords_shared_eq st _ 1 _⟩
-  | wmma dst srcA srcB accSrc _ _ _ m =>
-      exact ⟨_, _, rfl, rfl, fun st => execBvInstr_wmma_ro m dst srcA srcB accSrc st⟩
-  | _ => simp [IsStraightRO] at hro
-
-theorem execStraightRO_preserves_shared {W : Nat} :
-    ∀ {s : GStmt} (_ : IsStraightRO s = true) (st : BvWaveState W),
-      (execStraightRO s st).hbm = st.hbm ∧
-      (execStraightRO s st).lds = st.lds ∧
-      (execStraightRO s st).kernarg = st.kernarg
-  | .skip, _, _ => ⟨rfl, rfl, rfl⟩
-  | .seq a b, hro, st => by
-      simp only [IsStraightRO, Bool.and_eq_true] at hro
-      have ha := execStraightRO_preserves_shared hro.1 st
-      have hb := execStraightRO_preserves_shared hro.2 (execStraightRO a st)
-      exact ⟨hb.1.trans ha.1, hb.2.1.trans ha.2.1, hb.2.2.trans ha.2.2⟩
-  | .letScalar dst op src0 src1, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.letScalar dst op src0 src1) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .sLoad a b c d, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.sLoad a b c d) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .valu a b c d, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.valu a b c d) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .valuOp a b c d, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.valuOp a b c d) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .globalLoad a b c d e f g, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.globalLoad a b c d e f g) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .ldsRead a b c d e f, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.ldsRead a b c d e f) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .dsSwizzle a b c, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.dsSwizzle a b c) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .wmma a b c d e f g h, hro, st => by
-      have ⟨_, ins, _, hins, hr⟩ := isStraightRO_atomic_spec (W := W) (.wmma a b c d e f g h) hro
-        (fun _ _ h => nomatch h) (fun h => nomatch h)
-      simpa [execStraightRO, hins] using hr st
-  | .comment _, hro, _ | .mfma .., hro, _ | .hbmLoad .., hro, _ | .hbmLoadToLds .., hro, _
-  | .hbmStore .., hro, _ | .globalStore .., hro, _ | .ldsWrite .., hro, _
-  | .waitVm _, hro, _ | .waitLgkm _, hro, _ | .waitBoth .., hro, _ | .waitVs _, hro, _
-  | .barrier, hro, _ | .ifScalar .., hro, _ | .predSplit .., hro, _
-  | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
-      simp [IsStraightRO] at hro
-
-omit [OpLean.Lang.HwFp] in
-theorem waveView_with_waves_eq {NW W : Nat} (st : BvWorkgroupState NW W)
-    (f : Fin NW → BvWaveState W)
-    (hh : ∀ w, (f w).hbm = st.hbm) (hl : ∀ w, (f w).lds = st.lds) (hk : ∀ w, (f w).kernarg = st.kernarg)
-    (w : Fin NW) :
-    waveView ({ hbm := st.hbm, lds := st.lds, kernarg := st.kernarg, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W) w = f w := by
-  have hh' := hh w; have hl' := hl w; have hk' := hk w
-  cases hfw : f w with
-  | mk hbm lds ka sg vg ag scc =>
-      simp only [waveView, privOfWaveState, hfw] at hh' hl' hk' ⊢
-      simp only [hh', hl', hk']
-
-omit [OpLean.Lang.HwFp] in
-@[simp] lemma waves_privOf_sgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
-    (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
-    (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).sgprs =
-      (f w).sgprs := rfl
-
-omit [OpLean.Lang.HwFp] in
-@[simp] lemma waves_privOf_vgprs {NW W : Nat} (hb : BitVec 64 → BitVec 32)
-    (ld ka : Nat → BitVec 32) (f : Fin NW → BvWaveState W) (w : Fin NW) :
-    (({ hbm := hb, lds := ld, kernarg := ka, waves := fun w' => privOfWaveState (f w') } : BvWorkgroupState NW W).waves w).vgprs =
-      (f w).vgprs := rfl
-
-theorem bvWgGStmtWP_lift_ro_atom {NW W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
-    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip)
-    (hExec : ∀ st : BvWaveState W, ∀ ins, compileAtomicInstr? s = some ins →
-      execStraightRO s st = execBvInstr ins st)
-    (st : BvWorkgroupState NW W) :
-    BvWgGStmtWP s st
-      (fun stF => stF = { st with waves := fun w => privOfWaveState (execStraightRO s (waveView st w)) }) := by
-  obtain ⟨op, ins, hop, hins, hr⟩ := isStraightRO_atomic_spec (W := W) s hro hns hnsk
-  refine .readOnlyAtomic st (fun w ws => ws = execBvInstr ins (waveView st w)) hop hins
-    (fun w => .atomic (waveView st w) hop hins ⟨rfl, (hr _).1, (hr _).2.1⟩)
-    (fun stepOut hOut _ _ => by
-      cases st
-      congr 1; funext w; rw [hOut w, ← hExec (waveView _ w) ins hins])
-
-/-- Lift ANY straight-line read-only `GStmt` directly into schedule-universal `BvWgGStmtWP`. -/
-theorem bvWgGStmtWP_lift_ro {NW W : Nat} :
-    ∀ {s : GStmt} (_ : IsStraightRO s = true) (st : BvWorkgroupState NW W),
-      BvWgGStmtWP s st
-        (fun stF => stF = { st with waves := fun w => privOfWaveState (execStraightRO s (waveView st w)) })
-  | .skip, _, st => by
-      apply BvWgGStmtWP.skip st
-      cases st; rfl
-  | .seq a b, hro, st => by
-      simp only [IsStraightRO, Bool.and_eq_true] at hro
-      refine .seq _ _ (bvWgGStmtWP_lift_ro hro.1 st) ?_
-      intro st1 h1; subst h1
-      refine .mono (bvWgGStmtWP_lift_ro hro.2 _) ?_
-      intro st2 h2; subst h2
-      have hsh := fun w => execStraightRO_preserves_shared hro.1 (waveView st w)
-      have hsh1 : ∀ w, (execStraightRO a (waveView st w)).hbm = st.hbm := fun w => (hsh w).1
-      have hsh2 : ∀ w, (execStraightRO a (waveView st w)).lds = st.lds := fun w => (hsh w).2.1
-      have hsh3 : ∀ w, (execStraightRO a (waveView st w)).kernarg = st.kernarg := fun w => (hsh w).2.2
-      congr 1
-      funext w
-      simp only [execStraightRO_seq, waveView_with_waves_eq st _ hsh1 hsh2 hsh3 w]
-  | .letScalar a b c d, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.letScalar a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .sLoad a b c d, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.sLoad a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .valu a b c d, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.valu a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .valuOp a b c d, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.valuOp a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .globalLoad a b c d e f g, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.globalLoad a b c d e f g) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .ldsRead a b c d e f, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.ldsRead a b c d e f) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .dsSwizzle a b c, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.dsSwizzle a b c) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .wmma a b c d e f g h, hro, st =>
-      bvWgGStmtWP_lift_ro_atom (.wmma a b c d e f g h) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
-        (fun _ _ hins => by simp [execStraightRO, hins]) st
-  | .comment _, hro, _ | .mfma .., hro, _ | .hbmLoad .., hro, _ | .hbmLoadToLds .., hro, _
-  | .hbmStore .., hro, _ | .globalStore .., hro, _ | .ldsWrite .., hro, _
-  | .waitVm _, hro, _ | .waitLgkm _, hro, _ | .waitBoth .., hro, _ | .waitVs _, hro, _
-  | .barrier, hro, _ | .ifScalar .., hro, _ | .predSplit .., hro, _
-  | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
-      simp [IsStraightRO] at hro
 
 lemma bvWgGStmtWP_seq_ro2 {NW : Nat} (a b c : GStmt)
     (ha : IsStraightRO a = true) (hb : IsStraightRO b = true)
@@ -3069,46 +2789,16 @@ lemma abi_init_wgMatrix_prologue {NW : Nat} (hk : HKernel)
             rw [hHo] at hW
             simpa [hWaveView w, initHst] using hW l }
 
-omit [OpLean.Lang.HwFp] in
-lemma emitScalarMulConst_straightRO (dst src imm : Nat) :
-    IsStraightRO (emitScalarMulConst dst src imm) = true := by
-  unfold emitScalarMulConst
-  split
-  · rfl
-  · split <;> simp [IsStraightRO]
-
+/-- `emitScalarMulConst` on the straight-line evaluator: `s[dst] = s[src] * imm` for ANY constant
+(`emitConst32` materialises constants `≥ 2^15`), clobbering only `s38`, `s39`. -/
 lemma emitScalarMulConst_execRO (dst src imm : Nat) (st₀ : BvWaveState 32)
-    (hImm : imm ≤ 64) (hsrc39 : src ≠ 39) :
+    (hsrc38 : src ≠ 38) (hsrc39 : src ≠ 39) :
     let stF := execStraightRO (emitScalarMulConst dst src imm) st₀
     stF.vgprs = st₀.vgprs ∧
     stF.sgprs dst = st₀.sgprs src * BitVec.ofNat 32 imm ∧
-    (∀ s, s ≠ dst → s ≠ 39 → stF.sgprs s = st₀.sgprs s) := by
-  dsimp only
-  unfold emitScalarMulConst
-  by_cases h1 : (imm == 1) = true
-  · have him1 : imm = 1 := by simpa using h1
-    subst him1
-    simp only [h1, ↓reduceIte, execStraightRO_letScalar_mov]
-    dsimp only [execBvInstr]
-    refine ⟨rfl, ?_, fun s hs _ => bvSetIdx_of_ne _ _ hs⟩
-    rw [bvSetIdx_same, show BitVec.ofNat 32 1 = 1#32 from rfl, BitVec.mul_one]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases hp : isPow2Bool imm = true
-    · simp only [hp, ↓reduceIte, execStraightRO_letScalar_shl]
-      dsimp only [execBvInstr]
-      have hPowEq : 2 ^ (Nat.log2 imm &&& 31) = imm :=
-        (by decide : ∀ n : Fin 65, isPow2Bool n.val = true → 2 ^ (Nat.log2 n.val &&& 31) = n.val)
-          ⟨imm, by omega⟩ hp
-      refine ⟨rfl, ?_, fun s hs _ => bvSetIdx_of_ne _ _ hs⟩
-      rw [bvSetIdx_same]
-      apply BitVec.eq_of_toNat_eq
-      simp only [BitVec.toNat_shiftLeft, BitVec.toNat_mul, BitVec.toNat_ofNat, Nat.shiftLeft_eq, hPowEq]
-      rw [Nat.mod_eq_of_lt (by omega : imm < 2 ^ 32), ← Nat.mul_mod_mod]
-    · simp only [hp, Bool.false_eq_true, ↓reduceIte, execStraightRO_seq,
-        execStraightRO_letScalar_movk, execStraightRO_letScalar_mul]
-      dsimp only [execBvInstr]
-      refine ⟨rfl, ?_, fun s hs hs39 => by rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]⟩
-      rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same, bv_signExtend_ofNat16_lt imm (by omega)]
+    (∀ s, s ≠ dst → s ≠ 38 → s ≠ 39 → stF.sgprs s = st₀.sgprs s) := by
+  obtain ⟨e1, e2, e3, _⟩ := exec_scalarMulConst st₀ dst src imm hsrc38 hsrc39
+  exact ⟨e3, e1, e2⟩
 
 omit [OpLean.Lang.HwFp] in
 lemma emitMatrixTileAddrSpec_straightRO (lay : MatrixTileSpec)
@@ -3287,10 +2977,11 @@ lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
       have hNe36 : physLoopIterSgpr iterId ≠ 36 := by simp [physLoopIterSgpr]; omega
       have hNe39 : physLoopIterSgpr iterId ≠ 39 := by simp [physLoopIterSgpr]; omega
       have h40It : 40 ≤ physLoopIterSgpr iterId := by simp [physLoopIterSgpr]
-      have hMul := emitScalarMulConst_execRO 37 (physLoopIterSgpr iterId) iterScale st1 (by omega) hNe39
+      have hNe38 : physLoopIterSgpr iterId ≠ 38 := by simp [physLoopIterSgpr]; omega
+      have hMul := emitScalarMulConst_execRO 37 (physLoopIterSgpr iterId) iterScale st1 hNe38 hNe39
       set st1a := execStraightRO (emitScalarMulConst 37 (physLoopIterSgpr iterId) iterScale) st1
       have hs36_1a : st1a.sgprs 36 = BitVec.ofNat 32 (rowBase * ld) := by
-        rw [hMul.2.2 36 (by decide) (by decide), hSt1.2.1]
+        rw [hMul.2.2 36 (by decide) (by decide) (by decide), hSt1.2.1]
       have hsIt_1 : st1.sgprs (physLoopIterSgpr iterId) = BitVec.ofNat 32 iterVal := by
         rw [hSt1.2.2 _ (Or.inr h40It), hIterS]
       dsimp only [st2]
@@ -3308,7 +2999,7 @@ lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
         congr 1; simp only [kEff, hsc, ↓reduceIte]; ring
       · intro s hs
         simp only [bvSetIdx_of_ne _ _ (by omega : s ≠ 37), bvSetIdx_of_ne _ _ (by omega : s ≠ 38)]
-        rw [hMul.2.2 s (by omega) (by omega), hSt1.2.2 s hs]
+        rw [hMul.2.2 s (by omega) (by omega) (by omega), hSt1.2.2 s hs]
   -- 3. sByte -> s[36] = ofNat 32 (2 * (rowBase * ld + 16 * kEff))
   let st3 := execStraightRO (.seq (.letScalar 36 .add 36 37) (.letScalar 36 (.shl 1) 36 0)) st2
   have hSt3 : st3.vgprs = st₀.vgprs ∧

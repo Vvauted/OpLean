@@ -62,9 +62,6 @@ inductive RegAlloc where
 otherwise (gfx1100), as in `physTileReg`. -/
 @[inline] def _root_.OpLean.AMDGPU.HwTarget.accInAgpr (hw : HwTarget) : Bool := hw.agprs != 0
 
-/-- TEMPORARY (to become a `HwTarget` field): VGPR/AGPR tuple alignment. -/
-def _root_.OpLean.AMDGPU.HwTarget.vgprTupleAlign (hw : HwTarget) : Nat := if hw.accInAgpr then 2 else 1
-
 /-- Does key `k` live in the AGPR file on `hw`? -/
 @[inline] def TileKey.inAgpr (hw : HwTarget) (k : TileKey) : Bool := k.1 && hw.accInAgpr
 

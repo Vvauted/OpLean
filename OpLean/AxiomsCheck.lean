@@ -1803,8 +1803,8 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.Lang.syncLoopFuel_ge
 #print axioms OpLean.Lang.findLoopInvAux_fuel_mono
 #print axioms OpLean.Lang.findPingPongInvs_fuel_mono
-#print axioms OpLean.Compiler.IR.const32_val
-#print axioms OpLean.Compiler.IR.exec_const32
+#print axioms OpLean.High.const32_val
+#print axioms OpLean.High.exec_const32
 #print axioms OpLean.Compiler.IR.exec_rowsBase
 #print axioms OpLean.Compiler.IR.exec_rowElemAddr
 #print axioms OpLean.Compiler.IR.rowAddr_eq
@@ -1895,3 +1895,12 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.High.RegAlloc.legacy_acc_gfx1100
 #print axioms OpLean.Compiler.IR.allocOk_virt
 #print axioms OpLean.Examples.IR.irCatalog_allocOk_legacy
+#print axioms OpLean.High.emitConst32_straightRO
+#print axioms OpLean.High.isPow2Bool_eq_two_pow
+#print axioms OpLean.High.emitScalarMulConst_straightRO
+#print axioms OpLean.High.exec_scalarMulConst
+#print axioms OpLean.High.bvGStmtWP_lift_ro_atom
+#print axioms OpLean.High.bvGStmtWP_lift_ro
+#print axioms OpLean.High.emitScalarMulConst_bvWP_any
+#print axioms OpLean.High.emitScalarMulConst_wgWP_any
+#print axioms OpLean.High.emitScalarMulConst_execRO

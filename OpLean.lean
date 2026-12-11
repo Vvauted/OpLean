@@ -132,6 +132,8 @@ public import OpLean.Examples.SwizzledTransposeMultiWaveRdna3
 public import OpLean.Examples.FusedFmaReduceRdna3
 public import OpLean.High.StrongIR
 public import OpLean.High.Lowering
+public import OpLean.High.StraightRO
+public import OpLean.High.Const32
 public import OpLean.High.Refinement
 public import OpLean.High.MatrixRefinement
 public import OpLean.High.MatrixAuto

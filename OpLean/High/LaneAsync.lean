@@ -400,24 +400,26 @@ private theorem emitGlobalTileAddr_traced {hk : HKernel} {NW : Nat}
   have hStgLt16 : Nat.log2 hk.ctaThreads < 16 := by rw [hCtaEq]; omega
   have hAnd : Nat.log2 hk.ctaThreads &&& 31 = Nat.log2 hk.ctaThreads := nat_and_31_lt16 hStgLt16
   have hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads := by rw [hCtaEq]; exact hStgEq
+  have hShl : (isPow2Bool hk.ctaThreads && decide (Nat.log2 hk.ctaThreads < 32)) = true := by
+    simp only [hPow2Cta, Bool.true_and, decide_eq_true_eq]; omega
   -- Check private + base-preserving properties on the whole address calculation
   have hNoBar : (emitGlobalTileAddr hk.tensors hk.ctaThreads tid .b32 []).hasBarrier = false := by
-    simp [emitGlobalTileAddr, emitLoopOffsets, emitScalarMulConst, hCtaNe1, hPow2Cta, hsh,
+    simp [emitGlobalTileAddr, emitLoopOffsets, emitScalarMulConst, hCtaNe1, hShl, hsh,
       GStmt.hasBarrier]
   have hKeep : (emitGlobalTileAddr hk.tensors hk.ctaThreads tid .b32 []).checkAll
       instrKeepsBase loopCtrOk = true := by
-    simp [emitGlobalTileAddr, emitLoopOffsets, emitScalarMulConst, hCtaNe1, hPow2Cta, hsh,
+    simp [emitGlobalTileAddr, emitLoopOffsets, emitScalarMulConst, hCtaNe1, hShl, hsh,
       instrKeepsBase_sDst_ge36_lshl 36 (by decide),
       instrKeepsBase_vAluOp_ge1 _ 4 (by decide), instrKeepsBase_vAluOp_ge1 _ 2 (by decide)]
   have hNoMem : (emitGlobalTileAddr hk.tensors hk.ctaThreads tid .b32 []).checkAll
       (fun ins => !instrTouchesMem ins) (fun _ => true) = true := by
-    simp [emitGlobalTileAddr, emitLoopOffsets, emitScalarMulConst, hCtaNe1, hPow2Cta, hsh,
+    simp [emitGlobalTileAddr, emitLoopOffsets, emitScalarMulConst, hCtaNe1, hShl, hsh,
       instrTouchesMem]
   obtain ⟨tags, hTT, hPh, hmF⟩ := privStmt_traced hU32Len hT hNoBar hKeep hNoMem hm
   refine ⟨tags, hTT, hPh, hmF, ?_⟩
   -- Unpack the 3 instructions of `emitGlobalTileAddr` to read off `v2`
   unfold emitGlobalTileAddr emitLoopOffsets emitScalarMulConst at hT
-  simp only [hCtaNe1, Bool.false_eq_true, ↓reduceIte, hPow2Cta, hsh,
+  simp only [hCtaNe1, Bool.false_eq_true, ↓reduceIte, hShl, hsh,
     show ((2 : Nat) == 0) = false by decide] at hT
   obtain ⟨tr₁, trRest₁, h₁, hRest₁, rfl⟩ := GTrace.seq_iff.1 hT
   obtain ⟨tr₂, trRest₂, h₂, hRest₂, rfl⟩ := GTrace.seq_iff.1 hRest₁

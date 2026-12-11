@@ -6,6 +6,7 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.High.Lowering
+public import OpLean.High.Const32
 public import OpLean.Lang.BitVecMachineSem
 public import OpLean.Lang.WorkgroupSem
 public import OpLean.Lang.Tactic
@@ -527,6 +528,150 @@ inductive BvWgGStmtWP {NW W : Nat} :
       (∀ st, Inv n st → ∀ w : Fin NW, ¬ (st.waves w).sgprs iter < (st.waves w).sgprs lim) →
       (∀ stN, Inv n stN → BvWgGStmtWP epilog (setAllWavesScc stN false) Q) →
       BvWgGStmtWP (.pingPong tag iter lim halfTrips prolog p0 p1 epilog) st₀ Q
+
+/-- One straight-line read-only atomic statement as a single-wave `BvGStmtWP` step. -/
+theorem bvGStmtWP_lift_ro_atom {W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
+    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip)
+    (hExec : ∀ st : BvWaveState W, ∀ ins, compileAtomicInstr? s = some ins →
+      execStraightRO s st = execBvInstr ins st)
+    (st : BvWaveState W) :
+    BvGStmtWP s st (fun stF => stF = execStraightRO s st) := by
+  obtain ⟨_, ins, hop, hins, _⟩ := isStraightRO_atomic_spec (W := W) s hro hns hnsk
+  exact .atomic st hop hins (hExec st ins hins).symm
+
+/-- Lift ANY straight-line read-only `GStmt` into the single-wave `BvGStmtWP`. -/
+theorem bvGStmtWP_lift_ro {W : Nat} :
+    ∀ {s : GStmt} (_ : IsStraightRO s = true) (st : BvWaveState W),
+      BvGStmtWP s st (fun stF => stF = execStraightRO s st)
+  | .skip, _, st => .skip st rfl
+  | .seq a b, hro, st => by
+      simp only [IsStraightRO, Bool.and_eq_true] at hro
+      refine .seq _ _ (bvGStmtWP_lift_ro hro.1 st) ?_
+      intro st1 h1; subst h1
+      exact bvGStmtWP_lift_ro hro.2 _
+  | .letScalar a b c d, hro, st =>
+      bvGStmtWP_lift_ro_atom (.letScalar a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .sLoad a b c d, hro, st =>
+      bvGStmtWP_lift_ro_atom (.sLoad a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .valu a b c d, hro, st =>
+      bvGStmtWP_lift_ro_atom (.valu a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .valuOp a b c d, hro, st =>
+      bvGStmtWP_lift_ro_atom (.valuOp a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .globalLoad a b c d e f g, hro, st =>
+      bvGStmtWP_lift_ro_atom (.globalLoad a b c d e f g) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .ldsRead a b c d e f, hro, st =>
+      bvGStmtWP_lift_ro_atom (.ldsRead a b c d e f) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .dsSwizzle a b c, hro, st =>
+      bvGStmtWP_lift_ro_atom (.dsSwizzle a b c) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .wmma a b c d e f g h, hro, st =>
+      bvGStmtWP_lift_ro_atom (.wmma a b c d e f g h) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .comment _, hro, _ | .mfma .., hro, _ | .hbmLoad .., hro, _ | .hbmLoadToLds .., hro, _
+  | .hbmStore .., hro, _ | .globalStore .., hro, _ | .ldsWrite .., hro, _
+  | .waitVm _, hro, _ | .waitLgkm _, hro, _ | .waitBoth .., hro, _ | .waitVs _, hro, _
+  | .barrier, hro, _ | .ifScalar .., hro, _ | .predSplit .., hro, _
+  | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
+      simp [IsStraightRO] at hro
+
+theorem bvWgGStmtWP_lift_ro_atom {NW W : Nat} (s : GStmt) (hro : IsStraightRO s = true)
+    (hns : ∀ a b, s ≠ .seq a b) (hnsk : s ≠ .skip)
+    (hExec : ∀ st : BvWaveState W, ∀ ins, compileAtomicInstr? s = some ins →
+      execStraightRO s st = execBvInstr ins st)
+    (st : BvWorkgroupState NW W) :
+    BvWgGStmtWP s st
+      (fun stF => stF = { st with waves := fun w => privOfWaveState (execStraightRO s (waveView st w)) }) := by
+  obtain ⟨op, ins, hop, hins, hr⟩ := isStraightRO_atomic_spec (W := W) s hro hns hnsk
+  refine .readOnlyAtomic st (fun w ws => ws = execBvInstr ins (waveView st w)) hop hins
+    (fun w => .atomic (waveView st w) hop hins ⟨rfl, (hr _).1, (hr _).2.1⟩)
+    (fun stepOut hOut _ _ => by
+      cases st
+      congr 1; funext w; rw [hOut w, ← hExec (waveView _ w) ins hins])
+
+/-- Lift ANY straight-line read-only `GStmt` directly into schedule-universal `BvWgGStmtWP`. -/
+theorem bvWgGStmtWP_lift_ro {NW W : Nat} :
+    ∀ {s : GStmt} (_ : IsStraightRO s = true) (st : BvWorkgroupState NW W),
+      BvWgGStmtWP s st
+        (fun stF => stF = { st with waves := fun w => privOfWaveState (execStraightRO s (waveView st w)) })
+  | .skip, _, st => by
+      apply BvWgGStmtWP.skip st
+      cases st; rfl
+  | .seq a b, hro, st => by
+      simp only [IsStraightRO, Bool.and_eq_true] at hro
+      refine .seq _ _ (bvWgGStmtWP_lift_ro hro.1 st) ?_
+      intro st1 h1; subst h1
+      refine .mono (bvWgGStmtWP_lift_ro hro.2 _) ?_
+      intro st2 h2; subst h2
+      have hsh := fun w => execStraightRO_preserves_shared hro.1 (waveView st w)
+      have hsh1 : ∀ w, (execStraightRO a (waveView st w)).hbm = st.hbm := fun w => (hsh w).1
+      have hsh2 : ∀ w, (execStraightRO a (waveView st w)).lds = st.lds := fun w => (hsh w).2.1
+      have hsh3 : ∀ w, (execStraightRO a (waveView st w)).kernarg = st.kernarg := fun w => (hsh w).2.2
+      congr 1
+      funext w
+      simp only [execStraightRO_seq, waveView_with_waves_eq st _ hsh1 hsh2 hsh3 w]
+  | .letScalar a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.letScalar a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .sLoad a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.sLoad a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .valu a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.valu a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .valuOp a b c d, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.valuOp a b c d) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .globalLoad a b c d e f g, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.globalLoad a b c d e f g) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .ldsRead a b c d e f, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.ldsRead a b c d e f) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .dsSwizzle a b c, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.dsSwizzle a b c) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .wmma a b c d e f g h, hro, st =>
+      bvWgGStmtWP_lift_ro_atom (.wmma a b c d e f g h) hro (fun _ _ h => nomatch h) (fun h => nomatch h)
+        (fun _ _ hins => by simp [execStraightRO, hins]) st
+  | .comment _, hro, _ | .mfma .., hro, _ | .hbmLoad .., hro, _ | .hbmLoadToLds .., hro, _
+  | .hbmStore .., hro, _ | .globalStore .., hro, _ | .ldsWrite .., hro, _
+  | .waitVm _, hro, _ | .waitLgkm _, hro, _ | .waitBoth .., hro, _ | .waitVs _, hro, _
+  | .barrier, hro, _ | .ifScalar .., hro, _ | .predSplit .., hro, _
+  | .forRange .., hro, _ | .pingPong .., hro, _ | .ctaGrid .., hro, _ | .call .., hro, _ => by
+      simp [IsStraightRO] at hro
+
+/-- `emitScalarMulConst` on one wave: `s[dst] = s[src] * imm` for ANY constant `imm`; only
+`s[dst]`, `s38`, `s39` change. -/
+theorem emitScalarMulConst_bvWP_any {W : Nat} (dst src imm : Nat) (st₀ : BvWaveState W)
+    (hsrc38 : src ≠ 38) (hsrc39 : src ≠ 39) :
+    BvGStmtWP (emitScalarMulConst dst src imm) st₀ (fun stF =>
+      stF.hbm = st₀.hbm ∧ stF.lds = st₀.lds ∧ stF.kernarg = st₀.kernarg ∧ stF.vgprs = st₀.vgprs ∧
+      stF.sgprs dst = st₀.sgprs src * BitVec.ofNat 32 imm ∧
+      (∀ s, s ≠ dst → s ≠ 38 → s ≠ 39 → stF.sgprs s = st₀.sgprs s)) := by
+  refine .mono (bvGStmtWP_lift_ro (emitScalarMulConst_straightRO dst src imm) st₀) ?_
+  rintro _ rfl
+  obtain ⟨e1, e2, e3, e4, e5, e6⟩ := exec_scalarMulConst st₀ dst src imm hsrc38 hsrc39
+  exact ⟨e4, e5, e6, e3, e1, e2⟩
+
+/-- `emitScalarMulConst` on every wave of a workgroup (read-only straight-line code). -/
+theorem emitScalarMulConst_wgWP_any {NW W : Nat} (dst src imm : Nat) (st : BvWorkgroupState NW W)
+    (hsrc38 : src ≠ 38) (hsrc39 : src ≠ 39) :
+    BvWgGStmtWP (emitScalarMulConst dst src imm) st (fun stF =>
+      stF.hbm = st.hbm ∧ stF.lds = st.lds ∧ stF.kernarg = st.kernarg ∧
+      ∀ w : Fin NW, (stF.waves w).vgprs = (st.waves w).vgprs ∧
+        (stF.waves w).sgprs dst = (st.waves w).sgprs src * BitVec.ofNat 32 imm ∧
+        (∀ s, s ≠ dst → s ≠ 38 → s ≠ 39 → (stF.waves w).sgprs s = (st.waves w).sgprs s)) := by
+  refine .mono (bvWgGStmtWP_lift_ro (emitScalarMulConst_straightRO dst src imm) st) ?_
+  rintro _ rfl
+  refine ⟨rfl, rfl, rfl, fun w => ?_⟩
+  obtain ⟨e1, e2, e3, _⟩ := exec_scalarMulConst (waveView st w) dst src imm hsrc38 hsrc39
+  exact ⟨e3, e1, e2⟩
 
 theorem bvWgGStmtWP_waitOnly {NW W : Nat} {w : GStmt} (hw : isWaitOnlyStmt w = true)
     (st : BvWorkgroupState NW W) {Q : BvWorkgroupState NW W → Prop} (hq : Q st) :
@@ -1951,9 +2096,6 @@ lemma abi_init_wave_prologue {W : Nat} (hk : HKernel)
 private lemma emitGlobalTileAddr_bvStep {W : Nat} (hk : HKernel)
     (u32s : Nat → BitVec 32)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
-    (hPow2 : isPow2Bool hk.ctaThreads = true)
-    (hStgEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
-    (hStgLt : Nat.log2 hk.ctaThreads < 16)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (baseIdx : Nat) (wgX : Nat)
     (bv : BvWaveState W)
@@ -1973,81 +2115,52 @@ private lemma emitGlobalTileAddr_bvStep {W : Nat} (hk : HKernel)
           ((2#32).toNat &&& 31)) →
       Q bv') :
     BvGStmtWP (emitGlobalTileAddr hk.tensors hk.ctaThreads tid .b32 []) bv Q := by
-  unfold emitGlobalTileAddr emitLoopOffsets emitScalarMulConst
+  unfold emitGlobalTileAddr emitLoopOffsets
   have hsh : tensorByteShift hk.tensors tid .b32 = 2 := tensorByteShift_eq_two hElem4 hTid
   rw [hsh]
-  have hAnd := nat_and_31_of_lt16 hStgLt
   have h2ne0 : ((2 : Nat) == 0) = false := by decide
-  by_cases hCta1 : hk.ctaThreads == 1
-  · have hCtaEq1 : hk.ctaThreads = 1 := beq_iff_eq.mp hCta1
-    simp only [hCta1, ↓reduceIte, Bool.false_eq_true, h2ne0]
-    refine .seq _ _ (.atomic bv rfl rfl rfl) ?_
-    intro st1 hst1; subst hst1
-    refine .seq _ _ (.skip _ rfl) ?_
-    intro st2 hst2; subst hst2
-    refine .seq _ _ (.atomic _ rfl rfl rfl) ?_
-    intro st3 hst3; subst hst3
-    apply BvGStmtWP.atomic _ rfl rfl
-    apply hQ
-    · rfl
-    · rfl
-    · rfl
-    · simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : 2 ≠ 36)]
-    · intro s hs; simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : s ≠ 36)]
-    · intro j hj; simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : 20 + j ≠ 36), hU32s j hj]
-    · intro l
-      simp [execBvInstr, bvWriteSpanDwords_vgpr1,
-        bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 2),
-        bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 4)]
-    · intro l r hr
-      simp [execBvInstr, bvWriteSpanDwords_vgpr1,
-        bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 2),
-        bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 4)]
-    · intro l
-      have h2 : (BitVec.ofNat 32 2).toNat &&& 31 = (2#32).toNat % 32 := by decide
-      simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
-      simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.s, GRegSpan.v,
-        List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-        bvSetLaneReg_same, bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 4), bvSetIdx_same,
-        hWg, hLane l, hCtaEq1, Nat.mul_one, bv32_add_ofNat, h2, Nat.add_zero]
-  · simp only [hCta1, Bool.false_eq_true, ↓reduceIte, hPow2, h2ne0]
-    refine .seq _ _ (.atomic bv rfl rfl rfl) ?_
-    intro st1 hst1; subst hst1
-    refine .seq _ _ (.skip _ rfl) ?_
-    intro st2 hst2; subst hst2
-    refine .seq _ _ (.atomic _ rfl rfl rfl) ?_
-    intro st3 hst3; subst hst3
-    apply BvGStmtWP.atomic _ rfl rfl
-    apply hQ
-    · rfl
-    · rfl
-    · rfl
-    · simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : 2 ≠ 36)]
-    · intro s hs; simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : s ≠ 36)]
-    · intro j hj; simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : 20 + j ≠ 36), hU32s j hj]
-    · intro l
-      simp [execBvInstr, bvWriteSpanDwords_vgpr1,
-        bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 2),
-        bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 4)]
-    · intro l r hr
-      simp [execBvInstr, bvWriteSpanDwords_vgpr1,
-        bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 2),
-        bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 4)]
-    · intro l
-      have h2 : (BitVec.ofNat 32 2).toNat &&& 31 = (2#32).toNat % 32 := by decide
-      simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
-      simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.s, GRegSpan.v,
-        List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-        bvSetLaneReg_same, bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 4), bvSetIdx_same,
-        hWg, hLane l, hAnd, bv32_ofNat_shl, bv32_add_ofNat, ← hStgEq, h2, Nat.add_zero]
+  simp only [h2ne0, Bool.false_eq_true, ↓reduceIte]
+  refine .seq _ _ (emitScalarMulConst_bvWP_any 36 2 hk.ctaThreads bv (by decide) (by decide)) ?_
+  rintro st1 ⟨h1h, h1l, h1k, h1v, h1s36, h1s⟩
+  have hS36 : st1.sgprs 36 = BitVec.ofNat 32 (wgX * hk.ctaThreads) := by
+    rw [h1s36, hWg, ← BitVec.ofNat_mul]
+  refine .seq _ _ (.skip _ rfl) ?_
+  intro st2 hst2; subst hst2
+  refine .seq _ _ (.atomic _ rfl rfl rfl) ?_
+  intro st3 hst3; subst hst3
+  apply BvGStmtWP.atomic _ rfl rfl
+  apply hQ
+  · simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1h]
+  · simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1l]
+  · simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1k]
+  · simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1s 2 (by decide) (by decide) (by decide)]
+  · intro s hs
+    simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1s s (by omega) (by omega) (by omega)]
+  · intro j hj
+    have h20 : 20 + j < 36 := by omega
+    simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1s (20 + j) (by omega) (by omega) (by omega),
+      hU32s j hj]
+  · intro l
+    simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1v,
+      bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 2),
+      bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 4)]
+  · intro l r hr
+    simp [execBvInstr, bvWriteSpanDwords_vgpr1, h1v,
+      bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 2),
+      bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 4)]
+  · intro l
+    have h2 : (BitVec.ofNat 32 2).toNat &&& 31 = (2#32).toNat % 32 := by decide
+    simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
+    simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.s, GRegSpan.v,
+      List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+      bvSetLaneReg_same, bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 4), hS36, h1v,
+      hLane l, bv32_add_ofNat, h2, Nat.add_zero]
 
 private lemma emitGlobalTileAddr_bvWP (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
-    (_hCtaPos : 0 < hk.ctaThreads) (hPow2 : isPow2Bool hk.ctaThreads = true)
-    (hStgEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
-    (hStgLt : Nat.log2 hk.ctaThreads < 16)
+    (_hCtaPos : 0 < hk.ctaThreads)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (hst : HWaveState hk.ctaThreads) (bv : BvWaveState hk.ctaThreads)
     (hMatch : HWaveMatchesBv hk hk.ctaThreads ptrs u32s hst bv)
@@ -2056,7 +2169,7 @@ private lemma emitGlobalTileAddr_bvWP (hk : HKernel)
       HWaveMatchesBv hk hk.ctaThreads ptrs u32s hst bv' ∧
       (∀ l : Fin hk.ctaThreads, (bv'.vgprs l 2).zeroExtend 64 =
         BitVec.ofNat 64 (4 * (hst.wgX * hk.ctaThreads + l.val)))) := by
-  apply emitGlobalTileAddr_bvStep hk u32s hElem4 hPow2 hStgEq hStgLt tid hTid 0 hst.wgX
+  apply emitGlobalTileAddr_bvStep hk u32s hElem4 tid hTid 0 hst.wgX
     bv hMatch.wg_eq hMatch.u32s_eq hU32Len (fun l => by simpa using hMatch.lane_eq l)
   intro bv' hbm hlds hka hwg hlt20 hu32 hlane htregs hv2
   refine ⟨?_, ?_⟩
@@ -2724,27 +2837,15 @@ private lemma emitScalarLt_bvWP {W : Nat} (tag : String) (dst sA sB sIter sTmp :
     · exact ⟨rfl, rfl, rfl, rfl, by simp [hstInit_dst, hLt], hstInit_rest⟩
 
 private lemma emitScalarMulConst_cta_bvWP (hk : HKernel) (dst src : Nat)
-    (hPow2 : isPow2Bool hk.ctaThreads = true)
-    (hStgEq : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads) (hStgLt : Nat.log2 hk.ctaThreads < 16)
-    (hne : dst ≠ src) (bv₀ : BvWaveState hk.ctaThreads) (wgX : Nat)
+    (hsrc38 : src ≠ 38) (hsrc39 : src ≠ 39) (bv₀ : BvWaveState hk.ctaThreads) (wgX : Nat)
     (hSrc : bv₀.sgprs src = BitVec.ofNat 32 wgX) :
     BvGStmtWP (emitScalarMulConst dst src hk.ctaThreads) bv₀ (fun bv =>
       bv.hbm = bv₀.hbm ∧ bv.lds = bv₀.lds ∧ bv.kernarg = bv₀.kernarg ∧ bv.vgprs = bv₀.vgprs ∧
       bv.sgprs dst = BitVec.ofNat 32 (wgX * hk.ctaThreads) ∧
-      (∀ r, r ≠ dst → bv.sgprs r = bv₀.sgprs r)) := by
-  unfold emitScalarMulConst
-  by_cases h1 : hk.ctaThreads == 1
-  · have heq1 : hk.ctaThreads = 1 := beq_iff_eq.mp h1
-    simp only [h1, ↓reduceIte]
-    apply BvGStmtWP.atomic bv₀ rfl rfl
-    exact ⟨rfl, rfl, rfl, rfl,
-      by simp [execBvInstr, bvSetIdx_same, hSrc, heq1, Nat.mul_one],
-      fun r hr => by simp [execBvInstr, bvSetIdx_of_ne _ _ hr]⟩
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte, hPow2]
-    apply BvGStmtWP.atomic bv₀ rfl rfl
-    refine ⟨rfl, rfl, rfl, rfl, ?_, fun r hr => by simp [execBvInstr, bvSetIdx_of_ne _ _ hr]⟩
-    have hAnd := nat_and_31_of_lt16 hStgLt
-    simp only [execBvInstr, bvSetIdx_same, hSrc, hAnd, bv32_ofNat_shl, ← hStgEq]
+      (∀ r, r ≠ dst → r ≠ 38 → r ≠ 39 → bv.sgprs r = bv₀.sgprs r)) := by
+  refine .mono (emitScalarMulConst_bvWP_any dst src hk.ctaThreads bv₀ hsrc38 hsrc39) ?_
+  rintro bv ⟨h1, h2, h3, h4, h5, h6⟩
+  exact ⟨h1, h2, h3, h4, by rw [h5, hSrc, ← BitVec.ofNat_mul], h6⟩
 
 omit [OpLean.Lang.HwFp] in
 private lemma bvAdd_lt_eq_nat (a b : BitVec 32) : (a < b) ↔ a.toNat < b.toNat :=
@@ -2902,12 +3003,12 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
   have hWgLt32 : st.wgX * hk.ctaThreads < 2 ^ 32 := by omega
   have h4CtaLt : 4 * hk.ctaThreads < 2 ^ 32 := by omega
   have hCtaLt32 : hk.ctaThreads < 2 ^ 32 := by omega
-  have hBase := emitScalarMulConst_cta_bvWP hk 80 2 hPow2Cta hStgEqCta hStgLtCta
-    (by omega) bv₀ st.wgX hMatch.wg_eq
+  have hBase := emitScalarMulConst_cta_bvWP hk 80 2 (by decide) (by decide)
+    bv₀ st.wgX hMatch.wg_eq
   refine .seq _ _ hBase ?_
   intro bv1 ⟨hb1, hl1, hk1, hv1, hs80_1, hrest1⟩
   have hLenS : bv1.sgprs (20 + lenParamId % 16) = u32s lenParamId := by
-    rw [hrest1 _ (by omega), Nat.mod_eq_of_lt (lt_of_lt_of_le hLen hU32Len), hMatch.u32s_eq lenParamId hLen]
+    rw [hrest1 _ (by omega) (by omega) (by omega), Nat.mod_eq_of_lt (lt_of_lt_of_le hLen hU32Len), hMatch.u32s_eq lenParamId hLen]
   have hHasTail := emitScalarLt_bvWP "tail_has" 83 80 (20 + lenParamId % 16) 81 82
     (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
     (by omega) (by omega) (by omega) (by omega) bv1
@@ -2917,8 +3018,9 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
     rw [hrest2 80 (by omega) (by omega) (by omega), hs80_1]
   have hLen_2 : bv2.sgprs (20 + lenParamId % 16) = u32s lenParamId := by
     rw [hrest2 _ (by omega) (by omega) (by omega), hLenS]
-  have hPresMatch2 : ∀ r, r ≠ 80 → r ≠ 81 → r ≠ 82 → r ≠ 83 → bv2.sgprs r = bv₀.sgprs r := fun r h0 h1 h2 h3 => by
-    rw [hrest2 r h3 h1 h2, hrest1 r h0]
+  have hPresMatch2 : ∀ r, r ≠ 80 → r ≠ 81 → r ≠ 82 → r ≠ 83 → r ≠ 38 → r ≠ 39 →
+      bv2.sgprs r = bv₀.sgprs r := fun r h0 h1 h2 h3 h38 h39 => by
+    rw [hrest2 r h3 h1 h2, hrest1 r h0 h38 h39]
   set N := (st.u32s lenParamId).toNat
   have hNlt32 : N < 2 ^ 32 := BitVec.isLt (st.u32s lenParamId)
   have hNEq : u32s lenParamId = BitVec.ofNat 32 N := by
@@ -2970,12 +3072,12 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
     have hPresMatch5 : ∀ s, s < 20 → bv5.sgprs s = bv₀.sgprs s := fun s hs => by
       rw [hrest5 s (by omega) (by omega) (by omega)]
       simp [execBvInstr, bv2T, bvSetIdx_of_ne _ _ (by omega : s ≠ 81), bvSetIdx_of_ne _ _ (by omega : s ≠ 82),
-        hPresMatch2 s (by omega) (by omega) (by omega) (by omega)]
+        hPresMatch2 s (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
     have hU32_5 : ∀ j, j < hk.u32Params.length → bv5.sgprs (20 + j) = u32s j := fun j hj => by
       rw [hrest5 _ (by omega) (by omega) (by omega)]
       simp [execBvInstr, bv2T, bvSetIdx_of_ne _ _ (by omega : 20 + j ≠ 81),
         bvSetIdx_of_ne _ _ (by omega : 20 + j ≠ 82),
-        hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega), hMatch.u32s_eq j hj]
+        hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega), hMatch.u32s_eq j hj]
     have hLen_5 : bv5.sgprs (20 + lenParamId % 16) = u32s lenParamId := by
       rw [Nat.mod_eq_of_lt (lt_of_lt_of_le hLen hU32Len)]; exact hU32_5 lenParamId hLen
     by_cases hRemLt : rem < hk.ctaThreads
@@ -3354,8 +3456,8 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
           tregs_eq := fun l r hr => by simp only [bv5F, hv5, execBvInstr, bv2T, hv2, hv1]; exact hMatch.tregs_eq l r hr
           ptrs_st := hMatch.ptrs_st
           u32s_st := hMatch.u32s_st }
-      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos hPow2Cta
-        hStgEqCta hStgLtCta tid hTid st bv5F hMatch5F hBound
+      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos
+        tid hTid st bv5F hMatch5F hBound
       refine .seq _ _ hAddr ?_
       intro bv6 ⟨hm6, hv2_6⟩
       rw [hDstEq]
@@ -3398,18 +3500,18 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
     refine
       { hbm_eq := by simp [execBvInstr, bvWriteSpanDwords_vgpr1, hb2, hb1, hMatch.hbm_eq]
         lds_eq := by simp [execBvInstr, bvWriteSpanDwords_vgpr1, hTailLdsEq]
-        wg_eq := by simp [execBvInstr, bvWriteSpanDwords_vgpr1, hPresMatch2 2 (by omega) (by omega) (by omega) (by omega), hMatch.wg_eq]
+        wg_eq := by simp [execBvInstr, bvWriteSpanDwords_vgpr1, hPresMatch2 2 (by omega) (by omega) (by omega) (by omega) (by omega) (by omega), hMatch.wg_eq]
         ptrs_eq := fun idx hidx => by
           have hi8 := Nat.lt_of_lt_of_le hidx hPtrLen
           obtain ⟨hlo, hhi⟩ := physPtrSaddr_lt20 hi8
           simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
-          rw [hPresMatch2 (physPtrSaddr idx) (by omega) (by omega) (by omega) (by omega),
-            hPresMatch2 (physPtrSaddr idx + 1) (by omega) (by omega) (by omega) (by omega)]
+          rw [hPresMatch2 (physPtrSaddr idx) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega),
+            hPresMatch2 (physPtrSaddr idx + 1) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
           exact hMatch.ptrs_eq idx hidx
         u32s_eq := fun j hj => by
           have hj16 : 20 + j < 36 := by omega
           simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
-          rw [hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega)]
+          rw [hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
           exact hMatch.u32s_eq j hj
         lane_eq := fun l => by
           simp only [execBvInstr, bvWriteSpanDwords_vgpr1]
@@ -3456,12 +3558,12 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
       hElemAddr64 (st.ptrs tid) st.wgX hk.ctaThreads 0 l₁.val =
       hElemAddr64 (st.ptrs tid) st.wgX hk.ctaThreads 0 l₂.val → l₁ = l₂ :=
     fun l₁ l₂ hEq => Fin.ext (bv32_eq_of_add64 (st.ptrs tid) l₁.isLt l₂.isLt hBound hEq)
-  have hBase := emitScalarMulConst_cta_bvWP hk 80 2 hPow2Cta hStgEqCta hStgLtCta
-    (by omega) bv₀ st.wgX hMatch.wg_eq
+  have hBase := emitScalarMulConst_cta_bvWP hk 80 2 (by decide) (by decide)
+    bv₀ st.wgX hMatch.wg_eq
   refine .seq _ _ hBase ?_
   intro bv1 ⟨hb1, hl1, hk1, hv1, hs80_1, hrest1⟩
   have hLenS : bv1.sgprs (20 + lenParamId % 16) = u32s lenParamId := by
-    rw [hrest1 _ (by omega), Nat.mod_eq_of_lt (lt_of_lt_of_le hLen hU32Len), hMatch.u32s_eq lenParamId hLen]
+    rw [hrest1 _ (by omega) (by omega) (by omega), Nat.mod_eq_of_lt (lt_of_lt_of_le hLen hU32Len), hMatch.u32s_eq lenParamId hLen]
   have hHasTail := emitScalarLt_bvWP "tail_store_has" 83 80 (20 + lenParamId % 16) 81 82
     (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
     (by omega) (by omega) (by omega) (by omega) bv1
@@ -3471,8 +3573,9 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
     rw [hrest2 80 (by omega) (by omega) (by omega), hs80_1]
   have hLen_2 : bv2.sgprs (20 + lenParamId % 16) = u32s lenParamId := by
     rw [hrest2 _ (by omega) (by omega) (by omega), hLenS]
-  have hPresMatch2 : ∀ r, r ≠ 80 → r ≠ 81 → r ≠ 82 → r ≠ 83 → bv2.sgprs r = bv₀.sgprs r := fun r h0 h1 h2 h3 => by
-    rw [hrest2 r h3 h1 h2, hrest1 r h0]
+  have hPresMatch2 : ∀ r, r ≠ 80 → r ≠ 81 → r ≠ 82 → r ≠ 83 → r ≠ 38 → r ≠ 39 →
+      bv2.sgprs r = bv₀.sgprs r := fun r h0 h1 h2 h3 h38 h39 => by
+    rw [hrest2 r h3 h1 h2, hrest1 r h0 h38 h39]
   set N := (st.u32s lenParamId).toNat
   have hNlt32 : N < 2 ^ 32 := BitVec.isLt (st.u32s lenParamId)
   have hNEq : u32s lenParamId = BitVec.ofNat 32 N := by
@@ -3524,12 +3627,12 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
     have hPresMatch5 : ∀ s, s < 20 → bv5.sgprs s = bv₀.sgprs s := fun s hs => by
       rw [hrest5 s (by omega) (by omega) (by omega)]
       simp [execBvInstr, bv2T, bvSetIdx_of_ne _ _ (by omega : s ≠ 81), bvSetIdx_of_ne _ _ (by omega : s ≠ 82),
-        hPresMatch2 s (by omega) (by omega) (by omega) (by omega)]
+        hPresMatch2 s (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
     have hU32_5 : ∀ j, j < hk.u32Params.length → bv5.sgprs (20 + j) = u32s j := fun j hj => by
       rw [hrest5 _ (by omega) (by omega) (by omega)]
       simp [execBvInstr, bv2T, bvSetIdx_of_ne _ _ (by omega : 20 + j ≠ 81),
         bvSetIdx_of_ne _ _ (by omega : 20 + j ≠ 82),
-        hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega), hMatch.u32s_eq j hj]
+        hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega), hMatch.u32s_eq j hj]
     have hLen_5 : bv5.sgprs (20 + lenParamId % 16) = u32s lenParamId := by
       rw [Nat.mod_eq_of_lt (lt_of_lt_of_le hLen hU32Len)]; exact hU32_5 lenParamId hLen
     by_cases hRemLt : rem < hk.ctaThreads
@@ -3844,8 +3947,8 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
           tregs_eq := fun l r hr => by simp only [bv5F, hv5, execBvInstr, bv2T, hv2, hv1]; exact hMatch.tregs_eq l r hr
           ptrs_st := hMatch.ptrs_st
           u32s_st := hMatch.u32s_st }
-      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos hPow2Cta
-        hStgEqCta hStgLtCta tid hTid st bv5F hMatch5F hBound
+      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos
+        tid hTid st bv5F hMatch5F hBound
       refine .seq _ _ hAddr ?_
       intro bv6 ⟨hm6, hv2_6⟩
       rw [hSrcEq]
@@ -3915,16 +4018,16 @@ private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) 
     exact
       { hbm_eq := hTailHbmEq
         lds_eq := hTailLdsEq
-        wg_eq := by rw [hPresMatch2 2 (by omega) (by omega) (by omega) (by omega)]; exact hMatch.wg_eq
+        wg_eq := by rw [hPresMatch2 2 (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]; exact hMatch.wg_eq
         ptrs_eq := fun idx hidx => by
           have hi8 := Nat.lt_of_lt_of_le hidx hPtrLen
           obtain ⟨hlo, hhi⟩ := physPtrSaddr_lt20 hi8
-          rw [hPresMatch2 (physPtrSaddr idx) (by omega) (by omega) (by omega) (by omega),
-            hPresMatch2 (physPtrSaddr idx + 1) (by omega) (by omega) (by omega) (by omega)]
+          rw [hPresMatch2 (physPtrSaddr idx) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega),
+            hPresMatch2 (physPtrSaddr idx + 1) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
           exact hMatch.ptrs_eq idx hidx
         u32s_eq := fun j hj => by
           have hj16 : 20 + j < 36 := by omega
-          rw [hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega)]
+          rw [hPresMatch2 (20 + j) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
           exact hMatch.u32s_eq j hj
         lane_eq := fun l => by rw [hv2, hv1]; exact hMatch.lane_eq l
         tregs_eq := fun l r hr => by rw [hv2, hv1]; exact hMatch.tregs_eq l r hr
@@ -3992,8 +4095,8 @@ lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
   | loadTile dst tid elems tx st =>
       simp only [HStmt.wfRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hsWf
       rcases hsWf with ⟨⟨⟨hdstAcc, hdst40⟩, hTid⟩, _⟩
-      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos hPow2Cta
-        hStgEqCta hStgLtCta tid hTid st bv₀ hMatch hBound
+      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos
+        tid hTid st bv₀ hMatch hBound
       refine .seq _ _ hAddr ?_
       intro bv1 ⟨hm1, hv2⟩
       have hRegEq : { physTileReg hk.arch dst with count := GWidth.b32.dwords } =
@@ -4033,8 +4136,8 @@ lemma lowerHStmtRawAux_refines_bvGStmtWP (hk : HKernel)
   | storeTile src tid elems tx st =>
       simp only [HStmt.wfRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hsWf
       rcases hsWf with ⟨⟨⟨hsrcAcc, hsrc40⟩, hTid⟩, _⟩
-      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos hPow2Cta
-        hStgEqCta hStgLtCta tid hTid st bv₀ hMatch hBound
+      have hAddr := emitGlobalTileAddr_bvWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos
+        tid hTid st bv₀ hMatch hBound
       refine .seq _ _ hAddr ?_
       intro bv1 ⟨hm1, hv2⟩
       apply BvGStmtWP.atomic bv1 rfl rfl
@@ -4391,9 +4494,7 @@ private lemma emitGlobalTileAddr_wgWP {NW W : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
     (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
-    (hCtaPos : 0 < hk.ctaThreads) (hPow2 : isPow2Bool hk.ctaThreads = true)
-    (hStgEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
-    (hStgLt : Nat.log2 hk.ctaThreads < 16)
+    (hCtaPos : 0 < hk.ctaThreads)
     (hCtaEq : hk.ctaThreads = NW * W)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (hst : HWgState NW W) (bv : BvWorkgroupState NW W)
@@ -4406,7 +4507,6 @@ private lemma emitGlobalTileAddr_wgWP {NW W : Nat} (hk : HKernel)
   unfold emitGlobalTileAddr emitLoopOffsets
   have hsh : tensorByteShift hk.tensors tid .b32 = 2 := tensorByteShift_eq_two hElem4 hTid
   rw [hsh]
-  have hAnd := nat_and_31_of_lt16 hStgLt
   have h2ne0 : ((2 : Nat) == 0) = false := by decide
   simp only [h2ne0, Bool.false_eq_true, ↓reduceIte]
   have hStepCta : BvWgGStmtWP (emitScalarMulConst 36 2 hk.ctaThreads) bv (fun st1 =>
@@ -4414,24 +4514,11 @@ private lemma emitGlobalTileAddr_wgWP {NW W : Nat} (hk : HKernel)
       (∀ w : Fin NW, ∀ s, s < 36 → (st1.waves w).sgprs s = (bv.waves w).sgprs s) ∧
       (∀ w : Fin NW, (st1.waves w).vgprs = (bv.waves w).vgprs) ∧
       (∀ w : Fin NW, (st1.waves w).sgprs 36 = BitVec.ofNat 32 (hst.wgX * (NW * W)))) := by
-    unfold emitScalarMulConst
-    by_cases hCta1 : hk.ctaThreads == 1
-    · have hCtaEq1 : hk.ctaThreads = 1 := beq_iff_eq.mp hCta1
-      have hNW1 : NW * W = 1 := hCtaEq.symm.trans hCtaEq1
-      simp only [hCta1, ↓reduceIte]
-      refine .mono (wg_atomic_ro rfl rfl (fun _ => ⟨rfl, rfl⟩) bv) ?_
-      intro st1 hst1; subst hst1
-      refine ⟨rfl, rfl, rfl, ?_, fun _ => rfl, ?_⟩
-      · intro w s hs; simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : s ≠ 36)]
-      · intro w; simp [execBvInstr, hMatch.wg_eq w, hNW1]
-    · simp only [hCta1, Bool.false_eq_true, ↓reduceIte, hPow2]
-      refine .mono (wg_atomic_ro rfl rfl (fun _ => ⟨rfl, rfl⟩) bv) ?_
-      intro st1 hst1; subst hst1
-      refine ⟨rfl, rfl, rfl, ?_, fun _ => rfl, ?_⟩
-      · intro w s hs; simp [execBvInstr, bvSetIdx_of_ne _ _ (by omega : s ≠ 36)]
-      · intro w
-        simp only [waveView, privOfWaveState, execBvInstr, bvSetIdx_same, hMatch.wg_eq w]
-        rw [bv32_ofNat_shl, ← hCtaEq, hAnd, ← hStgEq, hCtaEq]
+    refine .mono (emitScalarMulConst_wgWP_any 36 2 hk.ctaThreads bv (by decide) (by decide)) ?_
+    rintro st1 ⟨h1, h2, h3, h4⟩
+    refine ⟨h1, h2, h3, fun w s hs => (h4 w).2.2 s (by omega) (by omega) (by omega),
+      fun w => (h4 w).1, fun w => ?_⟩
+    rw [(h4 w).2.1, hMatch.wg_eq w, hCtaEq, ← BitVec.ofNat_mul]
   refine .seq _ _ hStepCta ?_
   intro st1 ⟨h1_hbm, h1_lds, h1_ka, h1_s, h1_v, h1_s36⟩
   refine .seq _ _ (.skip st1 rfl) ?_
@@ -5157,8 +5244,8 @@ lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
   | loadTile dst tid elems tx st hQ =>
       simp only [HStmt.wfRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hsWf
       rcases hsWf with ⟨⟨⟨hdstAcc, hdst40⟩, hTid⟩, _⟩
-      have hAddr := emitGlobalTileAddr_wgWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos hPow2Cta
-        hStgEqCta hStgLtCta hCtaEq tid hTid st bv₀ hMatch hBound
+      have hAddr := emitGlobalTileAddr_wgWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos
+        hCtaEq tid hTid st bv₀ hMatch hBound
       refine .seq _ _ hAddr ?_
       intro bv1 ⟨hm1, hv2⟩
       have hRegEq : { physTileReg hk.arch dst with count := GWidth.b32.dwords } =
@@ -5202,8 +5289,8 @@ lemma lowerHStmtRawAux_refines_bvWgGStmtWP {NW W : Nat} (hk : HKernel)
   | storeTile src tid elems tx st hQ =>
       simp only [HStmt.wfRef, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hsWf
       rcases hsWf with ⟨⟨⟨hsrcAcc, hsrc40⟩, hTid⟩, _⟩
-      have hAddr := emitGlobalTileAddr_wgWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos hPow2Cta
-        hStgEqCta hStgLtCta hCtaEq tid hTid st bv₀ hMatch hBound
+      have hAddr := emitGlobalTileAddr_wgWP hk ptrs u32s hPtrLen hU32Len hElem4 hCtaPos
+        hCtaEq tid hTid st bv₀ hMatch hBound
       refine .seq _ _ hAddr ?_
       intro bv1 ⟨hm1, hv2⟩
       have hRegEq : { physTileReg hk.arch src with count := GWidth.b32.dwords } =

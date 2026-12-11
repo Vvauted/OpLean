@@ -1096,61 +1096,6 @@ lemma abi_init_matrix_prologue (hk : HKernel)
 
 -- ---- Single-instruction matrix op refinement helpers ----
 
-omit [OpLean.Lang.HwFp] in
-private lemma pow2_log2_le64 :
-    ∀ n : Fin 65, isPow2Bool n.val = true → 2 ^ (Nat.log2 n.val &&& 31) = n.val := by
-  decide
-
-private lemma emitScalarMulConst_bvWP (dst src imm : Nat) (st₀ : BvWaveState 32)
-    (hImm : imm ≤ 64) (hdst : dst < 40) (hsrc : src ≠ dst) (hsrc39 : src ≠ 39) :
-    BvGStmtWP (emitScalarMulConst dst src imm) st₀
-      (fun stF =>
-        stF.hbm = st₀.hbm ∧ stF.lds = st₀.lds ∧ stF.kernarg = st₀.kernarg ∧
-        stF.vgprs = st₀.vgprs ∧
-        stF.sgprs dst = st₀.sgprs src * BitVec.ofNat 32 imm ∧
-        (∀ s, s ≠ dst → s ≠ 39 → stF.sgprs s = st₀.sgprs s)) := by
-  unfold emitScalarMulConst
-  by_cases h1 : (imm == 1) = true
-  · simp only [h1, ↓reduceIte]
-    have him1 : imm = 1 := by simpa using h1
-    subst him1
-    refine .atomic st₀ rfl rfl ?_
-    dsimp only [execBvInstr]
-    refine ⟨rfl, rfl, rfl, rfl, ?_, fun s hs _ => bvSetIdx_of_ne _ _ hs⟩
-    rw [bvSetIdx_same, show BitVec.ofNat 32 1 = 1#32 from rfl, BitVec.mul_one]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases hp : isPow2Bool imm = true
-    · simp only [hp, ↓reduceIte]
-      refine .atomic st₀ rfl rfl ?_
-      dsimp only [execBvInstr]
-      have hPowEq : 2 ^ (Nat.log2 imm &&& 31) = imm := pow2_log2_le64 ⟨imm, by omega⟩ hp
-      refine ⟨rfl, rfl, rfl, rfl, ?_, fun s hs _ => bvSetIdx_of_ne _ _ hs⟩
-      rw [bvSetIdx_same]
-      apply BitVec.eq_of_toNat_eq
-      simp only [BitVec.toNat_shiftLeft, BitVec.toNat_mul, BitVec.toNat_ofNat,
-        Nat.shiftLeft_eq, hPowEq]
-      rw [Nat.mod_eq_of_lt (by omega : imm < 2 ^ 32), ← Nat.mul_mod_mod]
-    · simp only [hp, Bool.false_eq_true, ↓reduceIte]
-      refine .seq (fun s => s = execBvInstr (.sMovkI32 39 imm) st₀) _
-        (.atomic st₀ rfl rfl rfl) ?_
-      intro st₁ h1
-      subst h1
-      refine .atomic _ rfl rfl ?_
-      dsimp only [execBvInstr]
-      rw [bv_signExtend_ofNat16_lt imm (by omega)]
-      refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
-      · rw [bvSetIdx_same, bvSetIdx_of_ne _ _ hsrc39, bvSetIdx_same]
-      · intro s hs hs39
-        rw [bvSetIdx_of_ne _ _ hs, bvSetIdx_of_ne _ _ hs39]
-
-omit [OpLean.Lang.HwFp] in
-lemma bv_shl_eq_mul_pow (x : BitVec 32) {k : Nat} (hk : k < 32) :
-    x <<< k = x * BitVec.ofNat 32 (2 ^ k) := by
-  apply BitVec.eq_of_toNat_eq
-  have hp : 2 ^ k < 2 ^ 32 := Nat.pow_lt_pow_right (by decide) hk
-  simp [BitVec.toNat_shiftLeft, BitVec.toNat_mul, Nat.shiftLeft_eq, BitVec.toNat_ofNat,
-    Nat.mod_eq_of_lt hp, Nat.mul_mod_mod]
-
 private lemma emitMatrixTileAddr_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
     (u32s : Nat → BitVec 32) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (ldParamId iterId iterScale iterBias : Nat)
@@ -1260,9 +1205,8 @@ private lemma emitMatrixTileAddr_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
       · intro s hs; rw [bvSetIdx_of_ne _ _ (by omega : s ≠ 37), hPres1 s (by omega)]
     · have hscB : (iterScale == 0) = false := beq_false_of_ne hsc
       simp only [hscB, Bool.false_eq_true, ↓reduceIte]
-      have hScLe : iterScale ≤ 64 := by rcases hScale with h0 | ⟨h1, _⟩; exact absurd h0 hsc; exact h1
-      have hMul := emitScalarMulConst_bvWP 37 (physLoopIterSgpr iterId) iterScale bv1
-        (by omega) (by decide) (by omega) (by omega)
+      have hMul := emitScalarMulConst_bvWP_any 37 (physLoopIterSgpr iterId) iterScale bv1
+        (by simp [physLoopIterSgpr]; omega) (by simp [physLoopIterSgpr]; omega)
       refine .seq _ _ hMul ?_
       intro bv1a ⟨hb1a, hl1a, _, hv1a, hs37_1a, hPres1a⟩
       refine .seq (fun b => b = execBvInstr (.sMovkI32 38 (iterBias % 65536)) bv1a) _
@@ -1275,7 +1219,7 @@ private lemma emitMatrixTileAddr_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
       have h4 : 4 &&& 31 = 4 := by decide
       have hBiasM : iterBias % 65536 = iterBias := Nat.mod_eq_of_lt (by omega)
       have hs36_1a : bv1a.sgprs 36 = BitVec.ofNat 32 (16 * wg * ld) := by
-        rw [hPres1a 36 (by decide) (by decide), hs36_1]
+        rw [hPres1a 36 (by decide) (by decide) (by decide), hs36_1]
       have hIterEq : bv1.sgprs (physLoopIterSgpr iterId) =
           BitVec.ofNat 32 (hst.loopIters iterId).toNat := by
         have hNe36 : physLoopIterSgpr iterId ≠ 36 := by simp [physLoopIterSgpr]; omega
@@ -1292,7 +1236,7 @@ private lemma emitMatrixTileAddr_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
         congr 1; simp only [kTile]; ring
       · intro s hs
         simp only [bvSetIdx_of_ne _ _ (by omega : s ≠ 37), bvSetIdx_of_ne _ _ (by omega : s ≠ 38)]
-        rw [hPres1a s (by omega) (by omega), hPres1 s (by omega)]
+        rw [hPres1a s (by omega) (by omega) (by omega), hPres1 s (by omega)]
   refine .seq _ _ hSkcol ?_
   intro bv2 ⟨hb2, hl2, hv2, hs36_2, hs37_2, hPres2⟩
   -- 3. sByte -> s[36] = ofNat 32 (2 * (16 * wg * ld + 16 * kTile))
