@@ -30,6 +30,10 @@ public import OpLean.Tile.ElabCorrect
 public import OpLean.Tile.ElabExamples
 public import OpLean.Tile.ElabGrid
 public import OpLean.Tile.ElabComplete
+public import OpLean.Tile.Compile
+public import OpLean.Tile.GemmCrossCert
+public import OpLean.Tile.CompileExamples
+public import OpLean.Tile.GateComplete
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
