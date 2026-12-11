@@ -6,6 +6,8 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.Tile.GateCfg
+public import OpLean.Tile.GateCross
+public import OpLean.Compiler.IR.TheoremMixX
 
 /-!
 # The typed tile compiler: universal gates are not evaluated (`OpLean.Tile.GateTyped`)
@@ -18,12 +20,16 @@ fragment (`MixFrag`, at least one buffer), elaborates, and evaluates only the **
 * `checkSyncAuto` (scoreboard proof of the synchronised body),
 * `progDefUseOk` (def-use certificate of the compiled program),
 * `phaseRaceCheck` (same-epoch race freedom of the IR body),
-* `wgpOk` and `crossOk` (WGP coherence and cross-barrier in-flight analyses of the compiled CFG),
+* `wgpOk` (WGP-mode coherence side condition of the compiled CFG; linear-time `wgpTailCheck` first),
 * `gfx11EmitCheck` (hazard fixing + encoding of the emitted program).
 
 Gates proved universally and therefore skipped: `MixKernelOk` (`mixKernelOk_of_elab`), layout / ABI /
 realisability / CDNA3 (`GateStruct`), `progInflightWf`, compiled and body control purity, `launchOk`
-(`GateCfg`), and the launch condition `LaunchOkMix` (`launchOkMix_of_elab`).
+(`GateCfg`), the launch condition `LaunchOkMix` (`launchOkMix_of_elab`), and the cross-barrier
+in-flight gate `crossOk`: it is replaced by the structured check `xStructOk`, a theorem for every
+elaborated kernel (`xStructOk_of_elab`, `OpLean.Tile.GateCross`: the waits `insertAutoSync`
+inserts retire every in-flight memory operation before each barrier), consumed by
+`HKernel.compile_sound_mixX` (`inflightCheckX`).
 
 **`Prog.compileT_sound`** (`compile_sound_typed`): for every program with `p.compileT = some vk` —
 no separate typing hypothesis — the per-workgroup end-to-end theorem of `Prog.compile_sound` holds.
@@ -38,10 +44,11 @@ open OpLean.Lang OpLean.AMDGPU OpLean.Language OpLean.High OpLean.Compiler.IR Op
 
 set_option linter.concreteInstances false
 
-/-- The gates still evaluated per program by the typed compiler (besides `checkSyncAuto`). -/
+/-- The gates still evaluated per program by the typed compiler (besides `checkSyncAuto`).
+`crossOk` is not among them (`xStructOk_of_elab`). -/
 def ResidualGates (hk : HKernel) (NW : Nat) : Bool :=
   progDefUseOk (compileKernel (lowerHKernel hk)) && phaseRaceCheck hk NW &&
-    wgpOk (compileKernel (lowerHKernel hk)) && crossOk (compileKernel (lowerHKernel hk)) &&
+    wgpOk (compileKernel (lowerHKernel hk)) &&
     gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk)))
 
 /-- Decidable front-end conditions of the typed compiler. -/
@@ -104,17 +111,28 @@ section Sound
 
 variable [HwFp]
 
+/-- **The in-flight check with the structured cross-barrier proviso, from `wgpOk` alone**: every
+other conjunct of `inflightCheckX` is a theorem for elaborated kernels. -/
+theorem inflightCheckX_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
+    (hF : MixFrag p) (hWg : wgpOk (compileKernel (lowerHKernel hk)) = true) :
+    (lowerHKernel hk).inflightCheckX p.waves 32 = true := by
+  obtain ⟨hwf, hcp, hbp⟩ := inflightStruct_of_elab he hW hF
+  have hNW : 0 < p.waves := by
+    obtain ⟨c, bd, hc, -, -⟩ := elab_inv he; have := (mkCtx_ok hc).waves; omega
+  exact GKernel.inflightCheckX_of hNW hcp hbp hwf hWg (xStructOk_of_elab he) (launchOk_of_elab he)
+
 /-- The machine gates of the compositional theorem for a program accepted by the typed compiler:
-`MixKernelOk` universally, the race gate from `phaseRaceCheck` and the in-flight check assembled
-from its universal conjuncts and the residual `wgpOk` / `crossOk`. -/
+`MixKernelOk` universally, the race gate from `phaseRaceCheck` and the in-flight check
+`inflightCheckX` assembled from its universal conjuncts (including the cross-barrier proviso,
+`xStructOk_of_elab`) and the residual `wgpOk`. -/
 theorem gatesMix_of_compileT {p : Prog} {vk : VerifiedKernel} (h : p.compileT = some vk) :
-    ∃ hk, p.elab = some hk ∧ vk.kernel = lowerHKernel hk ∧ GatesMix hk p.waves := by
+    ∃ hk, p.elab = some hk ∧ vk.kernel = lowerHKernel hk ∧ GatesMixX hk p.waves := by
   obtain ⟨hF, hk, he, hvk, hR⟩ := Prog.compileT_inv h
   have hW : WellTyped p := (Prog.typeCheck_iff p).1 hF.1
   simp only [ResidualGates, Bool.and_eq_true] at hR
-  obtain ⟨⟨⟨⟨hD, hP⟩, hWg⟩, hX⟩, -⟩ := hR
-  refine ⟨hk, he, hvk, mixKernelOk_of_elab he hW hF.2.1, hD, Or.inr (Or.inr ⟨hP, ?_⟩)⟩
-  exact inflightCheck_of_elab he hW hF.2.1 hWg hX
+  obtain ⟨⟨⟨hD, hP⟩, hWg⟩, -⟩ := hR
+  exact ⟨hk, he, hvk, mixKernelOk_of_elab he hW hF.2.1, hD, hP,
+    inflightCheckX_of_elab he hW hF.2.1 hWg⟩
 
 /-- **End-to-end theorem of the typed compiler (per workgroup)** — `compile_sound_typed`: no
 typing hypothesis (the compiler type-checks), the universal gates are theorems. -/
@@ -143,7 +161,7 @@ theorem Prog.compileT_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compileT = 
   rw [hn]
   intro stLaunch hLaunch hG hLo hPost
   exact InflightSound.mono hPost
-    (HKernel.compile_sound_mix hk n vk noteBytes hvk hG K hLo stLaunch hLaunch)
+    (HKernel.compile_sound_mixX hk n vk noteBytes hvk hG K hLo stLaunch hLaunch)
 
 end Sound
 
