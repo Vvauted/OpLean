@@ -1,107 +1,118 @@
 # OpLean
 
-**A Lean 4 verified GPU compiler and static verifier — from high-level tensor algorithms down to executable AMD & NVIDIA machine code.**
+OpLean is a compiler from tile programs to AMD GPU machine code, written in Lean 4, together with proofs that the generated binaries are correct.
 
-OpLean brings mathematical correctness, performance modeling, and hardware-level verification of GPU kernels into a single proof assistant. Every proof across the stack is checked directly by Lean 4's kernel with **zero `sorry`**, **zero `native_decide`**, and **zero external SMT solvers**.
+The proofs are about the emitted bytes and a machine model close to the hardware: waves run independently and synchronise only at `s_barrier`, memory instructions complete asynchronously and are ordered by `s_waitcnt`, and registers start with unspecified contents. All theorems depend only on Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`); there is no `sorry`, no `native_decide` and no external solver. [`OpLean/AxiomsCheck.lean`](OpLean/AxiomsCheck.lean) lists every audited theorem (about 1,500).
 
----
+The main target is RDNA3 (gfx1100); generated kernels are tested on a Radeon RX 7900 XT. CDNA3 (gfx942) is partially supported.
 
-## Key Ideas
+## How the proofs fit together
 
-- **Verify at the right level of abstraction.** Write N-D tensor algorithms, numerical stability laws, and Roofline / complexity bounds at a high level; the compiler automatically discharges low-level synchronization (`s_waitcnt`), register & ABI layout, shared-memory bank safety, and bit-exact machine refinement.
-- **Proof-carrying GPU compilation.** Emit executable AMDGPU ELF64 `.co` binaries (`gfx942` / `gfx1100`) only when accompanied by machine-checked safety, ABI, resource, and functional-refinement certificates — validated on real ROCm hardware (including a bit-exact `7.71 TFLOPS` multi-CTA GEMM on Radeon RX 7900 XT).
-- **Static verification & refutation on real-world kernels.** Audit untouched `@triton.jit` Python kernels, MLIR `.ttir`, NVIDIA Hopper/Blackwell PTX, and precompiled AMDGPU `.co` binaries to produce either inductive safety proofs or concrete counterexample witnesses.
-- **Minimal trusted computing base.** All exported theorems depend exclusively on Lean 4's standard foundational axioms (`propext`, `Classical.choice`, `Quot.sound`), audited in [`OpLean/AxiomsCheck.lean`](OpLean/AxiomsCheck.lean).
-
----
-
-## What's Inside
-
-### 1. High-Level Tensor IR & Automated Lowering
-Separate algorithmic reasoning from hardware plumbing ([design & case studies](reports/strong_ir_automated_proof_gap.md)):
-- **Exact operator math & Roofline bounds** — Formal proofs of FlashAttention online softmax equivalence and I/O optimality, tiled GEMM bandwidth compression, fused Residual + RMSNorm, Granlund-Montgomery fast `div`/`mod`, and asymptotic complexity bounds.
-- **Automated proof-gap discharge** — Compiles structured N-D tensor programs with swizzled shared memory and software-pipelined loops into physical GPU kernels, automatically synthesizing minimal wait schedules, loop invariants, and bit-exact single-wave / schedule-universal multi-wave refinement proofs (or returning actionable diagnostics when LDS, bank-conflict, or occupancy budgets fail).
-
-### 2. Proof-Carrying AMDGPU Compilation
-Compile certified kernels directly to AMDHSA ELF64 `.co` binaries runnable via [`hip_runner/`](hip_runner/README.md):
-- **Bank-conflict-free layouts** — Parametric 2D affine tile layouts, 128-byte coalescing, and zero-padding XOR swizzling.
-- **Schedule-universal multi-wave semantics** — Bit-exact 64-bit addressing, IEEE-754 BF16/FP32 matrix & FMA arithmetic, and barrier-epoch confluence across all wavefront interleavings.
-- **Verified binary emission** — Byte-exact instruction and `.kd` descriptor encoding validated against official GPUOpen ISA XML specifications for CDNA3 (`gfx942`) and RDNA3 (`gfx1100`).
-
-### 3. Static Auditing for Triton, PTX & AMDGPU Binaries
-Verify or refute existing GPU code without rewriting it:
-- **Triton & MLIR (`.py`, `.ttir`)** — Checks non-causal scans, numerical cancellation, narrow-precision reduction overflow, padding identity bugs, non-divisible tail tiles, and cross-CTA store aliasing.
-- **NVIDIA PTX (`sm_90a`, `sm_100a`)** — Verifies asynchronous TMA / WGMMA / UMMA pipelines, `mbarrier` byte balance, proxy fences, and cross-CTA release ordering.
-- **AMDGPU `.co` binaries (`gfx942`, `gfx950`, `gfx1100`)** — Lifts raw `.text` machine words inside Lean, checks CFG register/waitcnt/hazard safety, and performs proof-carrying `s_waitcnt` binary relaxation.
-
----
-
-## Real-World Audits & Reports
-
-| Scope | Target | Report |
-|---|---|---|
-| High-level IR & automated lowering | Fusion, swizzled GEMM, RDNA3 multi-wave FMA+reduction | [`reports/strong_ir_automated_proof_gap.md`](reports/strong_ir_automated_proof_gap.md) |
-| Triton & NVIDIA PTX static audits | `vLLM`, `SGLang`, `FlagGems`, `FlashInfer`, `Liger-Kernel` | [`reports/nvidia_triton_open_source_bugs.md`](reports/nvidia_triton_open_source_bugs.md) |
-| Hopper `sm_90a` WGMMA/TMA audits | Open-source SM90 CUDA/PTX kernels | [`reports/hopper_sm90_open_source_audit.md`](reports/hopper_sm90_open_source_audit.md) |
-| AMDGPU `.co` corpus scan & patching | [`ROCm/aiter`](https://github.com/ROCm/aiter) ([#8890](https://github.com/ROCm/aiter/issues/8890)–[#8894](https://github.com/ROCm/aiter/issues/8894)) | [`reports/mi300x_aiter_full_scan.md`](reports/mi300x_aiter_full_scan.md) |
-
----
-
-## Quick Start
-
-Requires [elan](https://github.com/leanprover/elan) (the pinned Lean 4 version in `lean-toolchain` is installed automatically).
-
-```bash
-lake exe cache get                        # optional: download prebuilt Mathlib4 cache
-lake build                                # build library, CLI (`oplean`), emitter & test runner
-lake test                                 # run all 38 end-to-end regression tests
-lake env lean OpLean/AxiomsCheck.lean     # verify standard-axioms-only soundness
+```
+tensor program        operator specs, schedules, host plans          OpLean/Tensor
+      |
+typed tile program    shared buffers, fragments, copy, gemm,         OpLean/Tile
+      |               map, reduce, loops
+core IR (HStmt)       reference interpreter HStmt.run                OpLean/Compiler/IR
+      |
+machine code          ELF .co, asynchronous machine model            OpLean/Lang, OpLean/AMDGPU
+      |
+launch grid           all workgroups, any interleaving               OpLean/Grid
+      |
+real numbers          rounding error bounds                          OpLean/Numerics
 ```
 
-### Example CLI Commands
+Some of the theorems at each level:
+
+- `Prog.compile_sound`: if a well-typed tile program compiles, every complete run of the emitted binary writes exactly what the tile semantics says, and nothing else. The statement is per workgroup, and so far the compiler handles only the GEMM fragment of the tile language.
+- `HKernel.compile_sound_mix`: compiler correctness for core-IR programs, including programs that mix matrix (WMMA) code, scalar code and cross-wave reductions through LDS.
+- `oplean_gfx1100_emitted_inflight_sound_and_nonvacuous`: all 58 kernels in the gfx1100 catalogue are correct on the emitted binary, and for each one a complete run is shown to exist.
+- `*_grid_sound`: the whole grid computes the expected result, e.g. `C = epi(A·B)` for the GEMM kernels, under any interleaving of workgroups.
+- `*_tensor_sound`, `chain_sound`: tensor-level statements, including a five-kernel pipeline (GEMM, RMSNorm, bias + ReLU, axpy, softmax).
+- `*_endToEnd`: the output of the binary is within a stated ε of the real-number specification.
+
+## Assumptions
+
+What has to be trusted is the machine model: the instruction semantics, the model of in-flight memory operations, and a few named assumptions about the hardware that are passed as hypotheses, never as axioms:
+
+- `v_rcp_f32`, `v_exp_f32` and the WMMA dot product are left abstract (`[HwFp]`); error bounds assume documented accuracy (`RcpAcc`, `Exp2Acc`, `WmmaDotAcc`);
+- for integer inputs, WMMA is exact (`WmmaIntExact`);
+- host buffers do not overlap (`WindowsSeparated`).
+
+Opcodes and encodings have been checked against AMD's machine-readable ISA description, and instruction semantics against the pseudo-code in the RDNA3 ISA guide. The kernel suite passes bit-exactly on the RX 7900 XT. Litmus tests for the memory-model assumptions are written but not yet fully evaluated.
+
+## Problems found
+
+Working through the proofs turned up a number of issues:
+
+- more than twenty mistakes in our own machine model (for example missing SCC updates, wrong sign extension in `s_movk_i32`, and a scoreboard rule that waited on the wrong counter for `buffer_store`); fixing them did not change any emitted code;
+- one kernel that read an uninitialised register; its earlier proof only went through because the model initialised registers to zero;
+- missing wait states after MFMA and `v_exp_f32` in two gfx942 kernels;
+- errors in the pseudo-code of the RDNA3 ISA guide, and a disagreement between the guide and LLVM on whether gfx11 needs a wait after transcendental instructions.
+
+## Performance
+
+On the shapes we measured, the verified 128×128 bf16 GEMM reaches 0.93 to 1.15 times the throughput of hipBLASLt on the RX 7900 XT.
+
+## Status
+
+Done: correctness of the 58 catalogue kernels on the emitted binaries, grid-level and tensor-level theorems, rounding error bounds, compositional core-IR compiler theorem, and the typed tile language with end-to-end correctness for GEMM.
+
+In progress: compiling the rest of the tile language (RMSNorm, softmax, FlashAttention-2), proving that every well-typed program compiles, deriving race freedom from the type system, and bounding the cost of the generated code.
+
+Planned: arbitrary shapes and more data types, a TileLang front end, and a `torch.compile` backend.
+
+## Building
+
+You need [elan](https://github.com/leanprover/elan); the Lean version is pinned in `lean-toolchain`.
 
 ```bash
-# Audit a @triton.jit kernel (high-level semantics & tile memory safety)
-.lake/build/bin/oplean audit-dsl-hl path/to/kernel.py
-.lake/build/bin/oplean audit-triton path/to/kernel.py
+lake exe cache get                       # optional, prebuilt Mathlib
+lake build
+lake env lean OpLean/AxiomsCheck.lean    # print the axioms of every audited theorem
+```
 
-# Audit NVIDIA PTX or precompiled AMDGPU .co binaries
-.lake/build/bin/oplean audit-universal path/to/kernel.ptx --hw-spec specs/hardware/nvidia_sm90a.json
-.lake/build/bin/oplean audit-amdgpu tests/corpus/aiter_gfx942/all_reduce.co --check-relax --certify-binary
+The largest certificate modules need about 12 GB of memory.
 
-# Emit proof-carrying CDNA3 / RDNA3 ELF64 .co binaries & cross-vendor Hopper sm_90a PTX
-.lake/build/bin/oplean emit-co --list
-.lake/build/bin/oplean emit-co --all --out /tmp/verified_co --manifest /tmp/verified_co/manifest.json
+Examples with the command-line tool:
+
+```bash
+.lake/build/bin/oplean emit-high-co --list
 .lake/build/bin/oplean emit-high-co double_buf_wmma_gemm_rdna3 --out /tmp/wmma_gemm.co
-.lake/build/bin/oplean emit-high-ptx double_buf_wmma_gemm_rdna3 --out /tmp/wmma_gemm_hopper.ptx
-.lake/build/bin/oplean diagnose-high double_buf_wmma_gemm_rdna3 --json
+.lake/build/bin/oplean emit-co --all --out /tmp/verified_co --manifest /tmp/verified_co/manifest.json
+.lake/build/bin/oplean audit-amdgpu tests/corpus/aiter_gfx942/all_reduce.co --check-relax --certify-binary
+.lake/build/bin/oplean audit-triton path/to/kernel.py
+.lake/build/bin/oplean audit-universal path/to/kernel.ptx --hw-spec specs/hardware/nvidia_sm90a.json
 ```
 
----
+The Triton and PTX auditors are static checkers; their model of NVIDIA's asynchronous instructions has not been proved against an operational semantics.
 
-## Repository Layout
+## Reports
+
+- [`reports/strong_ir_automated_proof_gap.md`](reports/strong_ir_automated_proof_gap.md): high-level IR and automated lowering
+- [`reports/nvidia_triton_open_source_bugs.md`](reports/nvidia_triton_open_source_bugs.md): Triton and PTX audits of vLLM, SGLang, FlagGems, FlashInfer and Liger-Kernel
+- [`reports/hopper_sm90_open_source_audit.md`](reports/hopper_sm90_open_source_audit.md): Hopper WGMMA/TMA audits
+- [`reports/mi300x_aiter_full_scan.md`](reports/mi300x_aiter_full_scan.md): scan of the ROCm/aiter code objects
+
+## Layout
 
 ```text
 OpLean/
-├── Core/        # Cost algebra, Roofline arithmetic intensity, SIMT core IR
-├── Layout/      # 2D affine tile layouts, coalescing, XOR swizzle proofs
-├── Kernels/     # Operator proofs (FlashAttention, GEMM, Transpose, numerical laws)
-├── Opt/         # Certified optimizations (fast div/mod, vectorization, fusion, pipelining)
-├── High/        # High-level N-D IR, lowering compiler, automated refinement & examples
-├── Lang/        # Low-level GPU DSL, AutoVerify, complexity, BitVec64 & multi-wave semantics
-├── Tile/        # Triton / MLIR .ttir static semantics & refuters
-├── Hardware/    # Parameterized async hardware verification core (NVIDIA & AMD)
-├── Sync/        # Hopper/Blackwell TMA + WGMMA/UMMA synchronization verifiers
-├── AMDGPU/      # CDNA3/CDNA4/RDNA3 ISA specs, codecs, binary lifters & patcher
-├── Machine/     # Warp-level operational semantics
-└── Examples/    # Certified CDNA3 & RDNA3 kernels ready for `.co` emission
-OpLeanTool/      # `oplean` CLI, ELF64 `.co` emitter, frontends & regression test suite
-hip_runner/      # C++17 HIP host runner for executing emitted `.co` binaries on ROCm GPUs
-kernels/         # Reference HIP & CUDA comparison kernels
-specs/           # Hardware JSON specs & official AMDGPU ISA tables
-reports/         # Audit reports and case studies
+  Tensor/     tensors, layouts, operator specs, schedules, host plans
+  Tile/       typed tile language; Triton/MLIR semantics
+  Compiler/   source ASTs, core-IR semantics, compiler theorems
+  High/       StrongIR (HStmt), lowering, refinement, kernel catalogue
+  Lang/       machine semantics, asynchronous and in-flight models
+  Grid/       grid semantics and grid-level theorems
+  Numerics/   floating-point rounding and error bounds
+  AMDGPU/     ISA tables, encoder, decoder, ELF certificates, hazards
+  ...         Hardware, Sync, Layout, Kernels, Opt, Core, Machine, Examples
+OpLeanTool/   command-line tool, ELF emitter, tests
+hip_runner/   HIP host program for running emitted .co files
+specs/        hardware specs and ISA tables
+reports/      audit reports
 ```
 
 ## License
 
-Apache License 2.0 — see [`LICENSE`](LICENSE).
+Apache 2.0, see [`LICENSE`](LICENSE).
