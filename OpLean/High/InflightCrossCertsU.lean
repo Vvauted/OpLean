@@ -357,7 +357,7 @@ theorem crossCheck_of_sum {prog : Cdna3Program} {S : List (List XIns)} {inv : Li
   have hne' : (inv == initP) = false := by rw [hInitEq]; exact hne
   have hx : xInv prog = inv := by
     unfold xInv
-    show xFix prog (progPoints prog + 1 + 1) initP = inv
+    show xFix prog (prog.blocks.length + 1 + 1) initP = inv
     rw [xFix]
     simp only [hIter1, hne']
     rw [xFix]

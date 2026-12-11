@@ -354,6 +354,9 @@ def multiWaveWmmaGemm64Rdna3Verified : VerifiedKernel :=
     (by decide) (by decide) (by decide) (by decide)
     multiWaveWmmaGemm64Rdna3Prop multiWaveWmmaGemm64Rdna3_complexity_spec
 
+-- The four elaborator `decide`s together use about 190k heartbeats (185k before the `HwTarget`
+-- refactor), next to the default limit of 200k.
+set_option maxHeartbeats 400000 in
 def multiWaveWmmaGemm128Rdna3Verified : VerifiedKernel :=
   compileToVerifiedKernel multiWaveWmmaGemm128Rdna3HK emptyAbs
     (by decide) (by decide) (by decide) (by decide)
