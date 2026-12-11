@@ -34,6 +34,16 @@ public import OpLean.Tile.Compile
 public import OpLean.Tile.GemmCrossCert
 public import OpLean.Tile.CompileExamples
 public import OpLean.Tile.GateComplete
+public import OpLean.Tile.ReduceLane
+public import OpLean.Tile.ElabRow
+public import OpLean.Tile.ElabRowLeaf
+public import OpLean.Tile.ElabRowSim
+public import OpLean.Tile.ElabRowStmt
+public import OpLean.Tile.ElabRowCorrect
+public import OpLean.Tile.CompileRow
+public import OpLean.Tile.ExamplesRow
+public import OpLean.Tile.CompileExamplesRow
+public import OpLean.Tile.SpecRow
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine

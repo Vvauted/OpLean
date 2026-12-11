@@ -19,7 +19,6 @@ public import OpLean.Tile.ElabRowCorrect
   the machine theorem are discharged: the interpreter succeeds (`elabR_correct`), the 32-bit
   scalar address bound and the lane-window separation of the `storeTile` tensors follow from the
   row views of every buffer (`rOk`) and the IR launch, there are no matrix store sites.
-* `Prog.compileX`: GEMM fragment first, then row fragment; `compileX_sound`.
 -/
 
 @[expose] public section
