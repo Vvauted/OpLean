@@ -356,6 +356,8 @@ theorem epStep_sound (hk : HKernel) :
   | tileContract => intro a a' h; simp [epStep, epLeaf] at h
   | tileReduce => intro a a' h; simp [epStep, epLeaf] at h
   | tileScan => intro a a' h; simp [epStep, epLeaf] at h
+  | loadRows => intro a a' h; simp [epStep, epLeaf] at h
+  | storeRows => intro a a' h; simp [epStep, epLeaf] at h
   | syncThreads => intro a a' h; simp [epStep, epLeaf] at h
 
 end Sound

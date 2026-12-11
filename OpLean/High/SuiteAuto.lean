@@ -117,6 +117,7 @@ lemma suiteButterflyU32_eq_ofNat_bSumNat (valNat : Nat → Nat) :
   | succ k ih =>
       intro t
       simp only [butterflyTree, butterflyStepVal, HReduceKind.isFloat, Bool.false_eq_true, ↓reduceIte,
+        (by decide : (HReduceKind.sumU32 == HReduceKind.fmax) = false),
         bSumNat, ih, bvEvalValuOp, BitVec.ofNat_add]
 
 omit [OpLean.Lang.HwFp] in

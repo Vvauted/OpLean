@@ -1827,7 +1827,7 @@ lemma collectPipelinedLoopInit_straightRO (u32Params : List String) :
   | .storeMatrixTile .. | .loadTileTail .. | .storeTileTail .. | .stageToSmem ..
   | .loadFromSmem .. | .tileMap .. | .tileMapElem .. | .tileRowReduce16 ..
   | .tilePackBf16ToSmem .. | .tileContract .. | .tileReduce ..
-  | .tileScan .. | .syncThreads => rfl
+  | .tileScan .. | .syncThreads | .loadRows .. | .storeRows .. => rfl
 
 lemma execStraightRO_letScalar {W : Nat} (dst : Nat) (op : GScalarOp) (s0 s1 : Nat)
     (st : BvWaveState W) :
@@ -2012,6 +2012,7 @@ lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : Nat → 
   | .loadTile .., _, hsWf, _, _, _, _, _ | .storeTile .., _, hsWf, _, _, _, _, _
   | .tileMap .., _, hsWf, _, _, _, _, _ | .tileReduce .., _, hsWf, _, _, _, _, _
   | .tileScan .., _, hsWf, _, _, _, _, _
+  | .loadRows .., _, hsWf, _, _, _, _, _ | .storeRows .., _, hsWf, _, _, _, _, _
   | .condBranch .., _, hsWf, _, _, _, _, _
   | .loadTileTail .., _, hsWf, _, _, _, _, _ | .storeTileTail .., _, hsWf, _, _, _, _, _ => by
       simp [HStmt.wfWgMatRef] at hsWf

@@ -761,6 +761,7 @@ def bSumNat (f : Nat → Nat) : Nat → Nat → Nat
 /-- Hardware-faithful `BitVec 32` butterfly tree (for `.sumU32` or float `f32Add`). -/
 def butterflyStepVal (kind : HReduceKind) (partner cur : BitVec 32) : BitVec 32 :=
   if kind.isFloat then f32Fma partner (natToF32Bits 1) cur
+  else if kind == .fmax then f32Max partner cur
   else partner + cur
 
 def butterflyTree (kind : HReduceKind) (f : Nat → BitVec 32) : Nat → Nat → BitVec 32
@@ -1863,7 +1864,8 @@ lemma collectPipelinedLoopInit_eq_skip_of_wfRef (u32Params : List String)
         collectPipelinedLoopInit_eq_skip_of_wfRef u32Params stg ptrLen u32Len e hsWf.2]
   | .forLoop .., hsWf | .pipelinedLoop .., hsWf | .loadMatrixTile .., hsWf
   | .storeMatrixTile .., hsWf | .tileZero .., hsWf | .stageToSmem .., hsWf
-  | .loadFromSmem .., hsWf | .tileContract .., hsWf | .tileScan .., hsWf => by
+  | .loadFromSmem .., hsWf | .tileContract .., hsWf | .tileScan .., hsWf
+  | .loadRows .., hsWf | .storeRows .., hsWf => by
       simp [HStmt.wfRef] at hsWf
 
 lemma abi_init_wave_prologue {W : Nat} (hk : HKernel)
@@ -2270,7 +2272,7 @@ private lemma emitButterflyReduce_bvWP (hk : HKernel)
         (.seq (.ldsRead (GRegSpan.v 5 1) 3 0 .b32 (.linear hk.ctaThreads) 0)
         (.seq (if kind.isFloat then
                 .valuOp (physVec1 dst) .fma [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-              else
+              else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
                 .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane)
         (.seq .barrier
         (.seq (.ldsWrite 1 (physVec1 dst) 0 .b32 (.linear hk.ctaThreads) 0)
@@ -2289,7 +2291,7 @@ private lemma emitButterflyReduce_bvWP (hk : HKernel)
     have hComb : BvGStmtWP
         (if kind.isFloat then
           .valuOp (physVec1 dst) .fma [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-        else
+        else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
           .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane)
         (execBvInstr (.dsRead .b32 (GRegSpan.v 5 1) 3 0)
           (execBvInstr (.vAluOp .shl (GRegSpan.v 3 1) [.imm 2, .reg (GRegSpan.v 3 1)])
@@ -2382,31 +2384,33 @@ private lemma emitButterflyReduce_bvWP (hk : HKernel)
           rw [bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 8 + 4 * dst.id),
             ht3_keep l (8 + 4 * r) (by omega) (by omega), ihoth l r hr hne]
       · have hflF : kind.isFloat = false := Bool.eq_false_iff.mpr hfl
-        simp only [hflF, Bool.false_eq_true, ↓reduceIte]
-        apply BvGStmtWP.atomic t3 rfl rfl
-        refine ⟨ihbm, rfl, ika, fun sr hsr => ihs sr hsr, hs76, hs77, hs78, ?_, ?_, ?_, ?_, ?_⟩
-        · intro l
-          simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          rw [bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 8 + 4 * dst.id),
-            ht3_keep l 0 (by omega) (by omega), ih0 l]
-        · intro l
-          simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          rw [bvSetLaneReg_of_ne _ _ (by omega : 1 ≠ 8 + 4 * dst.id),
-            ht3_keep l 1 (by omega) (by omega), ih1 l]
-        · intro hcontra; simp [hflF] at hcontra
-        · intro l
-          simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.v,
-            List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-            Nat.add_zero, bvSetLaneReg_same]
-          have hdst3' : t3.vgprs l (8 + 4 * dst.id) = butterflyTree kind initFn k l.val := by
-            rw [ht3_keep l (8 + 4 * dst.id) (by omega) (by omega), ihdst l]
-          rw [ht3_lds l, hdst3']
-          simp [butterflyTree, butterflyStepVal, hflF]
-        · intro l r hr hne
-          simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          rw [bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 8 + 4 * dst.id),
-            ht3_keep l (8 + 4 * r) (by omega) (by omega), ihoth l r hr hne]
+        by_cases hfm : (kind == .fmax) = true
+        all_goals
+          simp only [hflF, hfm, Bool.false_eq_true, ↓reduceIte]
+          apply BvGStmtWP.atomic t3 rfl rfl
+          refine ⟨ihbm, rfl, ika, fun sr hsr => ihs sr hsr, hs76, hs77, hs78, ?_, ?_, ?_, ?_, ?_⟩
+          · intro l
+            simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            rw [bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 8 + 4 * dst.id),
+              ht3_keep l 0 (by omega) (by omega), ih0 l]
+          · intro l
+            simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            rw [bvSetLaneReg_of_ne _ _ (by omega : 1 ≠ 8 + 4 * dst.id),
+              ht3_keep l 1 (by omega) (by omega), ih1 l]
+          · intro hcontra; simp [hflF] at hcontra
+          · intro l
+            simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.v,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              Nat.add_zero, bvSetLaneReg_same]
+            have hdst3' : t3.vgprs l (8 + 4 * dst.id) = butterflyTree kind initFn k l.val := by
+              rw [ht3_keep l (8 + 4 * dst.id) (by omega) (by omega), ihdst l]
+            rw [ht3_lds l, hdst3']
+            simp [butterflyTree, butterflyStepVal, hflF, hfm]
+          · intro l r hr hne
+            simp only [execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            rw [bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 8 + 4 * dst.id),
+              ht3_keep l (8 + 4 * r) (by omega) (by omega), ihoth l r hr hne]
     refine .seq _ _ hComb ?_
     intro t4 ⟨t4hbm, t4lds, t4ka, t4s, t4_76, t4_77, t4_78, t4_0, t4_1, t4_6, t4dst, t4oth⟩
     refine .seq _ _ (.barrier t4 rfl) ?_
@@ -4665,21 +4669,23 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
           bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 1), bvSetIdx_same, h16and, waveView, privOfWaveState]
         exact f32_xor_self_add ((bv1.waves w).vgprs l 0)
     · have hflF : kind.isFloat = false := Bool.eq_false_iff.mpr hfl
-      simp only [hflF, Bool.false_eq_true, ↓reduceIte]
-      apply BvWgGStmtWP.skip
-      refine ⟨hbm1, hlds1, hka1, fun w sr hsr => by simp [execBvInstr, hs1 w sr hsr],
-        fun w l => by simp [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1,
-          bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 1), h0_1 w l],
-        fun w l => by
-          simp only [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1]
-          simp only [GRegSpan.v, bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, bvSetLaneReg_same,
-            List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-            Nat.add_zero, hv1_nat w l],
-        fun w l => by simp [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1,
-          bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * dst.id ≠ 1), hdst1 w l],
-        fun w l r hr hne => by simp [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1,
-          bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 1), hoth1 w l r hr hne],
-        fun hc => by simp [hflF] at hc⟩
+      by_cases hfm : (kind == .fmax) = true
+      all_goals
+        simp only [hflF, hfm, Bool.false_eq_true, ↓reduceIte]
+        apply BvWgGStmtWP.skip
+        refine ⟨hbm1, hlds1, hka1, fun w sr hsr => by simp [execBvInstr, hs1 w sr hsr],
+          fun w l => by simp [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1,
+            bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 1), h0_1 w l],
+          fun w l => by
+            simp only [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1]
+            simp only [GRegSpan.v, bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, bvSetLaneReg_same,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              Nat.add_zero, hv1_nat w l],
+          fun w l => by simp [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1,
+            bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * dst.id ≠ 1), hdst1 w l],
+          fun w l r hr hne => by simp [waveView, privOfWaveState, execBvInstr, bvWriteSpanDwords_vgpr1,
+            bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 1), hoth1 w l r hr hne],
+          fun hc => by simp [hflF] at hc⟩
   refine .seq _ _ hOneInit ?_
   intro bv3 ⟨hbm3, hlds3, hka3, hs3, h0_3, h1_3, hdst3, hoth3, h6_3⟩
   let ownedLds : Fin NW → Nat → Prop := fun w a => ∃ l : Fin W, a = 4 * (w.val * W + l.val)
@@ -4788,7 +4794,7 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
         (.seq (.ldsRead (GRegSpan.v 5 1) 3 0 .b32 (.linear hk.ctaThreads) 0)
         (.seq (if kind.isFloat then
                 .valuOp (physVec1 dst) .fma [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-              else
+              else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
                 .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane)
         (.seq .barrier
         (.seq (.ldsWrite 1 (physVec1 dst) 0 .b32 (.linear hk.ctaThreads) 0)
@@ -4819,7 +4825,7 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
     have hComb : BvWgGStmtWP
         (if kind.isFloat then
           .valuOp (physVec1 dst) .fma [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-        else
+        else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
           .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane)
         t3w
         (fun t4 =>
@@ -4938,46 +4944,48 @@ private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
           rw [bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 8 + 4 * dst.id),
             ht3w_keep w l (8 + 4 * r) (by omega) (by omega), ihoth w l r hr hne]
       · have hflF : kind.isFloat = false := Bool.eq_false_iff.mpr hfl
-        simp only [hflF, Bool.false_eq_true, ↓reduceIte]
-        refine .mono (wg_atomic_ro rfl rfl (fun _ => ⟨rfl, rfl⟩) t3w) ?_
-        intro t4 ht4; subst ht4
-        refine ⟨ihbm, rfl, ika, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-        · intro w sr hsr
-          simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
-            bvWriteSpanDwords_vgpr1, ht3w_sgpr w sr] using ihs w sr hsr
-        · intro w
-          simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
-            bvWriteSpanDwords_vgpr1, ht3w_sgpr w 76] using hs76 w
-        · intro w
-          simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
-            bvWriteSpanDwords_vgpr1, ht3w_sgpr w 77] using hs77 w
-        · intro w
-          simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
-            bvWriteSpanDwords_vgpr1, ht3w_sgpr w 78] using hs78 w
-        · intro w l
-          simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          rw [bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 8 + 4 * dst.id),
-            ht3w_keep w l 0 (by omega) (by omega), ih0 w l]
-        · intro w l
-          simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          rw [bvSetLaneReg_of_ne _ _ (by omega : 1 ≠ 8 + 4 * dst.id),
-            ht3w_keep w l 1 (by omega) (by omega), ih1 w l]
-        · intro hc; simp [hflF] at hc
-        · intro w l
-          simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.v,
-            List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-            Nat.add_zero, bvSetLaneReg_same]
-          have h5 := hPartner w l
-          have hd : (waveView t3w w).vgprs l (8 + 4 * dst.id) =
-              butterflyTree kind initFn k (w.val * W + l.val) := by
-            rw [ht3w_keep w l (8 + 4 * dst.id) (by omega) (by omega), ihdst w l]
-          rw [h5, hd]
-          simp [butterflyTree, butterflyStepVal, hflF]
-        · intro w l r hr hne
-          simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
-          rw [bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 8 + 4 * dst.id),
-            ht3w_keep w l (8 + 4 * r) (by omega) (by omega), ihoth w l r hr hne]
+        by_cases hfm : (kind == .fmax) = true
+        all_goals
+          simp only [hflF, hfm, Bool.false_eq_true, ↓reduceIte]
+          refine .mono (wg_atomic_ro rfl rfl (fun _ => ⟨rfl, rfl⟩) t3w) ?_
+          intro t4 ht4; subst ht4
+          refine ⟨ihbm, rfl, ika, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro w sr hsr
+            simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
+              bvWriteSpanDwords_vgpr1, ht3w_sgpr w sr] using ihs w sr hsr
+          · intro w
+            simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
+              bvWriteSpanDwords_vgpr1, ht3w_sgpr w 76] using hs76 w
+          · intro w
+            simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
+              bvWriteSpanDwords_vgpr1, ht3w_sgpr w 77] using hs77 w
+          · intro w
+            simpa [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst,
+              bvWriteSpanDwords_vgpr1, ht3w_sgpr w 78] using hs78 w
+          · intro w l
+            simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            rw [bvSetLaneReg_of_ne _ _ (by omega : 0 ≠ 8 + 4 * dst.id),
+              ht3w_keep w l 0 (by omega) (by omega), ih0 w l]
+          · intro w l
+            simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            rw [bvSetLaneReg_of_ne _ _ (by omega : 1 ≠ 8 + 4 * dst.id),
+              ht3w_keep w l 1 (by omega) (by omega), ih1 w l]
+          · intro hc; simp [hflF] at hc
+          · intro w l
+            simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            simp only [bvEvalValuOp, bvEvalValuSrc, bvReadSpanDword, GRegSpan.v,
+              List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
+              Nat.add_zero, bvSetLaneReg_same]
+            have h5 := hPartner w l
+            have hd : (waveView t3w w).vgprs l (8 + 4 * dst.id) =
+                butterflyTree kind initFn k (w.val * W + l.val) := by
+              rw [ht3w_keep w l (8 + 4 * dst.id) (by omega) (by omega), ihdst w l]
+            rw [h5, hd]
+            simp [butterflyTree, butterflyStepVal, hflF, hfm]
+          · intro w l r hr hne
+            simp only [privOfWaveState, execBvInstr, physVec1, Nat.mod_eq_of_lt hdst, bvWriteSpanDwords_vgpr1]
+            rw [bvSetLaneReg_of_ne _ _ (by omega : 8 + 4 * r ≠ 8 + 4 * dst.id),
+              ht3w_keep w l (8 + 4 * r) (by omega) (by omega), ihoth w l r hr hne]
     refine .seq _ _ hComb ?_
     intro t4 ⟨t4hbm, t4lds, t4ka, t4s, t4_76, t4_77, t4_78, t4_0, t4_1, t4_6, t4dst, t4oth⟩
     refine .seq _ _ (.barrier t4 rfl) ?_

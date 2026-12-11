@@ -217,6 +217,8 @@ theorem run_agree_wave (hk : HKernel) (h : hk.ctaThreads = 32) :
   | tilePackBf16ToSmem => intro hf; simp [waveScalarFragment] at hf
   | tileContract => intro hf; simp [waveScalarFragment] at hf
   | tileScan => intro hf; simp [waveScalarFragment] at hf
+  | loadRows => intro hf; simp [waveScalarFragment] at hf
+  | storeRows => intro hf; simp [waveScalarFragment] at hf
 
 end Agree
 

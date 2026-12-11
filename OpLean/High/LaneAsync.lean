@@ -477,7 +477,7 @@ private theorem butterflyLoopBody_traced {hk : HKernel} {NW : Nat}
       (.seq (if kind.isFloat then
                .valuOp (physVec1 dst) .fma
                  [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-             else
+             else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
                .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane)
       (.seq .barrier
       (.seq (.ldsWrite 1 (physVec1 dst) 0 .b32 (.linear ctaThreads) 0)
@@ -535,35 +535,35 @@ private theorem butterflyLoopBody_traced {hk : HKernel} {NW : Nat}
   have hCombNoBar : (if kind.isFloat then
       GStmt.valuOp (physVec1 dst) .fma
         [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-    else
+    else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
       .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane).hasBarrier = false := by
-    cases kind.isFloat <;> rfl
+    (repeat' split) <;> rfl
   have hCombKeep : (if kind.isFloat then
       GStmt.valuOp (physVec1 dst) .fma
         [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-    else
+    else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
       .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane).checkAll
         instrKeepsBase loopCtrOk = true := by
     rw [hvDstEq]
-    cases kind.isFloat <;>
+    (repeat' split) <;>
       simp [instrKeepsBase_vAluOp_ge1 _ (8 + 4 * dst.id) (by omega)]
   have hCombNoMem : (if kind.isFloat then
       GStmt.valuOp (physVec1 dst) .fma
         [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-    else
+    else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
       .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane).checkAll
         (fun ins => !instrTouchesMem ins) (fun _ => true) = true := by
-    cases kind.isFloat <;> simp [instrTouchesMem]
+    (repeat' split) <;> simp [instrTouchesMem]
   have hCombKeepV1 : (if kind.isFloat then
       GStmt.valuOp (physVec1 dst) .fma
         [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-    else
+    else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
       .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane).checkAll
         (fun ins => !instrWritesVgpr ins 1) (fun _ => true) = true := by
     rw [hvDstEq]
     have hv1f : spanWritesReg .vgpr (GRegSpan.v (8 + 4 * dst.id) 1) 1 1 = false :=
       spanWritesReg_vgpr_lt (8 + 4 * dst.id) 1 1 (by omega)
-    cases kind.isFloat <;> simp [instrWritesVgpr, hv1f]
+    (repeat' split) <;> simp [instrWritesVgpr, hv1f]
   obtain ⟨tg4, hTT4, hPh4, hm4⟩ := privStmt_traced hU h4 hCombNoBar hCombKeep hCombNoMem hm3
   set st4 := MProg.lockRun tr4 st3
   have hv1_4 : ∀ w l, ((st4.waves w).vgprs l 1).toNat = 4 * (w.val * 32 + l.val) := by
@@ -643,7 +643,7 @@ private theorem butterflyForRange_traced {hk : HKernel} {NW : Nat}
       (.seq (if kind.isFloat then
                .valuOp (physVec1 dst) .fma
                  [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg (physVec1 dst)] flopsPerLane
-             else
+             else if kind == .fmax then .valuOp (physVec1 dst) .fmax [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane else
                .valuOp (physVec1 dst) .add [.reg (GRegSpan.v 5 1), .reg (physVec1 dst)] flopsPerLane)
       (.seq .barrier
       (.seq (.ldsWrite 1 (physVec1 dst) 0 .b32 (.linear ctaThreads) 0)
@@ -763,14 +763,14 @@ private theorem emitButterflyReduce_traced {hk : HKernel} {NW : Nat}
       (.seq (.valuOp (GRegSpan.v 6 1) .xor [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 0 1)] 0)
             (.valuOp (GRegSpan.v 6 1) .add [.reg (GRegSpan.s 79 1), .reg (GRegSpan.v 6 1)] 0)))
     else .skip).hasBarrier = false := by
-    cases kind.isFloat <;> rfl
+    (repeat' split) <;> rfl
   have hOneKeep : (if kind.isFloat then
       GStmt.seq (.letScalar 79 (.movk 16256) 0 0)
       (.seq (.letScalar 79 (.shl 16) 79 0)
       (.seq (.valuOp (GRegSpan.v 6 1) .xor [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 0 1)] 0)
             (.valuOp (GRegSpan.v 6 1) .add [.reg (GRegSpan.s 79 1), .reg (GRegSpan.v 6 1)] 0)))
     else .skip).checkAll instrKeepsBase loopCtrOk = true := by
-    cases kind.isFloat <;>
+    (repeat' split) <;>
       simp [instrKeepsBase_sDst_ge36_movk 79 (by decide),
         instrKeepsBase_sDst_ge36_lshl 79 (by decide),
         instrKeepsBase_vAluOp_ge1 _ 6 (by decide)]
@@ -780,14 +780,14 @@ private theorem emitButterflyReduce_traced {hk : HKernel} {NW : Nat}
       (.seq (.valuOp (GRegSpan.v 6 1) .xor [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 0 1)] 0)
             (.valuOp (GRegSpan.v 6 1) .add [.reg (GRegSpan.s 79 1), .reg (GRegSpan.v 6 1)] 0)))
     else .skip).checkAll (fun ins => !instrTouchesMem ins) (fun _ => true) = true := by
-    cases kind.isFloat <;> simp [instrTouchesMem]
+    (repeat' split) <;> simp [instrTouchesMem]
   have hOneKeepV1 : (if kind.isFloat then
       GStmt.seq (.letScalar 79 (.movk 16256) 0 0)
       (.seq (.letScalar 79 (.shl 16) 79 0)
       (.seq (.valuOp (GRegSpan.v 6 1) .xor [.reg (GRegSpan.v 0 1), .reg (GRegSpan.v 0 1)] 0)
             (.valuOp (GRegSpan.v 6 1) .add [.reg (GRegSpan.s 79 1), .reg (GRegSpan.v 6 1)] 0)))
     else .skip).checkAll (fun ins => !instrWritesVgpr ins 1) (fun _ => true) = true := by
-    cases kind.isFloat <;>
+    (repeat' split) <;>
       simp [instrWritesVgpr, spanWritesReg, GRegSpan.v]
   obtain ⟨tg3, hTT3, hPh3, hm3⟩ := privStmt_traced hU h3 hOneNoBar hOneKeep hOneNoMem hm2
   set st3 := MProg.lockRun tr3 st2

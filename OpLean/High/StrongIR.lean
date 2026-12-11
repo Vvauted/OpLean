@@ -192,10 +192,15 @@ inductive HReduceKind where
   | max
   | onlineLse
   | centeredVar
+  /-- IEEE-754  maximum (, combine ). -/
+  | fmax
   deriving Repr, DecidableEq, Inhabited
 
+/-- Reductions whose butterfly combine is  ( combines by
+,  by ). -/
 def HReduceKind.isFloat : HReduceKind → Bool
   | .sumU32 => false
+  | .fmax => false
   | _ => true
 
 /-- Structured intra-tile causal / reverse scan kind. -/
@@ -271,6 +276,14 @@ inductive HStmt where
   | tileReduce (dst src : TileReg) (kind : HReduceKind) (flopsPerLane : Nat := 1) (stages : Nat := 6)
   | tileScan (dst src : TileReg) (kind : HScanKind) (flopsPerLane : Nat := 2) (stages : Nat := 6)
   | syncThreads
+  /-- Row tile load: lane  () of the workgroup ( lanes) loads, for each
+  element , the word of tensor  at element index
+   into scalar tile register  (:
+  the same row for every workgroup — a broadcast load). -/
+  | loadRows (dst : TileReg) (tensorId rowStride elems : Nat)
+  /-- Row tile store: the inverse of  (element  from scalar tile register
+  ). -/
+  | storeRows (src : TileReg) (tensorId rowStride elems : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 def HStmt.hasCollectiveLds : HStmt → Bool
@@ -417,6 +430,10 @@ def hStmtCost (env : String → Nat) (smems : List SmemTileSpec) : HStmt → Har
         span := 1 + stg * 3 }
   | .syncThreads =>
       { HardwareCost.zero with syncBarriers := 1, span := 1 }
+  | .loadRows _ _ _ elems =>
+      { HardwareCost.zero with hbmReadElems := elems, hbmTransactions := elems, span := elems }
+  | .storeRows _ _ _ elems =>
+      { HardwareCost.zero with hbmWriteElems := elems, hbmTransactions := elems, span := elems }
 
 /-- Total `HardwareCost` of an `HKernel`. -/
 def hKernelCost (hk : HKernel) (env : String → Nat) : HardwareCost :=

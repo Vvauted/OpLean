@@ -61,12 +61,12 @@ def lowerHStmtToHopperOps : HStmt → List HopperInstr
       [.wgmmaFence, .wgmmaIssue (1 <<< (accDst.id % 4)) 1, .wgmmaCommit, .wgmmaWait 0]
   | .storeMatrixTile srcAcc .. =>
       [.wgmmaWait 0, .simtAlu (1 <<< (srcAcc.id % 4)) 0]
-  | .loadTile .. | .loadTileTail .. => []
+  | .loadTile .. | .loadTileTail .. | .loadRows .. => []
   | .tileMap .. | .tileMapElem .. | .tileRowReduce16 .. => []
   | .tilePackBf16ToSmem smemId _ stageIdx =>
       [.ctaBarrier, .smemWrite (1 <<< ((smemId + stageIdx) % 4))]
   | .tileReduce .. | .tileScan .. => [.ctaBarrier]
-  | .storeTile .. | .storeTileTail .. => [.ctaBarrier]
+  | .storeTile .. | .storeTileTail .. | .storeRows .. => [.ctaBarrier]
 
 def appendOpsToExitBlocks (extra : List HopperInstr) : HopperCfg → HopperCfg
   | [] => []

@@ -203,6 +203,8 @@ def emitButterflyReduce (ctaThreads : Nat) (dst src : TileReg) (kind : HReduceKi
   let combineOp :=
     if kind.isFloat then
       .valuOp vDst .fma [.reg (GRegSpan.v 5 1), .reg (GRegSpan.v 6 1), .reg vDst] flopsPerLane
+    else if kind == .fmax then
+      .valuOp vDst .fmax [.reg (GRegSpan.v 5 1), .reg vDst] flopsPerLane
     else
       .valuOp vDst .add [.reg (GRegSpan.v 5 1), .reg vDst] flopsPerLane
   let loopBody :=
@@ -223,6 +225,48 @@ def emitButterflyReduce (ctaThreads : Nat) (dst src : TileReg) (kind : HReduceKi
   (.seq (.letScalar 76 (.movk 0) 0 0)
   (.seq (.letScalar 77 (.movk stg) 0 0)
         (.forRange "lds_butterfly" 76 77 (.const stg) loopBody))))))))
+
+/-- Materialise the 32-bit constant  into SGPR  ( is clobbered): one
+ when  (the immediate is sign-extended from 16 bits), otherwise three
+non-negative 15-bit chunks combined by  / . No range restriction. -/
+def emitConst32 (dst tmp c : Nat) : GStmt :=
+  if c < 32768 then .letScalar dst (.movk c) 0 0
+  else
+    .seq (.letScalar dst (.movk (c / 1073741824 % 4)) 0 0)
+    (.seq (.letScalar dst (.shl 15) dst 0)
+    (.seq (.letScalar tmp (.movk (c / 32768 % 32768)) 0 0)
+    (.seq (.letScalar dst .add dst tmp)
+    (.seq (.letScalar dst (.shl 15) dst 0)
+    (.seq (.letScalar tmp (.movk (c % 32768)) 0 0)
+          (.letScalar dst .add dst tmp))))))
+
+/-- Row base of  / :  (32-bit). -/
+def emitRowsBase (rowStride : Nat) : GStmt :=
+  .seq (emitConst32 39 38 rowStride) (.letScalar 36 .mul 3 39)
+
+/-- Byte offset of element  of a row tile into :
+ (32-bit). -/
+def emitRowElemAddr (ctaThreads e : Nat) : GStmt :=
+  .seq (emitConst32 37 38 (e * ctaThreads))
+  (.seq (.letScalar 37 .add 36 37)
+  (.seq (.valuOp (GRegSpan.v 4 1) .add [.reg (GRegSpan.s 37 1), .reg (GRegSpan.v 0 1)] 0)
+        (.valuOp (GRegSpan.v 2 1) .shl [.imm 2, .reg (GRegSpan.v 4 1)] 0)))
+
+/-- Elements  of a . -/
+def emitLoadRowsAux (ctaThreads tid dstId : Nat) : Nat → Nat → GStmt
+  | _, 0 => .skip
+  | e, n + 1 =>
+      .seq (.seq (emitRowElemAddr ctaThreads e)
+          (.globalLoad (physVec1 (TileReg.vec (dstId + e))) 2 (physPtrSaddr tid) 0 .b32 1 1))
+        (emitLoadRowsAux ctaThreads tid dstId (e + 1) n)
+
+/-- Elements  of a . -/
+def emitStoreRowsAux (ctaThreads tid srcId : Nat) : Nat → Nat → GStmt
+  | _, 0 => .skip
+  | e, n + 1 =>
+      .seq (.seq (emitRowElemAddr ctaThreads e)
+          (.globalStore (physVec1 (TileReg.vec (srcId + e))) 2 (physPtrSaddr tid) 0 .b32 1 1))
+        (emitStoreRowsAux ctaThreads tid srcId (e + 1) n)
 
 /-- Real multi-stage workgroup LDS prefix scan tree (`cumsumFwd`/`cumsumRev`/`onlineLseScan`). -/
 def emitLdsScan (ctaThreads : Nat) (dst src : TileReg) (_kind : HScanKind)
@@ -875,6 +919,10 @@ def lowerHStmtRawAux (arch : String) (ctaThreads : Nat) (tensors : List TensorLa
   | .tileScan dst src kind flops stages =>
       emitLdsScan ctaThreads dst src kind flops stages
   | .syncThreads => .barrier
+  | .loadRows dst tid rowStride elems =>
+      .seq (emitRowsBase rowStride) (emitLoadRowsAux ctaThreads tid dst.id 0 elems)
+  | .storeRows src tid rowStride elems =>
+      .seq (emitRowsBase rowStride) (emitStoreRowsAux ctaThreads tid src.id 0 elems)
 
 /-- Backward-compatible entry lowering `HStmt` using `ctaThreads = 64`. -/
 def lowerHStmtRaw (arch : String) (smems : List SmemTileSpec) (s : HStmt) : GStmt :=
@@ -1054,8 +1102,54 @@ private theorem emitButterflyReduce_cost_eq (env : String → Nat)
         span := 1 + max 1 stages * 3 } := by
   unfold emitButterflyReduce
   by_cases hds : (dst.id == src.id) = true <;> by_cases hfl : kind.isFloat = true <;>
-    simp [hds, hfl, IoFlopsBarrierEq, stmtCost, GDimExpr.eval, HardwareCost.seq,
+    by_cases hfm : (kind == .fmax) = true <;>
+    simp [hds, hfl, hfm, IoFlopsBarrierEq, stmtCost, GDimExpr.eval, HardwareCost.seq,
           HardwareCost.repeatN, HardwareCost.zero]
+
+private theorem emitConst32_zero_io_flops (env : String → Nat) (dst tmp c : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitConst32 dst tmp c)) HardwareCost.zero := by
+  unfold emitConst32
+  split <;> simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero]
+
+private theorem emitRowElemAddr_zero_io_flops (env : String → Nat) (cta e : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitRowElemAddr cta e)) HardwareCost.zero := by
+  unfold emitRowElemAddr
+  rcases io_zero_unpack (emitConst32_zero_io_flops env 37 38 (e * cta)) with ⟨a1, a2, a3, a4, a5, a6⟩
+  simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+
+private theorem emitRowsBase_zero_io_flops (env : String → Nat) (rs : Nat) :
+    IoFlopsBarrierEq (stmtCost env (emitRowsBase rs)) HardwareCost.zero := by
+  unfold emitRowsBase
+  rcases io_zero_unpack (emitConst32_zero_io_flops env 39 38 rs) with ⟨a1, a2, a3, a4, a5, a6⟩
+  simp [IoFlopsBarrierEq, stmtCost, HardwareCost.seq, HardwareCost.zero, a1, a2, a3, a4, a5, a6]
+
+private theorem emitLoadRowsAux_cost (env : String → Nat) (cta tid d : Nat) :
+    ∀ n e, (stmtCost env (emitLoadRowsAux cta tid d e n)).hbmReadElems = n ∧
+      (stmtCost env (emitLoadRowsAux cta tid d e n)).hbmWriteElems = 0 ∧
+      (stmtCost env (emitLoadRowsAux cta tid d e n)).hbmTransactions = n ∧
+      (stmtCost env (emitLoadRowsAux cta tid d e n)).smemExtraReplays = 0 ∧
+      (stmtCost env (emitLoadRowsAux cta tid d e n)).flops = 0 ∧
+      (stmtCost env (emitLoadRowsAux cta tid d e n)).syncBarriers = 0
+  | 0, e => by simp [emitLoadRowsAux, stmtCost, HardwareCost.zero]
+  | n + 1, e => by
+      rcases emitLoadRowsAux_cost env cta tid d n (e + 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+      rcases io_zero_unpack (emitRowElemAddr_zero_io_flops env cta e) with ⟨a1, a2, a3, a4, a5, a6⟩
+      simp only [emitLoadRowsAux, stmtCost, HardwareCost.seq, HardwareCost.zero]
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> omega
+
+private theorem emitStoreRowsAux_cost (env : String → Nat) (cta tid d : Nat) :
+    ∀ n e, (stmtCost env (emitStoreRowsAux cta tid d e n)).hbmWriteElems = n ∧
+      (stmtCost env (emitStoreRowsAux cta tid d e n)).hbmReadElems = 0 ∧
+      (stmtCost env (emitStoreRowsAux cta tid d e n)).hbmTransactions = n ∧
+      (stmtCost env (emitStoreRowsAux cta tid d e n)).smemExtraReplays = 0 ∧
+      (stmtCost env (emitStoreRowsAux cta tid d e n)).flops = 0 ∧
+      (stmtCost env (emitStoreRowsAux cta tid d e n)).syncBarriers = 0
+  | 0, e => by simp [emitStoreRowsAux, stmtCost, HardwareCost.zero]
+  | n + 1, e => by
+      rcases emitStoreRowsAux_cost env cta tid d n (e + 1) with ⟨b1, b2, b3, b4, b5, b6⟩
+      rcases io_zero_unpack (emitRowElemAddr_zero_io_flops env cta e) with ⟨a1, a2, a3, a4, a5, a6⟩
+      simp only [emitStoreRowsAux, stmtCost, HardwareCost.seq, HardwareCost.zero]
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> omega
 
 private theorem seqSkip_zero_io_flops (env : String → Nat) {a b : GStmt}
     (ha : IoFlopsBarrierEq (stmtCost env a) HardwareCost.zero)
@@ -1527,6 +1621,16 @@ theorem lowerHStmtRawAux_io_flops_eq (arch : String) (ctaThreads : Nat) (env : S
       exact emitButterflyReduce_cost_eq env ctaThreads dst src kind flops stages
   | tileScan dst src kind flops stages =>
       exact emitButterflyReduce_cost_eq env ctaThreads dst src .sum flops stages
+  | loadRows dst tid rs k =>
+      rcases io_zero_unpack (emitRowsBase_zero_io_flops env rs) with ⟨a1, a2, a3, a4, a5, a6⟩
+      rcases emitLoadRowsAux_cost env ctaThreads tid dst.id k 0 with ⟨b1, b2, b3, b4, b5, b6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
+        HardwareCost.zero, a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
+  | storeRows src tid rs k =>
+      rcases io_zero_unpack (emitRowsBase_zero_io_flops env rs) with ⟨a1, a2, a3, a4, a5, a6⟩
+      rcases emitStoreRowsAux_cost env ctaThreads tid src.id k 0 with ⟨b1, b2, b3, b4, b5, b6⟩
+      simp [IoFlopsBarrierEq, lowerHStmtRawAux, stmtCost, hStmtCost, HardwareCost.seq,
+        HardwareCost.zero, a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, b6]
 
 theorem lowerHStmtRaw_io_flops_eq (arch : String) (env : String → Nat)
     (smems : List SmemTileSpec) (s : HStmt) :

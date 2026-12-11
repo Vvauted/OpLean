@@ -528,7 +528,7 @@ private lemma butterflyU32_eq_ofNat_bSumNat (valNat : Nat → Nat) :
   | 0, _ => rfl
   | k + 1, t => by
       simp only [butterflyTree, butterflyStepVal, HReduceKind.isFloat, Bool.false_eq_true, ↓reduceIte,
-        bSumNat]
+        (by decide : (HReduceKind.sumU32 == HReduceKind.fmax) = false), bSumNat]
       rw [butterflyU32_eq_ofNat_bSumNat valNat k (t ^^^ 2 ^ k),
         butterflyU32_eq_ofNat_bSumNat valNat k t]
       apply BitVec.eq_of_toNat_eq

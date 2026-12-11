@@ -245,9 +245,50 @@ theorem matPhase_drf (hk : HKernel) (NW : Nat) {s : HStmt} (hM : matPhaseOk hk N
 -- 4. Phase decomposition
 -- ===========================================================================
 
-/-- One phase: scalar or matrix. -/
+-- ===========================================================================
+-- 3b. Read-only phases and row-store phases
+-- ===========================================================================
+
+/-- The lowering of a phase (as `lowerHStmt_sim` sees it at top level). -/
+def phaseLower (hk : HKernel) (s : HStmt) : GStmt :=
+  lowerHStmtRawAux hk.arch hk.ctaThreads hk.tensors hk.u32Params hk.smemTiles [] s
+    hk.hoistMatrixAddrs
+
+/-- **Read-only phase** (decided on the lowered code): no instruction writes LDS or HBM and there
+is no barrier. Such a phase is race free whatever its statements are (`readOnlyPhase_drf`);
+e.g. row-tile loads (`loadRows`, broadcast loads) with element-wise maps. -/
+def readOnlyPhaseOk (hk : HKernel) (s : HStmt) : Bool :=
+  (phaseLower hk s).checkAll (fun ins => !instrHasLdsW ins && !instrHasHbmW ins) (fun _ => true) &&
+    !(phaseLower hk s).hasBarrier
+
+theorem readOnlyPhase_drf (hk : HKernel) (NW : Nat) {s : HStmt} (hR : readOnlyPhaseOk hk s = true)
+    {bv : BvWorkgroupState NW 32} {tr : MProg 32} (hT : GTrace (phaseLower hk s) bv tr) :
+    DrfAlongLockstep tr bv := by
+  simp only [readOnlyPhaseOk, Bool.and_eq_true, Bool.not_eq_true'] at hR
+  exact DrfAlongLockstep.of_readOnly hT hR.2 hR.1
+
+/-- **Row-store phase**: exactly one row-tile store (`rowStoreOk`). -/
+def rowStorePhaseOk (hk : HKernel) (NW : Nat) : HStmt → Bool
+  | .storeRows src tid _ k => rowStoreOk hk NW src tid k
+  | _ => false
+
+theorem rowStorePhase_drf (hk : HKernel) (n : Nat) {s : HStmt}
+    (hR : rowStorePhaseOk hk (n + 2) s = true) {t : TState (n + 2)}
+    {bv : BvWorkgroupState (n + 2) 32} (hm : TMatchesBv hk (n + 2) t bv false) {tr : MProg 32}
+    (hT : GTrace (phaseLower hk s) bv tr) : DrfAlongLockstep tr bv := by
+  cases s with
+  | storeRows src tid rs k =>
+      simp only [rowStorePhaseOk, rowStoreOk, rowLeafOk, Bool.and_eq_true, decide_eq_true_eq] at hR
+      obtain ⟨⟨⟨⟨⟨⟨hd, htid⟩, hcta⟩, hY⟩, _⟩, hK⟩, _⟩ := hR
+      simp only [phaseLower, lowerHStmtRawAux] at hT
+      exact storeRows_drf (by omega) rs tid src.id k t.wgY (t.ptrs tid) hk.ctaThreads hcta
+        (by rw [hcta]; exact hK) hd bv (fun w => hm.wgY_eq hY w) (fun w => hm.ptrs_eq w tid htid)
+        hm.lane_eq hT
+  | _ => simp [rowStorePhaseOk] at hR
+
+/-- One phase: scalar, matrix, read-only, or a row-tile store. -/
 def phaseOk (hk : HKernel) (NW : Nat) (s : HStmt) : Bool :=
-  scalarPhaseOk hk NW s || matPhaseOk hk NW s
+  scalarPhaseOk hk NW s || matPhaseOk hk NW s || readOnlyPhaseOk hk s || rowStorePhaseOk hk NW s
 
 /-- **Phase decomposition** `p₁ ; syncThreads ; p₂ ; … ; pₖ` (under an optional `parGrid`), each
 `pᵢ` passing `phaseOk`. -/
@@ -343,7 +384,7 @@ theorem phases_drf (hk : HKernel) (n : Nat) (mOk sOk : Bool)
       DrfAlongLockstep tr bv := by
     intro s hP hSm hSi hTi hSL t hp hu hx hy bv hm tr hT
     simp only [phaseOk, Bool.or_eq_true] at hP
-    rcases hP with hS | hM
+    rcases hP with ((hS | hM) | hRO) | hRS
     · have hL : hasScalarLeaf s = true := by
         simp only [scalarPhaseOk, Bool.and_eq_true] at hS; exact hS.1.1
       refine scalarPhase_drf hk (n + 2) hS hTi hm ?_ ?_ hT
@@ -351,6 +392,8 @@ theorem phases_drf (hk : HKernel) (n : Nat) (mOk sOk : Bool)
       · rw [hp, hx]; exact hPL.sep
     · refine matPhase_drf hk (n + 2) hM hNone hSafe hSingle hU32 hGt hLe hSm hSi hm ?_ hT
       rw [hu, hx, hy]; exact hPL.stores
+    · exact readOnlyPhase_drf hk (n + 2) hRO hT
+    · exact rowStorePhase_drf hk n hRS hm hT
   intro s
   induction s with
   | parGrid tag dims waves b ih =>
