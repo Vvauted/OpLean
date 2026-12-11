@@ -136,8 +136,8 @@ namespace GRegSpan
 def toSbRegs (r : GRegSpan) : List Nat :=
   let off := match r.kind with
     | .vgpr => 0
-    | .agpr => 1000
-    | .sgpr => 2000
+    | .agpr => sbAgprOffset
+    | .sgpr => sbSgprOffset
   (List.range r.count).map (fun i => off + r.base + i)
 
 /-- Scoreboard read set of a `v_wmma` `A`/`B` source span. `execWmma16x16x16Bf16` reads the eight
@@ -307,23 +307,23 @@ structure GKernel where
   deriving Repr, DecidableEq, Inhabited
 
 def srsrcRegs (srsrc : Nat) : List Nat :=
-  (List.range 4).map (fun i => 2000 + srsrc + i)
+  (List.range 4).map (fun i => sbSgprOffset + srsrc + i)
 
 namespace GStmt
 
 /-- Architecture-aware scoreboard hardware event of an atomic `GStmt`; `none` for composite/control-flow statements. -/
 def atomicSbOpFor? (arch : String) : GStmt → Option SbOp
-  | .letScalar dst .mov src0 _ => some (.valuOrMfma [2000 + src0] [2000 + dst])
-  | .letScalar dst .add src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
-  | .letScalar dst .sub src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
-  | .letScalar _ .cmpLt src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [])
-  | .letScalar dst .mul src0 src1 => some (.valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst])
-  | .letScalar dst (.shl _) src0 _ => some (.valuOrMfma [2000 + src0] [2000 + dst])
-  | .letScalar dst (.addImm _) src0 _ => some (.valuOrMfma [2000 + src0] [2000 + dst])
-  | .letScalar dst (.movk _) _ _ => some (.valuOrMfma [] [2000 + dst])
+  | .letScalar dst .mov src0 _ => some (.valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst])
+  | .letScalar dst .add src0 src1 => some (.valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [sbSgprOffset + dst])
+  | .letScalar dst .sub src0 src1 => some (.valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [sbSgprOffset + dst])
+  | .letScalar _ .cmpLt src0 src1 => some (.valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [])
+  | .letScalar dst .mul src0 src1 => some (.valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [sbSgprOffset + dst])
+  | .letScalar dst (.shl _) src0 _ => some (.valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst])
+  | .letScalar dst (.addImm _) src0 _ => some (.valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst])
+  | .letScalar dst (.movk _) _ _ => some (.valuOrMfma [] [sbSgprOffset + dst])
   | .sLoad sdst count sbase _ =>
-      some (.issueLgkm [2000 + sbase, 2000 + sbase + 1]
-        ((List.range count).map (fun i => 2000 + sdst + i)) false false)
+      some (.issueLgkm [sbSgprOffset + sbase, sbSgprOffset + sbase + 1]
+        ((List.range count).map (fun i => sbSgprOffset + sdst + i)) false false)
   | .valu dst _ srcs _ => some (.valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs)
   | .valuOp dst _ srcs _ => some (.valuOrMfma (srcs.flatMap GValuSrc.toSbRegs) dst.toSbRegs)
   | .mfma accDst srcA srcB accSrc _ _ _ _ =>
@@ -331,21 +331,21 @@ def atomicSbOpFor? (arch : String) : GStmt → Option SbOp
   | .wmma dst srcA srcB accSrc _ _ _ _ =>
       some (.valuOrMfma (srcA.wmmaSrcSbRegs ++ srcB.wmmaSrcSbRegs ++ accSrc.toSbRegs) dst.toSbRegs)
   | .hbmLoad dst addrVgpr srsrc soffset _ _ _ =>
-      some (.issueVm (addrVgpr :: srsrcRegs srsrc ++ [2000 + soffset]) dst.toSbRegs false)
+      some (.issueVm (addrVgpr :: srsrcRegs srsrc ++ [sbSgprOffset + soffset]) dst.toSbRegs false)
   | .hbmLoadToLds addrVgpr srsrc soffset _ _ _ _ =>
-      some (.issueVmLds (addrVgpr :: srsrcRegs srsrc ++ [2000 + soffset]))
+      some (.issueVmLds (addrVgpr :: srsrcRegs srsrc ++ [sbSgprOffset + soffset]))
   | .hbmStore src addrVgpr srsrc soffset _ _ _ =>
       if arch == "gfx1100" then
-        some (.issueVs (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [2000 + soffset]))
+        some (.issueVs (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [sbSgprOffset + soffset]))
       else
-        some (.issueVm (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true)
+        some (.issueVm (src.toSbRegs ++ [addrVgpr] ++ srsrcRegs srsrc ++ [sbSgprOffset + soffset]) [] true)
   | .globalLoad dst vaddr saddr _ _ _ _ =>
-      some (.issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] dst.toSbRegs false)
+      some (.issueVm [vaddr, sbSgprOffset + saddr, sbSgprOffset + saddr + 1] dst.toSbRegs false)
   | .globalStore src vaddr saddr _ _ _ _ =>
       if arch == "gfx1100" then
-        some (.issueVs (src.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]))
+        some (.issueVs (src.toSbRegs ++ [vaddr, sbSgprOffset + saddr, sbSgprOffset + saddr + 1]))
       else
-        some (.issueVm (src.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true)
+        some (.issueVm (src.toSbRegs ++ [vaddr, sbSgprOffset + saddr, sbSgprOffset + saddr + 1]) [] true)
   | .ldsRead dst addrVgpr _ _ _ _ =>
       some (.issueLgkm [addrVgpr] dst.toSbRegs true false)
   | .ldsWrite addrVgpr src _ _ _ _ =>

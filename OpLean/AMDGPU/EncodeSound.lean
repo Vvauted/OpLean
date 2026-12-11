@@ -2882,7 +2882,8 @@ theorem rdna3_encode_decode_instr_sound (pc : Nat) (targetPc? : Option Nat) (ins
 
 /-- Semantic field soundness: RDNA3 `s_waitcnt` lowers, encodes to 4 bytes, decodes back to `.sopp 9 simm`,
 and recovers the exact hardware wait counters `(vm, lgkm, 7)`. -/
-theorem rdna3_waitcnt_roundtrip (pc : Nat) (vm lgkm : Nat) (hvm : vm < 63) (hlgkm : lgkm < 63) :
+theorem rdna3_waitcnt_roundtrip (pc : Nat) (vm lgkm : Nat) (hvm : vm < gfx1100.waitVmMax)
+    (hlgkm : lgkm < gfx1100.waitLgkmMax) :
     ∃ simm,
       lowerCdna3InstrRdna3 pc none (.sWaitcnt vm lgkm) = some (.sopp 9 simm) ∧
       Rdna3DecodedWord.decodeBytes (Rdna3DecodedWord.sopp 9 simm).encodeBytes = some (.sopp 9 simm) ∧
@@ -5040,7 +5041,8 @@ theorem cdna3_encode_decode_instr_sound (pc : Nat) (targetPc? : Option Nat) (ins
 
 /-- Semantic field soundness: CDNA3 `s_waitcnt` lowers, encodes to 4 bytes, decodes back to `.sopp 12 simm`,
 and recovers the exact hardware wait counters `(vm, lgkm, 7)`. -/
-theorem cdna3_waitcnt_roundtrip (pc : Nat) (vm lgkm : Nat) (hvm : vm < 63) (hlgkm : lgkm < 15) :
+theorem cdna3_waitcnt_roundtrip (pc : Nat) (vm lgkm : Nat) (hvm : vm < gfx942.waitVmMax)
+    (hlgkm : lgkm < gfx942.waitLgkmMax) :
     ∃ simm,
       lowerCdna3InstrCdna3 pc none (.sWaitcnt vm lgkm) = some (.sopp 12 simm) ∧
       Cdna3DecodedWord.decodeBytes (Cdna3DecodedWord.sopp 12 simm).encodeBytes = some (.sopp 12 simm) ∧

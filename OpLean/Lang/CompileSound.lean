@@ -44,12 +44,12 @@ private lemma absAnyRegPending_cons (r : ℕ) (rs : List ℕ) (a : AbsScoreboard
 private lemma absLdsReadRegPending_nil (a : AbsScoreboard) :
     absLdsReadRegPending [] a = false := rfl
 
-private lemma absLdsReadRegPending_scalar {r : ℕ} (hrGe : 2000 ≤ r) (a : AbsScoreboard) :
+private lemma absLdsReadRegPending_scalar {r : ℕ} (hrGe : sbSgprOffset ≤ r) (a : AbsScoreboard) :
     absLdsReadRegPending [r] a = false := by
   unfold absLdsReadRegPending
-  have hflt : ([r].filter (· < 2000)) = [] := by
+  have hflt : ([r].filter (· < sbSgprOffset)) = [] := by
     simp only [List.filter_cons, List.filter_nil]
-    have hf : decide (r < 2000) = false := decide_eq_false (by omega)
+    have hf : decide (r < sbSgprOffset) = false := decide_eq_false (by omega)
     simp [hf]
   simp [hflt]
 
@@ -70,7 +70,7 @@ private lemma absStepSafe_scalarRead2 (r₁ r₂ : ℕ) (a : AbsScoreboard)
   simp [absStepSafe, absStepRegSafe, absStepLdsSafe, h12, absAnyRegPending_nil, absLdsReadRegPending_nil]
 
 private lemma absStepSafe_scalarRw1 (r : ℕ) (a : AbsScoreboard)
-    (hr : absAnyRegPending [r] a = false) (hrGe : 2000 ≤ r) :
+    (hr : absAnyRegPending [r] a = false) (hrGe : sbSgprOffset ≤ r) :
     absStepSafe a (.valuOrMfma [r] [r]) = true := by
   simp [absStepSafe, absStepRegSafe, absStepLdsSafe, hr, absLdsReadRegPending_scalar hrGe]
 
@@ -547,6 +547,6 @@ theorem compileKernel_zero_spill (k : GKernel) {minWaves : ℕ}
 theorem compileKernel_lds_within_mi300x (k : GKernel) {minWaves : ℕ}
     (h : GRealizable k minWaves) :
     (compileKernel k).ldsBytes ≤ cdna3LdsBytesMax :=
-  h.2.1.1
+  Nat.le_trans h.2.1.1 (Nat.le_of_eq k.hw_ldsBytes)
 
 end OpLean.Lang

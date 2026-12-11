@@ -48,15 +48,15 @@ def Stmt.loadsOk (p : Prog) : Stmt → Bool
   | .loop _ _ _ b => b.loadsOk p
   | .copy (.view _ _ col) (.sh s) false =>
       match iterForm col.its with
-      | some (it, k) => decide (it < 18 ∧ k / 16 ≤ 64 ∧
+      | some (it, k) => decide (it < loopSlots ∧ k / 16 ≤ 64 ∧
           col.c / 16 + (p.shared.getD s default).cols / 16 ≤ 2048)
       | none => true
   | _ => true
 
 /-- **Syntactic fragment of the machine gate** (beyond the typing). -/
 structure MixFrag (p : Prog) : Prop where
-  bufs : p.bufs.length ≤ 8
-  params : (collectLins p).length + p.body.nScalars ≤ 16
+  bufs : p.bufs.length ≤ ptrSlots
+  params : (collectLins p).length + p.body.nScalars ≤ u32ParamSlots
   shared : p.shared ≠ []
   flat : p.body.flatLoops true = true
   loads : p.body.loadsOk p = true

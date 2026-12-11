@@ -191,8 +191,8 @@ structure RegAllocPlan where
 def checkRegAllocValid (plan : RegAllocPlan) : Bool :=
   let vgprOk := plan.slots.all fun s =>
     match s.kind with
-    | .vgpr => 0 < s.count && s.base + s.count ≤ plan.vgprBudget && plan.vgprBudget ≤ 256
-    | .sgpr => 0 < s.count && s.base + s.count ≤ plan.sgprBudget && plan.sgprBudget ≤ 102
+    | .vgpr => 0 < s.count && s.base + s.count ≤ plan.vgprBudget && plan.vgprBudget ≤ OpLean.AMDGPU.gfx1100.vgprs
+    | .sgpr => 0 < s.count && s.base + s.count ≤ plan.sgprBudget && plan.sgprBudget ≤ OpLean.AMDGPU.gfx1100.sgprs
     | .agpr => 0 < s.count && s.base + s.count ≤ 256
   let disjointOk := plan.slots.all fun s₁ =>
     plan.slots.all fun s₂ =>

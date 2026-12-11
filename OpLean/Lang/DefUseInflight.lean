@@ -62,11 +62,11 @@ omit [OpLean.Lang.HwFp] in
 private theorem foldl_addCode_inv :
     ∀ (codes : List Nat) (D : DefSet),
       (∀ r, (codes.foldl DefSet.addCode D).v.testBit r = true →
-        D.v.testBit r = true ∨ (r < 1000 ∧ r ∈ codes)) ∧
+        D.v.testBit r = true ∨ (r < sbAgprOffset ∧ r ∈ codes)) ∧
       (∀ r, (codes.foldl DefSet.addCode D).a.testBit r = true →
-        D.a.testBit r = true ∨ (r < 1000 ∧ 1000 + r ∈ codes)) ∧
+        D.a.testBit r = true ∨ (r < sbAgprOffset ∧ sbAgprOffset + r ∈ codes)) ∧
       (∀ s, (codes.foldl DefSet.addCode D).s.testBit s = true →
-        D.s.testBit s = true ∨ 2000 + s ∈ codes) ∧
+        D.s.testBit s = true ∨ sbSgprOffset + s ∈ codes) ∧
       (codes.foldl DefSet.addCode D).scc = D.scc
   | [], D => ⟨fun _ h => Or.inl h, fun _ h => Or.inl h, fun _ h => Or.inl h, rfl⟩
   | c :: rest, D => by
@@ -74,37 +74,37 @@ private theorem foldl_addCode_inv :
       refine ⟨fun r hr => ?_, fun r hr => ?_, fun s hs => ?_, ?_⟩
       · rcases ihV r hr with h0 | ⟨hlt, hm⟩
         · unfold DefSet.addCode at h0
-          by_cases h1 : c < 1000
+          by_cases h1 : c < sbAgprOffset
           · simp only [h1, ↓reduceIte, Nat.testBit_or, nat_testBit_one_shiftLeft,
               Bool.or_eq_true, decide_eq_true_eq] at h0
             rcases h0 with hd | rfl
             · exact Or.inl hd
             · exact Or.inr ⟨h1, List.mem_cons_self⟩
-          · by_cases h2 : c < 2000 <;> simp only [h1, h2, ↓reduceIte] at h0 <;> exact Or.inl h0
+          · by_cases h2 : c < sbSgprOffset <;> simp only [h1, h2, ↓reduceIte] at h0 <;> exact Or.inl h0
         · exact Or.inr ⟨hlt, List.mem_cons_of_mem c hm⟩
       · rcases ihA r hr with h0 | ⟨hlt, hm⟩
         · unfold DefSet.addCode at h0
-          by_cases h1 : c < 1000
+          by_cases h1 : c < sbAgprOffset
           · simp only [h1, ↓reduceIte] at h0; exact Or.inl h0
-          · by_cases h2 : c < 2000
+          · by_cases h2 : c < sbSgprOffset
             · simp only [h1, h2, ↓reduceIte, Nat.testBit_or, nat_testBit_one_shiftLeft,
                 Bool.or_eq_true, decide_eq_true_eq] at h0
               rcases h0 with hd | rfl
               · exact Or.inl hd
-              · exact Or.inr ⟨by omega, by rw [show 1000 + (c - 1000) = c by omega]; exact List.mem_cons_self⟩
+              · exact Or.inr ⟨by omega, by rw [show sbAgprOffset + (c - sbAgprOffset) = c by omega]; exact List.mem_cons_self⟩
             · simp only [h1, h2, ↓reduceIte] at h0; exact Or.inl h0
         · exact Or.inr ⟨hlt, List.mem_cons_of_mem c hm⟩
       · rcases ihS s hs with h0 | hm
         · unfold DefSet.addCode at h0
-          by_cases h1 : c < 1000
+          by_cases h1 : c < sbAgprOffset
           · simp only [h1, ↓reduceIte] at h0; exact Or.inl h0
-          · by_cases h2 : c < 2000
+          · by_cases h2 : c < sbSgprOffset
             · simp only [h1, h2, ↓reduceIte] at h0; exact Or.inl h0
             · simp only [h1, h2, ↓reduceIte, Nat.testBit_or, nat_testBit_one_shiftLeft,
                 Bool.or_eq_true, decide_eq_true_eq] at h0
               rcases h0 with hd | rfl
               · exact Or.inl hd
-              · exact Or.inr (by rw [show 2000 + (c - 2000) = c by omega]; exact List.mem_cons_self)
+              · exact Or.inr (by rw [show sbSgprOffset + (c - sbSgprOffset) = c by omega]; exact List.mem_cons_self)
         · exact Or.inr (List.mem_cons_of_mem c hm)
       · simp only [List.foldl_cons]
         rw [ihC]
@@ -113,9 +113,9 @@ private theorem foldl_addCode_inv :
 
 omit [OpLean.Lang.HwFp] in
 theorem ofCodes_testBit_mem (codes : List Nat) :
-    (∀ r, (DefSet.ofCodes codes).v.testBit r = true → r < 1000 ∧ r ∈ codes) ∧
-    (∀ r, (DefSet.ofCodes codes).a.testBit r = true → r < 1000 ∧ 1000 + r ∈ codes) ∧
-    (∀ s, (DefSet.ofCodes codes).s.testBit s = true → 2000 + s ∈ codes) := by
+    (∀ r, (DefSet.ofCodes codes).v.testBit r = true → r < sbAgprOffset ∧ r ∈ codes) ∧
+    (∀ r, (DefSet.ofCodes codes).a.testBit r = true → r < sbAgprOffset ∧ sbAgprOffset + r ∈ codes) ∧
+    (∀ s, (DefSet.ofCodes codes).s.testBit s = true → sbSgprOffset + s ∈ codes) := by
   obtain ⟨hv, ha, hs, _⟩ := foldl_addCode_inv codes DefSet.empty
   exact ⟨fun r hr => (hv r hr).resolve_left (by simp [DefSet.empty]),
     fun r hr => (ha r hr).resolve_left (by simp [DefSet.empty]),
@@ -197,7 +197,7 @@ theorem instrDefReads_le_diff_pend {W : Nat} {arch : String} {ins : Cdna3Instr}
     intro e he
     cases hw : instrWritesAgpr e.ins r
     · simp
-    · exact absurd hmemR (hdisj e he (1000 + r) (instrWritesAgpr_mem (hok e he).wf hw).2)
+    · exact absurd hmemR (hdisj e he (sbAgprOffset + r) (instrWritesAgpr_mem (hok e he).wf hw).2)
   · intro s hs
     have hDs : D.s.testBit s = true := DefSet.le_s hle hs
     have hmemR := hS s hs
@@ -207,7 +207,7 @@ theorem instrDefReads_le_diff_pend {W : Nat} {arch : String} {ins : Cdna3Instr}
     intro e he
     cases hw : instrWritesSgpr e.ins s
     · simp
-    · exact absurd hmemR (hdisj e he (2000 + s) (instrWritesSgpr_mem (hok e he).wf hw))
+    · exact absurd hmemR (hdisj e he (sbSgprOffset + s) (instrWritesSgpr_mem (hok e he).wf hw))
   · intro hc
     have hDc : D.scc = true := DefSet.le_scc hle hc
     simp [DefSet.diff, hDc, pendDefWrites_scc_false pend hok]

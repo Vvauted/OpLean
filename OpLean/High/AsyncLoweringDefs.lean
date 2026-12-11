@@ -221,7 +221,7 @@ has between 2 and 16 waves. -/
 structure AsyncCtx (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec) : Prop where
   hoist : hk.hoistMatrixAddrs = some hs
   safe : SmemLayoutSafe hk.smemTiles NW hk.body = true
-  u32Len : hk.u32Params.length ≤ 16
+  u32Len : hk.u32Params.length ≤ u32ParamSlots
   nwGt : 1 < NW
   nwLe : NW ≤ 16
 

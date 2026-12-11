@@ -803,16 +803,32 @@ def gfx11HzPass (J : List (Nat × Nat)) (oldOuts : List Gfx11HzState) :
       let r := gfx11HzPass J oldOuts bs (i + 1) b.succs sout
       (sin :: r.1, sout :: r.2)
 
+/-- Forward passes from the out-states `outs` until they are stable (a pass returns them
+unchanged) or the fuel runs out. -/
 def gfx11HzIter (blocks : List Cdna3Block) (J : List (Nat × Nat)) :
     Nat → List Gfx11HzState → List Gfx11HzState
   | 0, outs => outs
-  | n + 1, outs => gfx11HzIter blocks J n (gfx11HzPass J outs blocks 0 [] {}).2
+  | n + 1, outs =>
+      let outs' := (gfx11HzPass J outs blocks 0 [] {}).2
+      if outs' == outs then outs else gfx11HzIter blocks J n outs'
 
-/-- Untrusted invariant inference: four forward passes (every kernel converges within three);
+/-- Fuel of the fixed-point iteration, derived from the size of the lattice: an out-state holds
+seven VGPR masks (`t0 … t5`, `wd`, bits below `gfx1100.vgprs`) and the `(wk, we)` information,
+which a join can only drop, so a strictly ascending chain of out-states of one block has at most
+`7·vgprs + 2` steps and a strictly ascending chain of out-state vectors at most
+`blocks · (7·vgprs + 2)`. Starting from the bottom vector, the passes ascend (the transfer
+functions are monotone), so `gfx11HzFuel` passes reach the fixed point. The result is untrusted
+in any case: `gfx11CheckInv` re-validates it, so a shorter iteration could only make the check
+fail (incompleteness), never pass wrongly. -/
+def gfx11HzFuel (blocks : List Cdna3Block) : Nat :=
+  blocks.length * (7 * gfx1100.vgprs + 2) + 1
+
+/-- Untrusted invariant inference: forward passes from the bottom state until the out-states are
+stable (`gfx11HzIter`, at most `gfx11HzFuel` passes), then the in-states of one more pass;
 `gfx11CheckInv` validates the result. -/
 def gfx11HzAnalyze (blocks : List Cdna3Block) : List Gfx11HzState :=
   let J := gfx11JumpEdges blocks
-  (gfx11HzPass J (gfx11HzIter blocks J 3 (blocks.map fun _ => {})) blocks 0 [] {}).1
+  (gfx11HzPass J (gfx11HzIter blocks J (gfx11HzFuel blocks) (blocks.map fun _ => {})) blocks 0 [] {}).1
 
 /-- **Program-level hazard property.** A gfx1100 program runs in wave32 (the hazard rules above are
 the wave32 ones; wave64 adds `VALUPartialForwarding` and `VALUMaskWrite`) and is free of the gfx11

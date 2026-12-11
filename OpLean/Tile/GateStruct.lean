@@ -42,8 +42,12 @@ set_option linter.unusedSimpArgs false
 operand rule (`instrOperandsOk`). -/
 def pcomb (i : Cdna3Instr) : Bool := instrCtrlPure i && instrInflightWf "gfx1100" i && instrOperandsOk i
 
+/-- Structural well-formedness of a lowered gfx1100 statement: layout-safe for `gfx1100`, VGPR
+watermark inside the fixed tile-register map (`tileVgprWatermark`), no AGPR, SGPR watermark inside
+the gfx1100 SGPR file, static LDS offsets inside `lb`, per-instruction in-flight conditions. -/
 def GOk (lb : Nat) (s : GStmt) : Prop :=
-  checkLayoutSafeBool s = true ∧ s.maxVgprUsed ≤ 240 ∧ s.maxAgprUsed ≤ 0 ∧ s.maxSgprUsed ≤ 102 ∧
+  checkLayoutSafeBool gfx1100 s = true ∧ s.maxVgprUsed ≤ tileVgprWatermark ∧ s.maxAgprUsed ≤ 0 ∧
+    s.maxSgprUsed ≤ gfx1100.sgprs ∧
     s.ldsStaticFit lb = true ∧ s.checkAll pcomb (fun _ => true) = true
 
 def gWaitOnly : GStmt → Bool
@@ -56,7 +60,8 @@ theorem GOk.seq {lb : Nat} {a b : GStmt} (ha : GOk lb a) (hb : GOk lb b) : GOk l
   obtain ⟨b1, b2, b3, b4, b5, b6⟩ := hb
   refine ⟨by simp [checkLayoutSafeBool, a1, b1], ?_, ?_, ?_, by simp [GStmt.ldsStaticFit, a5, b5],
     by simp [a6, b6]⟩ <;>
-    simp only [GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed, Nat.max_le] <;> omega
+    simp only [GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed, Nat.max_le, gfx1100_sgprs] at * <;>
+    omega
 
 theorem GOk.of_waitOnly (lb : Nat) (s : GStmt) (h : gWaitOnly s = true) : GOk lb s := by
   induction s with
@@ -103,8 +108,11 @@ section Ctrl
 variable {lb : Nat}
 
 theorem GOk.iff_forRange {tag : String} {iter lim : Nat} {trp : GDimExpr} {bd : GStmt} :
-    GOk lb (.forRange tag iter lim trp bd) ↔ (2 ≤ iter ∧ iter ≤ 101 ∧ lim ≤ 101) ∧ GOk lb bd := by
+    GOk lb (.forRange tag iter lim trp bd) ↔
+      (2 ≤ iter ∧ iter < gfx1100.sgprs ∧ lim < gfx1100.sgprs) ∧ GOk lb bd := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
+    gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes, gfx1100_inlineConstMax, gfx1100_simm16Limit,
+    gfx1100_smemOffsetLimit, gfx1100_globalOffsetLimit, gfx1100_dsOffsetLimit,
     GStmt.ldsStaticFit, GStmt.checkAll_forRange, Bool.true_and, Bool.and_eq_true, decide_eq_true_eq,
     Nat.max_le]
   constructor
@@ -114,16 +122,22 @@ theorem GOk.iff_forRange {tag : String} {iter lim : Nat} {trp : GDimExpr} {bd : 
 theorem GOk.iff_ctaGrid {tag : String} {n : GDimExpr} {w : Nat} {bd : GStmt} :
     GOk lb (.ctaGrid tag n w bd) ↔ 0 < w ∧ GOk lb bd := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
+    gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes, gfx1100_inlineConstMax, gfx1100_simm16Limit,
+    gfx1100_smemOffsetLimit, gfx1100_globalOffsetLimit, gfx1100_dsOffsetLimit,
     GStmt.ldsStaticFit, GStmt.checkAll_ctaGrid, Bool.and_eq_true, decide_eq_true_eq]
   tauto
 
 theorem GOk.iff_call {nm : String} {bd : GStmt} : GOk lb (.call nm bd) ↔ GOk lb bd := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
+    gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes, gfx1100_inlineConstMax, gfx1100_simm16Limit,
+    gfx1100_smemOffsetLimit, gfx1100_globalOffsetLimit, gfx1100_dsOffsetLimit,
     GStmt.ldsStaticFit, GStmt.checkAll_call]
 
 theorem GOk.iff_ifScalar {tag : String} {c : Nat} {t e : GStmt} :
-    GOk lb (.ifScalar tag c t e) ↔ c ≤ 101 ∧ GOk lb t ∧ GOk lb e := by
+    GOk lb (.ifScalar tag c t e) ↔ c < gfx1100.sgprs ∧ GOk lb t ∧ GOk lb e := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
+    gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes, gfx1100_inlineConstMax, gfx1100_simm16Limit,
+    gfx1100_smemOffsetLimit, gfx1100_globalOffsetLimit, gfx1100_dsOffsetLimit,
     GStmt.ldsStaticFit, GStmt.checkAll_ifScalar, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
   constructor
   · rintro ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨f0, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
@@ -132,8 +146,10 @@ theorem GOk.iff_ifScalar {tag : String} {c : Nat} {t e : GStmt} :
     exact ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨by omega, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
 
 theorem GOk.iff_predSplit {tag : String} {c : Nat} {t e : GStmt} :
-    GOk lb (.predSplit tag c t e) ↔ c ≤ 101 ∧ GOk lb t ∧ GOk lb e := by
+    GOk lb (.predSplit tag c t e) ↔ c < gfx1100.sgprs ∧ GOk lb t ∧ GOk lb e := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
+    gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes, gfx1100_inlineConstMax, gfx1100_simm16Limit,
+    gfx1100_smemOffsetLimit, gfx1100_globalOffsetLimit, gfx1100_dsOffsetLimit,
     GStmt.ldsStaticFit, GStmt.checkAll_predSplit, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
   constructor
   · rintro ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨f0, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
@@ -143,8 +159,10 @@ theorem GOk.iff_predSplit {tag : String} {c : Nat} {t e : GStmt} :
 
 theorem GOk.iff_pingPong {tag : String} {iter lim : Nat} {ht : GDimExpr} {p p0 p1 e : GStmt} :
     GOk lb (.pingPong tag iter lim ht p p0 p1 e) ↔
-      (2 ≤ iter ∧ iter ≤ 101 ∧ lim ≤ 101) ∧ GOk lb p ∧ GOk lb p0 ∧ GOk lb p1 ∧ GOk lb e := by
+      (2 ≤ iter ∧ iter < gfx1100.sgprs ∧ lim < gfx1100.sgprs) ∧ GOk lb p ∧ GOk lb p0 ∧ GOk lb p1 ∧ GOk lb e := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
+    gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes, gfx1100_inlineConstMax, gfx1100_simm16Limit,
+    gfx1100_smemOffsetLimit, gfx1100_globalOffsetLimit, gfx1100_dsOffsetLimit,
     GStmt.ldsStaticFit, GStmt.checkAll_pingPong, Bool.true_and, Bool.and_eq_true, decide_eq_true_eq,
     Nat.max_le]
   constructor
@@ -233,6 +251,7 @@ theorem log2_le_64 {k : Nat} (h : k ≤ 64) : Nat.log2 k ≤ 6 := log2_le_of_lt_
 macro "gok_close" : tactic => `(tactic| (
   (try dsimp only [GRegSpan.v, GRegSpan.s, gReg, zReg, TileReg.vec, TileReg.acc,
     physPtrSaddr, physLoopIterSgpr, physLoopLimSgpr, physContractAcc] at *);
+  (try simp only [gfx1100_sgprs, gfx1100_vgprs, gfx1100_ldsBytes] at *);
   simp [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
     GStmt.ldsStaticFit, allValidValuSrcsBool, isValidValuSrcBool, isVgprSrcBool, GRegSpan.maxVgprEnd,
     GRegSpan.maxAgprEnd, GRegSpan.maxSgprEnd, GValuSrc.maxVgprEnd, GValuSrc.maxAgprEnd,
@@ -250,7 +269,7 @@ theorem gok_barrier (lb : Nat) : GOk lb .barrier := by
   simp [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
     GStmt.ldsStaticFit]
 
-theorem gok_zeroSpan (lb : Nat) : ∀ (n base : Nat), base + n ≤ 240 → GOk lb (emitZeroVgprSpan base n)
+theorem gok_zeroSpan (lb : Nat) : ∀ (n base : Nat), base + n ≤ tileVgprWatermark → GOk lb (emitZeroVgprSpan base n)
   | 0, _, _ => by simp only [emitZeroVgprSpan]; exact gok_skip lb
   | 1, base, h => by simp only [emitZeroVgprSpan]; gok_close
   | n + 2, base, h => by
@@ -258,8 +277,8 @@ theorem gok_zeroSpan (lb : Nat) : ∀ (n base : Nat), base + n ≤ 240 → GOk l
       exact GOk.seq (by gok_close) (gok_zeroSpan lb (n + 1) (base + 1) (by omega))
 
 theorem gok_storeElems (lb accBase sAddr sStride els txn : Nat) (he : 0 < els) (ht : 0 < txn) (hs : sAddr % 2 = 0)
-    (hs1 : sAddr + 1 ≤ 101) (hst : sStride ≤ 101) :
-    ∀ (n i : Nat), accBase + i + n ≤ 240 → GOk lb (emitStoreMatrixElemsAux accBase sAddr sStride els txn i n)
+    (hs1 : sAddr + 1 < gfx1100.sgprs) (hst : sStride < gfx1100.sgprs) :
+    ∀ (n i : Nat), accBase + i + n ≤ tileVgprWatermark → GOk lb (emitStoreMatrixElemsAux accBase sAddr sStride els txn i n)
   | 0, _, _ => by simp only [emitStoreMatrixElemsAux]; exact gok_skip lb
   | 1, i, h => by simp only [emitStoreMatrixElemsAux]; gok_close
   | n + 2, i, h => by
@@ -270,7 +289,7 @@ theorem gok_storeElems (lb accBase sAddr sStride els txn : Nat) (he : 0 < els) (
 /-- Source operands of an elaborated elementwise map: a register (VGPR span below the watermark) or
 a `u32` parameter. -/
 def SrcFine (lim : Nat) : HTileSrc → Prop
-  | .reg t => (physTileReg "gfx1100" t).base + lim ≤ 240
+  | .reg t => (physTileReg "gfx1100" t).base + lim ≤ tileVgprWatermark
   | .u32Param _ => True
   | .negInf => False
 
@@ -280,7 +299,7 @@ theorem SrcFine.mono {lim lim' : Nat} {s : HTileSrc} (h : SrcFine lim s) (hl : l
 
 theorem gok_mapElemAux (lb fl : Nat) (op : HMapOp) (s0 s1 : HTileSrc) (dstBase : Nat)
     (hop : op = .mov ∨ op = .exp ∨ ((op = .fadd ∨ op = .fmul ∨ op = .fmax) ∧ ∃ t, s1 = .reg t)) :
-    ∀ (n ele : Nat), dstBase + ele + n ≤ 240 → SrcFine (ele + n) s0 → SrcFine (ele + n) s1 →
+    ∀ (n ele : Nat), dstBase + ele + n ≤ tileVgprWatermark → SrcFine (ele + n) s0 → SrcFine (ele + n) s1 →
       GOk lb (emitTileMapElemAux "gfx1100" dstBase op s0 s1 fl ele n)
   | 0, _, _, _, _ => by simp only [emitTileMapElemAux]; exact gok_skip lb
   | n + 1, ele, h, h0, h1 => by
@@ -325,8 +344,8 @@ theorem gok_fragAddr (lb NW s o m fi : Nat) (sel : SmemWaveSel) (hfi : fi ≤ 64
         SmemTileSpec.rowByteShift, GWidth.byteShift]
       split_ifs <;> gok_close
 
-theorem gok_ldsRead (lb base ofs NW s o m : Nat) (hb : base + 4 ≤ 240) (ho : ofs + 16 ≤ lb)
-    (hlb : lb ≤ 65536) (h4 : ofs % 4 = 0) :
+theorem gok_ldsRead (lb base ofs NW s o m : Nat) (hb : base + 4 ≤ tileVgprWatermark) (ho : ofs + 16 ≤ lb)
+    (hlb : lb ≤ gfx1100.ldsBytes) (h4 : ofs % 4 = 0) :
     GOk lb (.ldsRead (GRegSpan.v base 4) 4 ofs .b128 (smSpec NW s o m).swizzle
       (smSpec NW s o m).bankReplays) := by
   simp only [smSpec, SmemTileSpec.bankReplays]
@@ -337,8 +356,8 @@ theorem gok_loadFromSmemFrags (lb dstBase ofs NW s o m : Nat) (sel : SmemWaveSel
       | .single => True
       | .waveRow cs st bi => cs ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64
       | .waveCol cm st bi => cm ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64)
-    (ho : ofs + 16 ≤ lb) (hlb : lb ≤ 65536) (h4 : ofs % 4 = 0) :
-    ∀ (n i : Nat), i + n ≤ 64 → dstBase + 4 * (i + n) ≤ 240 →
+    (ho : ofs + 16 ≤ lb) (hlb : lb ≤ gfx1100.ldsBytes) (h4 : ofs % 4 = 0) :
+    ∀ (n i : Nat), i + n ≤ 64 → dstBase + 4 * (i + n) ≤ tileVgprWatermark →
       GOk lb (emitLoadFromSmemFrags dstBase ofs .b128 (smSpec NW s o m) sel i n)
   | 0, _, _, _ => by simp only [emitLoadFromSmemFrags]; exact gok_skip lb
   | 1, i, hi, h => by
@@ -366,7 +385,7 @@ theorem gok_matStoreAddr (lb NW j : Nat) (g : AccGeo) (sr sc : Nat) (hNW : 2 ≤
     h0, h0', ite_true] <;> gok_close
 
 theorem gok_matTileAddr (lb NW j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 : NW ≤ 16)
-    (hit : it < 18) (hk : k ≤ 64) :
+    (hit : it < loopSlots) (hk : k ≤ 64) :
     GOk lb (emitMatrixTileAddrSpec (layAB NW) j it k bias byY) := by
   have hl : Nat.log2 NW ≤ 4 := log2_le_of_lt_pow (by omega)
   have h1 : ¬ NW ≤ 1 := by omega
@@ -377,8 +396,8 @@ theorem gok_matTileAddr (lb NW j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) 
     MatrixTileSpec.chunkElems]
   split_ifs <;> gok_close
 
-theorem gok_loopInit (lb iS lS : Nat) (nm : String) (us : List String) (h1 : 2 ≤ iS) (h2 : iS ≤ 101)
-    (h3 : 2 ≤ lS) (h4 : lS ≤ 101) : GOk lb (emitLoopInit iS lS (.param nm) us) := by
+theorem gok_loopInit (lb iS lS : Nat) (nm : String) (us : List String) (h1 : 2 ≤ iS) (h2 : iS < gfx1100.sgprs)
+    (h3 : 2 ≤ lS) (h4 : lS < gfx1100.sgprs) : GOk lb (emitLoopInit iS lS (.param nm) us) := by
   simp only [emitLoopInit]
   split <;> gok_close
 
@@ -401,7 +420,7 @@ theorem gok_l_tileZero_z :
 
 theorem gok_l_mapElem (dst : TileReg) (op : HMapOp) (s0 s1 : HTileSrc) (fl : Nat)
     (hop : op = .mov ∨ op = .exp ∨ ((op = .fadd ∨ op = .fmul ∨ op = .fmax) ∧ ∃ t, s1 = .reg t))
-    (hd : (physTileReg "gfx1100" dst).base + dst.dwords ≤ 240) (h0 : SrcFine dst.dwords s0)
+    (hd : (physTileReg "gfx1100" dst).base + dst.dwords ≤ tileVgprWatermark) (h0 : SrcFine dst.dwords s0)
     (h1 : SrcFine dst.dwords s1) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.tileMapElem dst op s0 s1 fl) none) := by
   have hn0 : (s0 == .negInf) = false := by cases s0 <;> simp_all [SrcFine]
@@ -452,7 +471,7 @@ theorem gok_l_epi (id nL : Nat) :
       exact (gok_l_epi id nL a).seq (gok_l_epi id nL b)
 
 theorem gok_l_load (NW b j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 : NW ≤ 16)
-    (hit : it < 18) (hk : k ≤ 64) :
+    (hit : it < loopSlots) (hk : k ≤ 64) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li
       (.loadMatrixTile gReg b j it k bias byY 256 16 .b128 (layAB NW)) none) := by
   simp only [lowerHStmtRawAux, Bool.false_eq_true, ite_false]
@@ -460,7 +479,7 @@ theorem gok_l_load (NW b j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 
     simp only [gReg, physTileReg, TileReg.vec]; gok_close)
 
 theorem gok_l_stage (NW s o m t : Nat) (hs : lookupSmemTile sm s = smSpec NW s o m) (hNW : 2 ≤ NW)
-    (ho : o + 512 * NW * t + 16 ≤ lb) (hlb : lb ≤ 65536) (h4 : o % 4 = 0) :
+    (ho : o + 512 * NW * t + 16 ≤ lb) (hlb : lb ≤ gfx1100.ldsBytes) (h4 : o % 4 = 0) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.stageToSmem s gReg t .b128) none) := by
   have hu := (smSpec_wf NW s o m).2.2.2.2
   simp only [lowerHStmtRawAux, hs, Bool.false_eq_true, ite_false, hu, ite_true,
@@ -472,12 +491,12 @@ theorem gok_l_stage (NW s o m t : Nat) (hs : lookupSmemTile sm s = smSpec NW s o
   gok_close
 
 theorem gok_l_loadFromSmem (NW s o m t x : Nat) (sel : SmemWaveSel)
-    (hs : lookupSmemTile sm s = smSpec NW s o m) (hNW : 2 ≤ NW) (hx : x < 40)
+    (hs : lookupSmemTile sm s = smSpec NW s o m) (hNW : 2 ≤ NW) (hx : x < tileVecSlots)
     (hsel : match sel with
       | .single => True
       | .waveRow cs st bi => cs ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64
       | .waveCol cm st bi => cm ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64)
-    (ho : o + 512 * NW * t + 16 ≤ lb) (hlb : lb ≤ 65536) (h4 : o % 4 = 0) :
+    (ho : o + 512 * NW * t + 16 ≤ lb) (hlb : lb ≤ gfx1100.ldsBytes) (h4 : o % 4 = 0) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.loadFromSmem (TileReg.vec x 8) s t .b128 sel)
       none) := by
   have hu := (smSpec_wf NW s o m).2.2.2.2
@@ -492,7 +511,7 @@ theorem gok_l_loadFromSmem (NW s o m t x : Nat) (sel : SmemWaveSel)
   · simp only [lowerHStmtRawAux, hs, hu, ite_true, hfc, smSpec_stageOffset _ _ _ _ _ hNW, hb]
     exact gok_loadFromSmemFrags lb _ _ NW s o m _ hsel ho hlb h4' 2 0 (by omega) (by omega)
 
-theorem gok_l_contract (a x y : Nat) (mn : String) (ha : a < 28) (hx : x < 40) (hy : y < 40)
+theorem gok_l_contract (a x y : Nat) (mn : String) (ha : a < tileAccSlots) (hx : x < tileVecSlots) (hy : y < tileVecSlots)
     (hxa : 8 + 4 * x + 8 ≤ 16 + 8 * a) (hya : 8 + 4 * y + 8 ≤ 16 + 8 * a) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.tileContract (TileReg.acc a 8)
       (TileReg.vec x 8) (TileReg.vec y 8) (TileReg.acc a 8) (.wmmaBf16 16 16 16 mn)) none) := by
@@ -509,8 +528,8 @@ theorem gok_l_store (NW id b j : Nat) (g : AccGeo) (sr sc : Nat) (hNW : 2 ≤ NW
   have hid : id % 28 < 28 := Nat.mod_lt _ (by omega)
   have hb8 : b % 8 < 8 := Nat.mod_lt _ (by omega)
   simp only [physTileReg, TileReg.acc, beq_self_eq_true, ite_true, GRegSpan.v, layC, physPtrSaddr]
-  exact gok_storeElems lb _ _ 37 32 32 (by omega) (by omega) (by omega) (by omega) (by omega) 8 0
-    (by omega)
+  exact gok_storeElems lb _ _ 37 32 32 (by omega) (by omega) (by omega) (by simp only [gfx1100_sgprs]; omega)
+    (by simp only [gfx1100_sgprs]; omega) 8 0 (by omega)
 
 theorem gok_l_sync : GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li .syncThreads none) := by
   simp only [lowerHStmtRawAux]; exact gok_barrier lb
@@ -520,10 +539,12 @@ theorem gok_l_forLoop (tag : String) (it : Nat) (nm : String) (bd : HStmt)
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.forLoop tag it (.param nm) bd) none) := by
   have h18 : it % 18 < 18 := Nat.mod_lt _ (by omega)
   simp only [lowerHStmtRawAux]
-  exact (gok_loopInit lb _ _ nm us (by simp only [physLoopIterSgpr]; omega) (by simp only [physLoopIterSgpr]; omega)
-      (by simp only [physLoopLimSgpr]; omega) (by simp only [physLoopLimSgpr]; omega)).seq
-    (GOk.iff_forRange.2 ⟨⟨by simp only [physLoopIterSgpr]; omega, by simp only [physLoopIterSgpr]; omega,
-      by simp only [physLoopLimSgpr]; omega⟩, hb _⟩)
+  exact (gok_loopInit lb _ _ nm us (by simp only [physLoopIterSgpr]; omega)
+      (by simp only [physLoopIterSgpr, gfx1100_sgprs]; omega)
+      (by simp only [physLoopLimSgpr]; omega) (by simp only [physLoopLimSgpr, gfx1100_sgprs]; omega)).seq
+    (GOk.iff_forRange.2 ⟨⟨by simp only [physLoopIterSgpr]; omega,
+      by simp only [physLoopIterSgpr, gfx1100_sgprs]; omega,
+      by simp only [physLoopLimSgpr, gfx1100_sgprs]; omega⟩, hb _⟩)
 
 theorem gok_l_seqN (f : Nat → HStmt) :
     ∀ n, (∀ k, k < n → ∀ li', GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li' (f k) none)) →
@@ -550,7 +571,7 @@ section Elab
 variable {c : ECtx} {p : Prog} (hc : CtxOk c p) (lb cta : Nat) (ts : List TensorLayout)
   (us : List String) (hNW : p.waves = 2 ∨ p.waves = 4 ∨ p.waves = 8 ∨ p.waves = 16)
   (hlds : ∀ s m, c.stg[s]? = some m → c.smOff p.waves s + 512 * p.waves * m ≤ lb)
-  (hlb : lb ≤ 65536)
+  (hlb : lb ≤ gfx1100.ldsBytes)
 
 include hc hNW hlds hlb in
 /-- **Structural well-formedness of the lowering of every elaborated statement.** -/
@@ -683,7 +704,7 @@ theorem GOk.seqSkip {lb : Nat} {a b : GStmt} (ha : GOk lb a) (hb : GOk lb b) : G
   · exact ha
   · exact ha.seq hb
 
-theorem gok_prologue (lb : Nat) (hk : HKernel) (hT : hk.tensors.length ≤ 8) (hU : hk.u32Params.length ≤ 16)
+theorem gok_prologue (lb : Nat) (hk : HKernel) (hT : hk.tensors.length ≤ ptrSlots) (hU : hk.u32Params.length ≤ u32ParamSlots)
     (hh : hk.hoistMatrixAddrs = none) (hpp : GOk lb (collectPipelinedLoopInit hk.u32Params hk.body)) :
     GOk lb (emitAbiLoadPrologue hk) := by
   unfold emitAbiLoadPrologue
@@ -831,7 +852,7 @@ the fragment: `GOk` of the synchronised body w.r.t. the kernel's LDS allocation,
 fits the 64 KiB of LDS. -/
 theorem gok_lowerHKernel_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p)
     (hF : MixFrag p) :
-    GOk (lowerHKernel hk).ldsBytes (lowerHKernel hk).body ∧ (lowerHKernel hk).ldsBytes ≤ 65536 := by
+    GOk (lowerHKernel hk).ldsBytes (lowerHKernel hk).body ∧ (lowerHKernel hk).ldsBytes ≤ gfx1100.ldsBytes := by
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have hok := mkCtx_ok hc
   have hlins := mkCtx_lins hc
@@ -844,7 +865,7 @@ theorem gok_lowerHKernel_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) 
   have htot : totalSmemBytes (smSpecs p.waves 0 0 c.stg) ≤ 65536 :=
     foldl_max_le _ _ _ _ (by omega) fun x hx => by
       have := smSpecs_bound _ hW2 _ _ _ x hx; omega
-  have hlb : (lowerHKernel (c.kernel p p.body.nScalars bd)).ldsBytes ≤ 65536 := by
+  have hlb : (lowerHKernel (c.kernel p p.body.nScalars bd)).ldsBytes ≤ gfx1100.ldsBytes := by
     show totalKernelLdsBytes _ ≤ 65536
     unfold totalKernelLdsBytes
     refine max_le htot ?_
@@ -876,11 +897,11 @@ theorem gok_lowerHKernel_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) 
     exact GOk.iff_ctaGrid.2 ⟨by omega, gok_elabS hok _ _ _ _ hNW hlds hlb _ _ _ _ hb hF.loads []⟩
 
 theorem one_le_rdna3WavesPerSimd {v : Nat} (h0 : 0 < v) (h : v ≤ 256) : 1 ≤ rdna3WavesPerSimd v 32 := by
-  have h1 : ¬ v > rdna3MaxVgprs := by simp only [rdna3MaxVgprs]; omega
+  have h1 : ¬ v > rdna3MaxVgprs := by simp only [rdna3MaxVgprs, gfx1100_vgprs]; omega
   have h2 : ¬ (v == 0) = true := by simp only [beq_iff_eq]; omega
   unfold rdna3WavesPerSimd
   rw [if_neg h1, if_neg h2]
-  exact Nat.le_min.2 ⟨by simp [rdna3MaxWavesPerSimd], Nat.le_max_left _ _⟩
+  exact Nat.le_min.2 ⟨by simp [rdna3MaxWavesPerSimd, gfx1100_maxWavesPerSimd], Nat.le_max_left _ _⟩
 
 /-! ## The gates -/
 
@@ -890,8 +911,13 @@ variable {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW : WellTyped p) (h
 include he hW hF
 
 /-- **Layout gate, universally.** -/
-theorem checkLayoutSafe_of_elab : checkLayoutSafeBool (lowerHKernel hk).body = true :=
-  (gok_lowerHKernel_elab he hW hF).1.1
+theorem checkLayoutSafe_of_elab : checkLayoutSafeBool (lowerHKernel hk).hw (lowerHKernel hk).body = true := by
+  have h := (gok_lowerHKernel_elab he hW hF).1.1
+  obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
+  have e4 : (lowerHKernel (c.kernel p p.body.nScalars bd)).hw = gfx1100 := by
+    show HwTarget.ofArch "gfx1100" = gfx1100
+    exact HwTarget.ofArch_gfx1100
+  rw [e4]; exact h
 
 /-- **Realisability gate, universally** (scratch, LDS allocation and static offsets, VGPR / AGPR /
 SGPR budgets, occupancy). -/
@@ -908,10 +934,12 @@ theorem checkRealizable_of_elab : checkRealizableBool (lowerHKernel hk) hk.minWa
   have e6 : (lowerHKernel (c.kernel p p.body.nScalars bd)).wavefrontSize = 32 := rfl
   have e7 : (c.kernel p p.body.nScalars bd).minWaves = 1 := rfl
   generalize (lowerHKernel (c.kernel p p.body.nScalars bd)) = k at *
+  simp only [gfx1100_sgprs, gfx1100_ldsBytes] at hS hlb
   unfold checkRealizableBool
   simp only [e1, e2, e3, e4, e5, e6, e7, GKernel.usedVgprs, GKernel.usedAgprs, GKernel.usedSgprs,
     hL, rdna3MaxSgprs, cdna3LdsBytesMax, beq_self_eq_true, ite_true, Bool.and_eq_true, decide_eq_true_eq,
-    Bool.true_and, Bool.and_true]
+    Bool.true_and, Bool.and_true, GKernel.hw, HwTarget.ofArch_gfx1100, gfx1100_sgprs, gfx1100_ldsBytes,
+    gfx1100_vgprs]
   have e8 : rdna3MaxSgprs = 106 := rfl
   repeat' apply And.intro
   all_goals first | omega | exact decide_eq_true hlb | (refine one_le_rdna3WavesPerSimd ?_ ?_ <;> omega)
@@ -983,7 +1011,7 @@ theorem certGates_of_elab {p : Prog} {hk : HKernel} (he : p.elab = some hk) (hW 
 /-- The structural gates of the elaborated GEMM from the universal theorems. -/
 theorem gemm128_structGates (epi : EpilogueAst) (htc : (gemm128 epi).typeCheck = true) (hk : HKernel)
     (he : (gemm128 epi).elab = some hk) (h : epiNScalars epi ≤ 13) :
-    checkLayoutSafeBool (lowerHKernel hk).body = true ∧ checkAbiValidBool (lowerHKernel hk) = true ∧
+    checkLayoutSafeBool (lowerHKernel hk).hw (lowerHKernel hk).body = true ∧ checkAbiValidBool (lowerHKernel hk) = true ∧
       checkRealizableBool (lowerHKernel hk) hk.minWaves = true ∧ cdna3KernelEmitCheck (lowerHKernel hk) = true :=
   have hW := gemm128_wellTyped epi htc
   have hF := gemm128_mixFrag epi h

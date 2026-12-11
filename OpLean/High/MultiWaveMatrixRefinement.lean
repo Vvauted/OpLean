@@ -1418,8 +1418,8 @@ structure HWgMatrixMatchesBv (hk : HKernel) (NW : Nat) (ptrs : Nat → BitVec 64
   ptrs_eq : ∀ w : Fin NW, ∀ idx, idx < hk.tensors.length →
     bvAddr64 ((bv.waves w).sgprs (physPtrSaddr idx)) ((bv.waves w).sgprs (physPtrSaddr idx + 1)) = ptrs idx
   u32s_eq : ∀ w : Fin NW, ∀ j, j < hk.u32Params.length → (bv.waves w).sgprs (20 + j) = u32s j
-  loopIters_eq : ∀ w : Fin NW, ∀ id, id < 18 → (bv.waves w).sgprs (physLoopIterSgpr id) = hst.loopIters id
-  loopLims_eq : ∀ w : Fin NW, ∀ id, id < 18 → (bv.waves w).sgprs (physLoopLimSgpr id) = hst.loopLims id
+  loopIters_eq : ∀ w : Fin NW, ∀ id, id < loopSlots → (bv.waves w).sgprs (physLoopIterSgpr id) = hst.loopIters id
+  loopLims_eq : ∀ w : Fin NW, ∀ id, id < loopSlots → (bv.waves w).sgprs (physLoopLimSgpr id) = hst.loopLims id
   lane_eq : ∀ w : Fin NW, ∀ l : Fin 32, (bv.waves w).vgprs l 0 = BitVec.ofNat 32 (w.val * 32 + l.val)
   vregs_eq : ∀ w : Fin NW, ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → (bv.waves w).vgprs l r = hst.vregs w l r
   ptrs_st : hst.ptrs = ptrs
@@ -1462,7 +1462,7 @@ def HStmt.wfHoistSpec (hs : MatrixAddrHoistSpec) (smems : List SmemTileSpec) (al
 
 @[inline] def wfTileSrc (dst : TileReg) (u32Len : Nat) : HTileSrc → Bool
   | .reg r =>
-      (if r.isAccum then r.id < 28 else r.id < 40) &&
+      (if r.isAccum then r.id < tileAccSlots else r.id < tileVecSlots) &&
       dst.dwords ≤ r.dwords &&
       (tileRegBase r == tileRegBase dst ||
        tileRegBase dst + dst.dwords ≤ tileRegBase r ||
@@ -1486,20 +1486,20 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
   | .parGrid _ dims waves body =>
       waves == NW && dims.length ≥ 2 && body.wfWgMatRef NW ptrLen u32Len smems allowPipelined
   | .tileZero dst =>
-      if dst.isAccum then dst.id < 28 else dst.id < 40
+      if dst.isAccum then dst.id < tileAccSlots else dst.id < tileVecSlots
   | .loadMatrixTile dst tid ldParamId iterId iterScale iterBias _ _ _ width layout =>
       let rmOk := match layout.rowMode with
         | .byWg => true
         | .batchedWgY hp | .batchedLoop hp | .batchedZero hp => hp < u32Len
-      !dst.isAccum && dst.id < 40 && dst.dwords == 4 &&
+      !dst.isAccum && dst.id < tileVecSlots && dst.dwords == 4 &&
       width == .b128 && tid < ptrLen && ldParamId < u32Len &&
-      iterId < 18 && iterBias < 2048 &&
+      iterId < loopSlots && iterBias < 2048 &&
       (iterScale == 0 || (iterScale ≤ 64 && iterBias < 65536)) &&
       layout.rows == 16 && layout.cols == 16 && layout.elemBytes == 2 &&
       layout.ctaTileWaves == NW && rmOk
   | .stageToSmem smemId src _ width =>
       let spec := lookupSmemTile smems smemId
-      !src.isAccum && src.id < 40 && src.dwords ≥ 4 &&
+      !src.isAccum && src.id < tileVecSlots && src.dwords ≥ 4 &&
       width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
       spec.waveSlices == NW && spec.usesMatrixFragLayout width
   | .loadFromSmem dst smemId _ width waveSel =>
@@ -1508,11 +1508,11 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
         | .single => false
         | .waveRow cs st bi => cs < 32 && 0 < st && st ≤ 64 && bi ≤ 64
         | .waveCol cm st bi => cm ≤ 64 && 0 < st && st ≤ 64 && bi ≤ 64
-      !dst.isAccum && dst.id < 40 && dst.dwords == 8 &&
+      !dst.isAccum && dst.id < tileVecSlots && dst.dwords == 8 &&
       width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
       spec.waveSlices == NW && spec.usesMatrixFragLayout width && selOk
   | .tileMapElem dst op src0 src1 _ =>
-      let dstOk := (if dst.isAccum then dst.id < 28 else dst.id < 40) &&
+      let dstOk := (if dst.isAccum then dst.id < tileAccSlots else dst.id < tileVecSlots) &&
         0 < dst.dwords && dst.dwords ≤ 8
       let opsOk :=
         if op.isUnaryWgMat then wfTileSrc dst u32Len src0
@@ -1524,27 +1524,27 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
         else false
       dstOk && opsOk
   | .tileRowReduce16 dst op _ =>
-      (if dst.isAccum then dst.id < 28 else dst.id < 40) &&
+      (if dst.isAccum then dst.id < tileAccSlots else dst.id < tileVecSlots) &&
       0 < dst.dwords && dst.dwords ≤ 8 && op.isBinaryWgMat
   | .tilePackBf16ToSmem smemId src _ =>
       let spec := lookupSmemTile smems smemId
-      (if src.isAccum then src.id < 28 else src.id < 40) && src.dwords == 8 &&
+      (if src.isAccum then src.id < tileAccSlots else src.id < tileVecSlots) && src.dwords == 8 &&
       spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
       spec.waveSlices == NW && spec.usesMatrixFragLayout .b128
   | .tileContract accDst srcA srcB accSrc kind =>
       match kind with
       | .wmmaBf16 16 16 16 _ =>
-          accDst.isAccum && accDst.id < 28 &&
-          accSrc.isAccum && accSrc.id < 28 &&
-          !srcA.isAccum && srcA.id < 40 &&
-          !srcB.isAccum && srcB.id < 40
+          accDst.isAccum && accDst.id < tileAccSlots &&
+          accSrc.isAccum && accSrc.id < tileAccSlots &&
+          !srcA.isAccum && srcA.id < tileVecSlots &&
+          !srcB.isAccum && srcB.id < tileVecSlots
       | _ => false
   | .storeMatrixTile srcAcc tid ldParamId _ _ _ layout =>
       let rmOk := match layout.rowMode with
         | .byWg => true
         | .batchedWgY hp => hp < u32Len
         | .batchedLoop _ | .batchedZero _ => false
-      srcAcc.isAccum && srcAcc.id < 28 && tid < ptrLen && ldParamId < u32Len &&
+      srcAcc.isAccum && srcAcc.id < tileAccSlots && tid < ptrLen && ldParamId < u32Len &&
       layout.rows == 16 && layout.cols == 16 && layout.elemBytes == 4 &&
       layout.fragStores == 8 && layout.ctaTileWaves == NW &&
       0 < layout.waveRowDiv && isPow2Bool layout.waveRowDiv && layout.waveRowDiv ≤ NW &&
@@ -1559,7 +1559,7 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
         | .const n => decide (n < 32768)
         | .param nm => u32Len > 0 && !nm.isEmpty
         | _ => false
-      allowPipelined && iterId < 18 && tripsOk &&
+      allowPipelined && iterId < loopSlots && tripsOk &&
       body.wfWgMatRef NW ptrLen u32Len smems false
   | .pipelinedLoop _ iterId halfTrips prolog s0 s1 epilog =>
       let tripsOk :=
@@ -1567,7 +1567,7 @@ def HStmt.wfWgMatRef (NW ptrLen u32Len : Nat) (smems : List SmemTileSpec)
         | .const n => decide (n < 32768)
         | .param nm => u32Len > 0 && !nm.isEmpty
         | _ => false
-      allowPipelined && iterId < 18 && tripsOk &&
+      allowPipelined && iterId < loopSlots && tripsOk &&
       prolog.wfWgMatRef NW ptrLen u32Len smems false &&
       s0.wfWgMatRef NW ptrLen u32Len smems false &&
       s1.wfWgMatRef NW ptrLen u32Len smems false &&
@@ -1658,8 +1658,8 @@ def HKernel.wfForWgMatrixRefinement (hk : HKernel) (NW : Nat) : Bool :=
   1 < NW && NW ≤ 16 && isPow2Bool NW &&
   hk.ctaThreads == NW * 32 &&
   hk.blockDim == (NW * 32, 1, 1) &&
-  hk.tensors.length ≤ 8 &&
-  hk.u32Params.length ≤ 16 &&
+  hk.tensors.length ≤ ptrSlots &&
+  hk.u32Params.length ≤ u32ParamSlots &&
   abi.enableWgIdX && abi.enableWgIdY &&
   !hk.smemTiles.isEmpty &&
   hk.body.wfWgMatRef NW hk.tensors.length hk.u32Params.length hk.smemTiles true &&
@@ -1858,17 +1858,17 @@ lemma emitLoopInit_straightRO (iterId : Nat) (trips : GDimExpr) (u32Params : Lis
   | _ => False
 
 lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
-    (hU32Len : u32Params.length ≤ 16) (iterId : Nat) (hIter : iterId < 18) (trips : GDimExpr)
+    (hU32Len : u32Params.length ≤ u32ParamSlots) (iterId : Nat) (hIter : iterId < loopSlots) (trips : GDimExpr)
     (hTrips : ValidLoopTrips u32Params trips)
     (st₀ : BvWaveState 32) (lims₀ : Nat → BitVec 32)
     (hU : ∀ j, j < u32Params.length → st₀.sgprs (20 + j) = u32s j)
-    (hL0 : ∀ id, id < 18 → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) :
+    (hL0 : ∀ id, id < loopSlots → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) :
     let stF := execStraightRO (emitLoopInit (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) trips u32Params) st₀
     stF.vgprs = st₀.vgprs ∧
     (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
-    (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) =
+    (∀ id, id < loopSlots → stF.sgprs (physLoopIterSgpr id) =
       if id = iterId then 0#32 else st₀.sgprs (physLoopIterSgpr id)) ∧
-    (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+    (∀ id, id < loopSlots → stF.sgprs (physLoopLimSgpr id) =
       bvSetIdx lims₀ (iterId % 18) (evalPipelinedLoopLim u32Params u32s trips) id) := by
   dsimp only [emitLoopInit, evalPipelinedLoopLim]
   have hi40 : 40 ≤ physLoopIterSgpr iterId := by simp [physLoopIterSgpr]
@@ -1885,9 +1885,9 @@ lemma emitLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
       let stF := execBvInstr limIns (execBvInstr (.sMovkI32 (physLoopIterSgpr iterId) 0) st₀)
       stF.vgprs = st₀.vgprs ∧
       (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
-      (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) =
+      (∀ id, id < loopSlots → stF.sgprs (physLoopIterSgpr id) =
         if id = iterId then 0#32 else st₀.sgprs (physLoopIterSgpr id)) ∧
-      (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+      (∀ id, id < loopSlots → stF.sgprs (physLoopLimSgpr id) =
         bvSetIdx lims₀ (iterId % 18) limVal id) := by
     intro limIns limVal hv hr hsI hIdI hsL hIdL
     refine ⟨hv, hr, ?_, ?_⟩
@@ -1985,18 +1985,18 @@ lemma tripsOk_to_hTr {u32Params : List String} {trips : GDimExpr}
   | add _ _ | sub _ _ | mul _ _ | div _ _ | max _ _ | min _ _ => exact Bool.noConfusion h
 
 lemma collectPipelinedLoopInit_execRO (u32Params : List String) (u32s : Nat → BitVec 32)
-    (ptrLen : Nat) (smems : List SmemTileSpec) (NW : Nat) (hU32Len : u32Params.length ≤ 16) :
+    (ptrLen : Nat) (smems : List SmemTileSpec) (NW : Nat) (hU32Len : u32Params.length ≤ u32ParamSlots) :
     ∀ (s : HStmt) (allow : Bool),
       s.wfWgMatRef NW ptrLen u32Params.length smems allow = true →
       ∀ (st₀ : BvWaveState 32) (lims₀ : Nat → BitVec 32),
         (∀ j, j < u32Params.length → st₀.sgprs (20 + j) = u32s j) →
-        (∀ id, id < 18 → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
-        (∀ id, id < 18 → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
+        (∀ id, id < loopSlots → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
+        (∀ id, id < loopSlots → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
         let stF := execStraightRO (collectPipelinedLoopInit u32Params s) st₀
         stF.vgprs = st₀.vgprs ∧
         (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
-        (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
-        (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+        (∀ id, id < loopSlots → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
+        (∀ id, id < loopSlots → stF.sgprs (physLoopLimSgpr id) =
           collectPipelinedLoopLims u32Params u32s s lims₀ id)
   | .skip, _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
   | .syncThreads, _, _, st₀, _, _, hI0, hL0 => ⟨rfl, fun _ _ => rfl, hI0, hL0⟩
@@ -3123,7 +3123,7 @@ lemma emitMatrixTileAddrSpec_row_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hLayRows : lay.rows = 16) (hLayCols : lay.cols = 16) (hLayEb : lay.elemBytes = 2)
     (hLayCta : lay.ctaTileWaves = NW)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool)
-    (hLdLt : ldParamId < 16) (hIter : iterId < 18)
+    (hLdLt : ldParamId < 16) (hIter : iterId < loopSlots)
     (hBias : iterBias < 2048) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
     (w : Fin NW) (wgX wgY iterVal headRows ld : Nat) (st₀ : BvWaveState 32)
     (hWgX : st₀.sgprs 2 = BitVec.ofNat 32 wgX)
@@ -3439,7 +3439,7 @@ lemma emitMatrixTileAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
     (hLayRows : lay.rows = 16) (hLayCols : lay.cols = 16) (hLayEb : lay.elemBytes = 2)
     (hLayCta : lay.ctaTileWaves = NW) (hByWg : lay.rowMode = .byWg)
     (ldParamId iterId iterScale iterBias : Nat) (isRowByWgY : Bool)
-    (hLdLt : ldParamId < 16) (hIter : iterId < 18)
+    (hLdLt : ldParamId < 16) (hIter : iterId < loopSlots)
     (hBias : iterBias < 2048) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
     (w : Fin NW) (wg kTile ld : Nat) (st₀ : BvWaveState 32)
     (hWg : st₀.sgprs (if isRowByWgY then 3 else 2) = BitVec.ofNat 32 wg)
@@ -4423,7 +4423,7 @@ lemma emitMatrixStoreAddrSpec_wg_execRO (NW : Nat) (lay : MatrixTileSpec)
   simpa only [hByWg, evalStoreColBase, matStoreWgRowByteOff_byWg] using hFull
 
 lemma emitStoreMatrixElemsAux_wg_loop_row_wp {NW : Nat} (hk : HKernel)
-    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ 8)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ ptrSlots)
     (accBase tid rowBase colBase ld perStoreElems perStoreTx : Nat) (lay : MatrixTileSpec)
     (hTid : tid < hk.tensors.length) (hAccBase : 8 ≤ accBase)
     (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave) (hDivPos : 0 < lay.waveRowDiv) :
@@ -4727,7 +4727,7 @@ lemma emitStoreMatrixElemsAux_wg_loop_row_wp {NW : Nat} (hk : HKernel)
           exact hMF
 
 lemma emitStoreMatrixElemsAux_wg_loop_wp {NW : Nat} (hk : HKernel)
-    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ 8)
+    (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ ptrSlots)
     (accBase tid ld perStoreElems perStoreTx : Nat) (lay : MatrixTileSpec)
     (hTid : tid < hk.tensors.length) (hAccBase : 8 ≤ accBase)
     (hRowPos : 0 < lay.waveRowsPerWave) (hColPos : 0 < lay.waveColsPerWave) (hDivPos : 0 < lay.waveRowDiv)
@@ -7060,10 +7060,10 @@ lemma lowerHStmtRawAux_wgMatrix_refines_bvWgGStmtWP {NW : Nat} (hk : HKernel)
       | wmmaBf16 m n k mn =>
           simp only [HStmt.wfWgMatRef] at hsWf
           rcases (show m = 16 ∧ n = 16 ∧ k = 16 ∧
-              accDst.isAccum = true ∧ accDst.id < 28 ∧
-              accSrc.isAccum = true ∧ accSrc.id < 28 ∧
-              srcA.isAccum = false ∧ srcA.id < 40 ∧
-              srcB.isAccum = false ∧ srcB.id < 40 by
+              accDst.isAccum = true ∧ accDst.id < tileAccSlots ∧
+              accSrc.isAccum = true ∧ accSrc.id < tileAccSlots ∧
+              srcA.isAccum = false ∧ srcA.id < tileVecSlots ∧
+              srcB.isAccum = false ∧ srcB.id < tileVecSlots by
             split at hsWf <;> simp_all) with
             ⟨rfl, rfl, rfl, hAD, _, hAS, _, hA, _, hB, _⟩
           have hAccDstEq : physContractAcc hk.arch accDst = GRegSpan.v (tileRegBase accDst) 8 := by

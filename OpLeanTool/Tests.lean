@@ -1825,7 +1825,7 @@ private def testAutoverifySoundnessAndDiagnostics (_repoRoot : System.FilePath) 
 
   -- 2. Auto-discharging bool checkers agree with VerifiedKernel lowering
   let gkFused := lowerHKernel fusedResidualRmsNormHK
-  assertTrue (checkLayoutSafeBool gkFused.body) "fusedResidualRmsNormHK layout safe"
+  assertTrue (checkLayoutSafeBool gkFused.hw gkFused.body) "fusedResidualRmsNormHK layout safe"
   assertTrue (checkAbiValidBool gkFused) "fusedResidualRmsNormHK ABI valid"
   assertTrue (checkRealizableBool gkFused fusedResidualRmsNormHK.minWaves) "fusedResidualRmsNormHK realizable"
   assertEq (diagnoseKernel gkFused fusedResidualRmsNormHK.minWaves) [] "fusedResidualRmsNormHK zero diags"

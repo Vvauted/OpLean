@@ -74,7 +74,7 @@ theorem semGates_of {hk : HKernel} {NW : Nat} (hK : MixKernelOk hk NW = true)
 
 /-- Certificate gates of the `VerifiedKernel` bundle (besides `checkSyncAuto`). -/
 def CertGates (hk : HKernel) : Prop :=
-  checkLayoutSafeBool (lowerHKernel hk).body = true ∧ checkAbiValidBool (lowerHKernel hk) = true ∧
+  checkLayoutSafeBool (lowerHKernel hk).hw (lowerHKernel hk).body = true ∧ checkAbiValidBool (lowerHKernel hk) = true ∧
     checkRealizableBool (lowerHKernel hk) hk.minWaves = true ∧
     gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk))) = true ∧
     cdna3KernelEmitCheck (lowerHKernel hk) = true

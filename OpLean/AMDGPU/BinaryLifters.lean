@@ -31,8 +31,8 @@ $\to$ `SbCfg × NopCfg` $\to$ `CfgSafe ∧ CfgNopSafe`) completely inside Lean 4
 
 namespace OpLean.AMDGPU
 
-def kSbAgprOffset : Nat := 1000
-def kSbSgprOffset : Nat := 2000
+def kSbAgprOffset : Nat := sbAgprOffset
+def kSbSgprOffset : Nat := sbSgprOffset
 
 -- `kSbSmemNoDstTag` (= 2511, defined in `ScoreboardCore`) is the pseudo-register written by an
 -- SMEM instruction with no SGPR destination so `pendingHasSmem` treats it as out-of-order SMEM

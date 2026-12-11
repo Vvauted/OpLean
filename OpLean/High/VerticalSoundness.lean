@@ -253,7 +253,7 @@ private theorem mkVerticalElfCoCert (vk : VerifiedKernel) (prog : Cdna3Program)
     have := hLdsFit; unfold cdna3LdsBytesMax at this; omega
   have hScr32 : prog.scratchBytes < 2 ^ 32 := by rw [hZeroScr]; decide
   have hReal := vk.realizeProof
-  have hVgVk : vk.compiled.vgprCount ≤ 256 := hReal.2.2.2.2.2.1
+  have hVgVk : vk.compiled.vgprCount ≤ 256 := Nat.le_trans hReal.2.2.2.2.2.1 (Nat.le_of_eq vk.kernel.hw_vgprs)
   have hVg : prog.vgprCount ≤ 256 := hVgEq ▸ hVgVk
   have hAgVk : vk.compiled.agprCount ≤ 256 := by
     have hr := hReal.2.2.2.2.2.2

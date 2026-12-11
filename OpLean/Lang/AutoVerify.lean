@@ -76,11 +76,11 @@ def maxSafeKeep (len : Nat) (pred : Nat → Bool) : Option Nat :=
   go len
 
 def absLgkmSgprPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
-  regs.any (fun r => r ≥ 2000 && absRegPending r a.lgkm)
+  regs.any (fun r => r ≥ sbSgprOffset && absRegPending r a.lgkm)
 
 def absSmemPending (a : AbsScoreboard) : Bool :=
-  a.lgkm.front.any (fun p => p.writtenRegs.any (· ≥ 2000)) ||
-  a.lgkm.overflow.writtenRegs.any (· ≥ 2000)
+  a.lgkm.front.any (fun p => p.writtenRegs.any (· ≥ sbSgprOffset)) ||
+  a.lgkm.overflow.writtenRegs.any (· ≥ sbSgprOffset)
 
 def sbOpAllRegs : SbOp → List Nat
   | .issueVm rs ws _ | .issueLgkm rs ws _ _ | .valuOrMfma rs ws => rs ++ ws
@@ -197,12 +197,12 @@ def insertAutoSyncAux (arch : String) (sb : AbsScoreboard) : GStmt → GStmt × 
       let (rb, sb1) := insertAutoSyncAux arch sb body
       (.call nm rb, sb1)
   | .ifScalar tag cond t e =>
-      let (wc, sb0) := drainIfPending [2000 + cond] sb
+      let (wc, sb0) := drainIfPending [sbSgprOffset + cond] sb
       let (rt, sbt) := insertAutoSyncAux arch sb0 t
       let (re, sbe) := insertAutoSyncAux arch sb0 e
       (wrapSeq wc (.ifScalar tag cond rt re), absScoreboardJoin sbt sbe)
   | .predSplit tag cond t e =>
-      let (wc, sb0) := drainIfPending [2000 + cond] sb
+      let (wc, sb0) := drainIfPending [sbSgprOffset + cond] sb
       let (rt, sbt) := insertAutoSyncAux arch sb0 t
       let (re, sbe) := insertAutoSyncAux arch sb0 e
       (wrapSeq wc (.predSplit tag cond rt re), absScoreboardJoin sbt sbe)
@@ -213,9 +213,9 @@ def insertAutoSyncAux (arch : String) (sb : AbsScoreboard) : GStmt → GStmt × 
       (wrapSeq wEntry (.forRange tag iter lim trips (wrapSeq rb wBack)), sbEntry)
   | .pingPong tag iter lim halfTrips prolog phase0 phase1 epilog =>
       let (rp, inv0) := insertAutoSyncAux arch sb prolog
-      let (wc0, inv0') := drainIfPending [2000 + iter, 2000 + lim] inv0
+      let (wc0, inv0') := drainIfPending [sbSgprOffset + iter, sbSgprOffset + lim] inv0
       let (rp0, inv1) := insertAutoSyncAux arch inv0' phase0
-      let (wc1, inv1') := drainIfPending [2000 + iter] inv1
+      let (wc1, inv1') := drainIfPending [sbSgprOffset + iter] inv1
       let (rp1, inv0Next) := insertAutoSyncAux arch inv1' phase1
       let wBack := pingPongBackEdgeWait inv0Next inv0'
       let (re, sbEnd) := insertAutoSyncAux arch inv0' epilog
@@ -397,7 +397,7 @@ def findLoopInvAux (iter lim : Nat) (pre : AbsScoreboard)
     Nat → AbsScoreboard → Option AbsScoreboard
   | 0, _ => none
   | fuel + 1, curInv =>
-      if absAnyRegPending [2000 + iter] curInv || absAnyRegPending [2000 + lim] curInv then
+      if absAnyRegPending [sbSgprOffset + iter] curInv || absAnyRegPending [sbSgprOffset + lim] curInv then
         none
       else
         match stepBody curInv with
@@ -413,13 +413,13 @@ def findPingPongInvs (iter lim : Nat)
     Nat → AbsScoreboard → Option (AbsScoreboard × AbsScoreboard)
   | 0, _ => none
   | fuel + 1, cur0 =>
-      if absAnyRegPending [2000 + iter] cur0 || absAnyRegPending [2000 + lim] cur0 then
+      if absAnyRegPending [sbSgprOffset + iter] cur0 || absAnyRegPending [sbSgprOffset + lim] cur0 then
         none
       else
         match step0 cur0 with
         | none => none
         | some out1 =>
-            if absAnyRegPending [2000 + iter] out1 then none
+            if absAnyRegPending [sbSgprOffset + iter] out1 then none
             else
               match step1 out1 with
               | none => none
@@ -428,6 +428,132 @@ def findPingPongInvs (iter lim : Nat)
                     some (cur0, out1)
                   else
                     findPingPongInvs iter lim step0 step1 fuel (absScoreboardJoin cur0 out0)
+
+/-! ### Fuel of the invariant searches
+
+`findLoopInvAux` / `findPingPongInvs` iterate `cur ↦ absScoreboardJoin cur post` until the body's
+post-state is below `cur`. The fuel is derived from the size of the problem instead of a constant:
+`L` = queue-front slots of the entry state plus the scoreboard events of the body (an upper bound on
+the front lengths the body can build from the entry state), `R` = scoreboard register names of the
+entry state and the body (with multiplicity). An abstract scoreboard whose fronts have at most `L`
+slots and whose slots draw registers from `R` names and the two flags lies in a product of
+`3·(L+1)` powerset lattices over `R+2` atoms, of height `3·(L+1)·(R+2)`; a strictly ascending
+chain inside it has at most `3·(L+1)·(R+2) + 1` elements, so `syncLoopFuel` rounds suffice for every
+search whose iterates stay inside it. The abstract domain itself has infinite ascending chains (a
+loop body that pushes a queue entry without waiting lengthens the front in every round); for those
+no fuel suffices, the search returns `none` and the program is rejected: incompleteness only, since
+`checkSyncAuto_sound` re-validates every invariant independently of the fuel, and more fuel never
+loses a result (`findLoopInvAux_fuel_mono`, `findPingPongInvs_fuel_mono`). `syncLoopFuel ≥ 10`,
+above the former constant fuel `6`, so every invariant found before is found again unchanged. -/
+
+/-- Number of scoreboard events (atomic statements with a scoreboard op) of a statement. -/
+def GStmt.sbEvents (arch : String) : GStmt → Nat
+  | .seq a b => a.sbEvents arch + b.sbEvents arch
+  | .ctaGrid _ _ _ b => b.sbEvents arch
+  | .call _ b => b.sbEvents arch
+  | .ifScalar _ _ t e => t.sbEvents arch + e.sbEvents arch
+  | .predSplit _ _ t e => t.sbEvents arch + e.sbEvents arch
+  | .forRange _ _ _ _ b => b.sbEvents arch
+  | .pingPong _ _ _ _ p p0 p1 e => p.sbEvents arch + p0.sbEvents arch + p1.sbEvents arch + e.sbEvents arch
+  | s => match s.atomicSbOpFor? arch with
+    | some _ => 1
+    | none => 0
+
+/-- Number of scoreboard register names (with multiplicity) the events of a statement mention,
+plus the condition / iterator / limit registers of its control statements. -/
+def GStmt.sbRegs (arch : String) : GStmt → Nat
+  | .seq a b => a.sbRegs arch + b.sbRegs arch
+  | .ctaGrid _ _ _ b => b.sbRegs arch
+  | .call _ b => b.sbRegs arch
+  | .ifScalar _ _ t e => 1 + t.sbRegs arch + e.sbRegs arch
+  | .predSplit _ _ t e => 1 + t.sbRegs arch + e.sbRegs arch
+  | .forRange _ _ _ _ b => 2 + b.sbRegs arch
+  | .pingPong _ _ _ _ p p0 p1 e => 2 + p.sbRegs arch + p0.sbRegs arch + p1.sbRegs arch + e.sbRegs arch
+  | s => match s.atomicSbOpFor? arch with
+    | some op => (sbOpAllRegs op).length
+    | none => 0
+
+def absSlotRegs (p : AbsPendingOp) : Nat := p.writtenRegs.length + p.ldsReadRegs.length
+
+def absQueueRegs (q : AbsQueue) : Nat := q.front.foldl (fun n p => n + absSlotRegs p) (absSlotRegs q.overflow)
+
+/-- Total front length of the three abstract queues. -/
+def _root_.OpLean.AMDGPU.AbsScoreboard.frontLen (a : AbsScoreboard) : Nat :=
+  a.vm.front.length + a.lgkm.front.length + a.vs.front.length
+
+/-- Register names (with multiplicity) held by the slots of the three abstract queues. -/
+def _root_.OpLean.AMDGPU.AbsScoreboard.regCount (a : AbsScoreboard) : Nat :=
+  absQueueRegs a.vm + absQueueRegs a.lgkm + absQueueRegs a.vs
+
+/-- Fuel of the invariant search of a loop with entry state `pre` and body `body`:
+`3·(L+1)·(R+3) + 1` with `L = pre.frontLen + body.sbEvents`, `R = pre.regCount + body.sbRegs`
+(see above). -/
+def syncLoopFuel (arch : String) (pre : AbsScoreboard) (body : GStmt) : Nat :=
+  3 * (pre.frontLen + body.sbEvents arch + 1) * (pre.regCount + body.sbRegs arch + 3) + 1
+
+theorem syncLoopFuel_ge (arch : String) (pre : AbsScoreboard) (body : GStmt) :
+    10 ≤ syncLoopFuel arch pre body := by
+  unfold syncLoopFuel
+  have h : 1 * 3 ≤ (pre.frontLen + body.sbEvents arch + 1) * (pre.regCount + body.sbRegs arch + 3) :=
+    Nat.mul_le_mul (by omega) (by omega)
+  rw [Nat.mul_assoc]
+  omega
+
+/-- More fuel never loses a loop invariant (the search is deterministic and stops at the first
+fixed point). -/
+theorem findLoopInvAux_fuel_mono {iter lim : Nat} {pre : AbsScoreboard}
+    {stepBody : AbsScoreboard → Option AbsScoreboard} :
+    ∀ (n m : Nat) (cur r : AbsScoreboard), n ≤ m →
+      findLoopInvAux iter lim pre stepBody n cur = some r →
+      findLoopInvAux iter lim pre stepBody m cur = some r
+  | 0, _, _, _, _, h => by simp [findLoopInvAux] at h
+  | _ + 1, 0, _, _, hle, _ => absurd hle (by omega)
+  | n + 1, m + 1, cur, r, hle, h => by
+      simp only [findLoopInvAux] at h ⊢
+      split at h
+      · exact absurd h (by simp)
+      · rename_i hreg
+        rw [if_neg hreg]
+        cases hb : stepBody cur with
+        | none => rw [hb] at h; exact absurd h (by simp)
+        | some post =>
+            rw [hb] at h
+            simp only at h ⊢
+            split at h
+            · rename_i hc; rw [if_pos hc]; exact h
+            · rename_i hc; rw [if_neg hc]; exact findLoopInvAux_fuel_mono n m _ _ (by omega) h
+
+/-- More fuel never loses a pair of ping-pong invariants. -/
+theorem findPingPongInvs_fuel_mono {iter lim : Nat}
+    {step0 step1 : AbsScoreboard → Option AbsScoreboard} :
+    ∀ (n m : Nat) (cur : AbsScoreboard) (r : AbsScoreboard × AbsScoreboard), n ≤ m →
+      findPingPongInvs iter lim step0 step1 n cur = some r →
+      findPingPongInvs iter lim step0 step1 m cur = some r
+  | 0, _, _, _, _, h => by simp [findPingPongInvs] at h
+  | _ + 1, 0, _, _, hle, _ => absurd hle (by omega)
+  | n + 1, m + 1, cur, r, hle, h => by
+      simp only [findPingPongInvs] at h ⊢
+      split at h
+      · exact absurd h (by simp)
+      · rename_i hreg
+        rw [if_neg hreg]
+        cases h0 : step0 cur with
+        | none => rw [h0] at h; exact absurd h (by simp)
+        | some out1 =>
+            rw [h0] at h
+            simp only at h ⊢
+            split at h
+            · exact absurd h (by simp)
+            · rename_i hi
+              rw [if_neg hi]
+              cases h1 : step1 out1 with
+              | none => rw [h1] at h; exact absurd h (by simp)
+              | some out0 =>
+                  rw [h1] at h
+                  simp only at h ⊢
+                  split at h
+                  · rename_i hc; rw [if_pos hc]; exact h
+                  · rename_i hc; rw [if_neg hc]; exact findPingPongInvs_fuel_mono n m _ _ (by omega) h
 
 def checkAtomicSync (arch : String) (pre : AbsScoreboard) (s : GStmt) : Option AbsScoreboard :=
   match s.atomicSbOpFor? arch with
@@ -460,7 +586,7 @@ def checkSyncAuto (arch : String) (pre : AbsScoreboard) : GStmt → Option AbsSc
   | .ctaGrid _ _ _ body => checkSyncAuto arch pre body
   | .call _ body => checkSyncAuto arch pre body
   | .ifScalar _ cond t e =>
-      if absAnyRegPending [2000 + cond] pre then none
+      if absAnyRegPending [sbSgprOffset + cond] pre then none
       else
         match checkSyncAuto arch pre t, checkSyncAuto arch pre e with
         | some tp, some ep =>
@@ -468,7 +594,7 @@ def checkSyncAuto (arch : String) (pre : AbsScoreboard) : GStmt → Option AbsSc
             if absLe tp j && absLe ep j then some j else none
         | _, _ => none
   | .predSplit _ cond t e =>
-      if absAnyRegPending [2000 + cond] pre then none
+      if absAnyRegPending [sbSgprOffset + cond] pre then none
       else
         match checkSyncAuto arch pre t, checkSyncAuto arch pre e with
         | some tp, some ep =>
@@ -476,12 +602,12 @@ def checkSyncAuto (arch : String) (pre : AbsScoreboard) : GStmt → Option AbsSc
             if absLe tp j && absLe ep j then some j else none
         | _, _ => none
   | .forRange _ iter lim _ body =>
-      match findLoopInvAux iter lim pre (fun inv => checkSyncAuto arch inv body) 6 pre with
+      match findLoopInvAux iter lim pre (fun inv => checkSyncAuto arch inv body) (syncLoopFuel arch pre body) pre with
       | none => none
       | some inv =>
           if absLe pre inv &&
-             !absAnyRegPending [2000 + iter] inv &&
-             !absAnyRegPending [2000 + lim] inv then
+             !absAnyRegPending [sbSgprOffset + iter] inv &&
+             !absAnyRegPending [sbSgprOffset + lim] inv then
             match checkSyncAuto arch inv body with
             | some bodyPost => if absLe bodyPost inv then some inv else none
             | none => none
@@ -490,13 +616,14 @@ def checkSyncAuto (arch : String) (pre : AbsScoreboard) : GStmt → Option AbsSc
       match checkSyncAuto arch pre prolog with
       | none => none
       | some preInv0 =>
-          match findPingPongInvs iter lim (fun s0 => checkSyncAuto arch s0 p0) (fun s1 => checkSyncAuto arch s1 p1) 6 preInv0 with
+          match findPingPongInvs iter lim (fun s0 => checkSyncAuto arch s0 p0) (fun s1 => checkSyncAuto arch s1 p1)
+              (syncLoopFuel arch preInv0 (.seq p0 p1)) preInv0 with
           | none => none
           | some (inv0, inv1) =>
               if absLe preInv0 inv0 &&
-                 !absAnyRegPending [2000 + iter] inv0 &&
-                 !absAnyRegPending [2000 + lim] inv0 &&
-                 !absAnyRegPending [2000 + iter] inv1 then
+                 !absAnyRegPending [sbSgprOffset + iter] inv0 &&
+                 !absAnyRegPending [sbSgprOffset + lim] inv0 &&
+                 !absAnyRegPending [sbSgprOffset + iter] inv1 then
                 match checkSyncAuto arch inv0 p0, checkSyncAuto arch inv1 p1, checkSyncAuto arch inv0 epilog with
                 | some out1, some out0, some post =>
                     if absLe out1 inv1 && absLe out0 inv0 then some post else none
@@ -532,7 +659,7 @@ theorem checkSyncAuto_sound (arch : String) (pre post : AbsScoreboard) (s : GStm
       exact .call (ih pre post h)
   | ifScalar tag cond t e iht ihe =>
       unfold checkSyncAuto at h
-      cases hc : absAnyRegPending [2000 + cond] pre
+      cases hc : absAnyRegPending [sbSgprOffset + cond] pre
       · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
         cases ht : checkSyncAuto arch pre t with
         | none => simp [ht] at h
@@ -549,7 +676,7 @@ theorem checkSyncAuto_sound (arch : String) (pre post : AbsScoreboard) (s : GStm
       · simp [hc] at h
   | predSplit tag cond t e iht ihe =>
       unfold checkSyncAuto at h
-      cases hc : absAnyRegPending [2000 + cond] pre
+      cases hc : absAnyRegPending [sbSgprOffset + cond] pre
       · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
         cases ht : checkSyncAuto arch pre t with
         | none => simp [ht] at h
@@ -566,7 +693,7 @@ theorem checkSyncAuto_sound (arch : String) (pre post : AbsScoreboard) (s : GStm
       · simp [hc] at h
   | forRange tag iter lim trips body ih =>
       unfold checkSyncAuto at h
-      cases hf : findLoopInvAux iter lim pre (fun inv => checkSyncAuto arch inv body) 6 pre with
+      cases hf : findLoopInvAux iter lim pre (fun inv => checkSyncAuto arch inv body) (syncLoopFuel arch pre body) pre with
       | none => simp [hf] at h
       | some inv =>
           simp only [hf] at h
@@ -592,7 +719,8 @@ theorem checkSyncAuto_sound (arch : String) (pre post : AbsScoreboard) (s : GStm
       | none => simp [hp] at h
       | some preInv0 =>
           simp only [hp] at h
-          cases hpp : findPingPongInvs iter lim (fun s0 => checkSyncAuto arch s0 p0) (fun s1 => checkSyncAuto arch s1 p1) 6 preInv0 with
+          cases hpp : findPingPongInvs iter lim (fun s0 => checkSyncAuto arch s0 p0) (fun s1 => checkSyncAuto arch s1 p1)
+              (syncLoopFuel arch preInv0 (.seq p0 p1)) preInv0 with
           | none => simp [hpp] at h
           | some pair =>
               rcases pair with ⟨inv0, inv1⟩
@@ -628,41 +756,41 @@ theorem checkSyncAuto_sound (arch : String) (pre post : AbsScoreboard) (s : GStm
 -- 4. Computable Sound Checkers for `GLayoutSafe`, `GAbiValid`, `GRealizable`
 -- ===========================================================================
 
-def isValidValuSrcBool : GValuSrc → Bool
+def isValidValuSrcBool (hw : HwTarget) : GValuSrc → Bool
   | .reg r =>
       match r.kind with
-      | .sgpr => r.base ≤ 101 && r.count == 1
-      | .vgpr => r.base < 256 && r.count == 1
+      | .sgpr => r.base < hw.sgprs && r.count == 1
+      | .vgpr => r.base < hw.vgprs && r.count == 1
       | .agpr => false
-  | .imm k => k ≤ 64
+  | .imm k => k ≤ hw.inlineConstMax
 
-private lemma isValidValuSrcBool_sound (v : GValuSrc) :
-    isValidValuSrcBool v = true → isValidValuSrc v := by
+private lemma isValidValuSrcBool_sound (hw : HwTarget) (v : GValuSrc) :
+    isValidValuSrcBool hw v = true → isValidValuSrc hw v := by
   intro h
   cases v with
   | reg r =>
       cases hk : r.kind <;> simp [isValidValuSrcBool, isValidValuSrc, hk] at h ⊢ <;> exact h
   | imm k => simpa [isValidValuSrcBool, isValidValuSrc] using h
 
-def allValidValuSrcsBool : List GValuSrc → Bool
+def allValidValuSrcsBool (hw : HwTarget) : List GValuSrc → Bool
   | [] => true
-  | s :: rest => isValidValuSrcBool s && allValidValuSrcsBool rest
+  | s :: rest => isValidValuSrcBool hw s && allValidValuSrcsBool hw rest
 
-private lemma allValidValuSrcsBool_sound (xs : List GValuSrc) :
-    allValidValuSrcsBool xs = true → allValidValuSrcs xs := by
+private lemma allValidValuSrcsBool_sound (hw : HwTarget) (xs : List GValuSrc) :
+    allValidValuSrcsBool hw xs = true → allValidValuSrcs hw xs := by
   induction xs with
   | nil => intro _; exact trivial
   | cons x xs ih =>
       intro h
       simp only [allValidValuSrcsBool, Bool.and_eq_true] at h
-      exact ⟨isValidValuSrcBool_sound x h.1, ih h.2⟩
+      exact ⟨isValidValuSrcBool_sound hw x h.1, ih h.2⟩
 
-def isVgprSrcBool : GValuSrc → Bool
-  | .reg r => r.kind == .vgpr && r.base < 256 && r.count == 1
+def isVgprSrcBool (hw : HwTarget) : GValuSrc → Bool
+  | .reg r => r.kind == .vgpr && r.base < hw.vgprs && r.count == 1
   | .imm _ => false
 
-private lemma isVgprSrcBool_sound (v : GValuSrc) :
-    isVgprSrcBool v = true → isVgprSrc v := by
+private lemma isVgprSrcBool_sound (hw : HwTarget) (v : GValuSrc) :
+    isVgprSrcBool hw v = true → isVgprSrc hw v := by
   intro h
   cases v with
   | reg r =>
@@ -670,22 +798,22 @@ private lemma isVgprSrcBool_sound (v : GValuSrc) :
       exact h
   | imm _ => simp [isVgprSrcBool] at h
 
-/-- Executable boolean decision procedure for `GLayoutSafe`. -/
-def checkLayoutSafeBool : GStmt → Bool
+/-- Executable boolean decision procedure for `GLayoutSafe hw`. -/
+def checkLayoutSafeBool (hw : HwTarget) : GStmt → Bool
   | .skip | .comment _ | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ | .barrier => true
   | .letScalar dst op src0 src1 =>
-      decide (2 ≤ dst ∧ dst ≤ 101) &&
+      decide (2 ≤ dst ∧ dst < hw.sgprs) &&
       (match op with
-       | .mov => src0 ≤ 101
-       | .add | .sub | .cmpLt | .mul => src0 ≤ 101 && src1 ≤ 101
-       | .shl k | .addImm k => src0 ≤ 101 && k ≤ 64
-       | .movk k => k < 65536)
+       | .mov => src0 < hw.sgprs
+       | .add | .sub | .cmpLt | .mul => src0 < hw.sgprs && src1 < hw.sgprs
+       | .shl k | .addImm k => src0 < hw.sgprs && k ≤ hw.inlineConstMax
+       | .movk k => k < hw.simm16Limit)
   | .sLoad sdst count sbase offset =>
       (count == 1 || count == 2 || count == 4) &&
-      sbase % 2 == 0 && sbase + 1 ≤ 101 && sdst + count ≤ 102 && offset % 4 == 0 && offset < 2 ^ 20 &&
+      sbase % 2 == 0 && sbase + 1 < hw.sgprs && sdst + count ≤ hw.sgprs && offset % 4 == 0 && offset < hw.smemOffsetLimit &&
       sbase == 0 && 2 ≤ sdst
   | .valu dst op srcs _ =>
-      dst.kind == .vgpr && dst.count == 1 && dst.base < 256 &&
+      dst.kind == .vgpr && dst.count == 1 && dst.base < hw.vgprs &&
       (match op with
        | .mov | .exp | .frcp => 1 ≤ srcs.length
        | .add | .xor | .and_ | .shr | .shl
@@ -694,14 +822,14 @@ def checkLayoutSafeBool : GStmt → Bool
        | .mulLo => 2 ≤ srcs.length
        | .fma | .perm | .lshlAdd | .madU24 => 3 ≤ srcs.length)
   | .valuOp dst op srcs _ =>
-      dst.kind == .vgpr && dst.count == 1 && dst.base < 256 &&
-      allValidValuSrcsBool srcs &&
+      dst.kind == .vgpr && dst.count == 1 && dst.base < hw.vgprs &&
+      allValidValuSrcsBool hw srcs &&
       (match op with
        | .mov | .exp | .frcp => 1 ≤ srcs.length
        | .add | .xor | .and_ | .shr | .shl
        | .fadd | .fsub | .fmul | .fmax =>
            match srcs with
-           | _ :: s1 :: _ => isVgprSrcBool s1
+           | _ :: s1 :: _ => isVgprSrcBool hw s1
            | _ => false
        | .mulLo => 2 ≤ srcs.length && valuSrcSgprCount (srcs.take 2) ≤ 1
        | .fma | .perm | .lshlAdd | .madU24 =>
@@ -712,48 +840,48 @@ def checkLayoutSafeBool : GStmt → Bool
   | .wmma dst srcA srcB accSrc m n k _ =>
       dst.kind == .vgpr && srcA.kind == .vgpr && srcB.kind == .vgpr && accSrc.kind == .vgpr &&
       dst.count == 8 && srcA.count == 8 && srcB.count == 8 && accSrc.count == 8 &&
-      dst.base + 8 ≤ 256 && srcA.base + 8 ≤ 256 && srcB.base + 8 ≤ 256 && accSrc.base + 8 ≤ 256 &&
+      dst.base + 8 ≤ hw.vgprs && srcA.base + 8 ≤ hw.vgprs && srcB.base + 8 ≤ hw.vgprs && accSrc.base + 8 ≤ hw.vgprs &&
       0 < m && 0 < n && 0 < k && GRegSpan.wmmaRegsOk dst srcA srcB accSrc
   | .hbmLoad dst addrVgpr srsrc soffset width tx elems =>
       0 < tx && 0 < elems && dst.kind != .sgpr && dst.count == width.dwords &&
-      dst.base + dst.count ≤ 256 && addrVgpr < 256 &&
-      srsrc % 4 == 0 && srsrc + 3 ≤ 101 && soffset ≤ 101
+      dst.base + dst.count ≤ hw.vgprs && addrVgpr < hw.vgprs &&
+      srsrc % 4 == 0 && srsrc + 3 < hw.sgprs && soffset < hw.sgprs
   | .hbmLoadToLds addrVgpr srsrc soffset ldsOff _ tx elems =>
-      0 < tx && 0 < elems && addrVgpr < 256 &&
-      srsrc % 4 == 0 && srsrc + 3 ≤ 101 && soffset ≤ 101 && ldsOff < cdna3LdsBytesMax && ldsOff % 4 == 0
+      0 < tx && 0 < elems && addrVgpr < hw.vgprs &&
+      srsrc % 4 == 0 && srsrc + 3 < hw.sgprs && soffset < hw.sgprs && ldsOff < hw.ldsBytes && ldsOff % 4 == 0
   | .hbmStore src addrVgpr srsrc soffset width tx elems =>
       0 < tx && 0 < elems && src.kind != .sgpr && src.count == width.dwords &&
-      src.base + src.count ≤ 256 && addrVgpr < 256 &&
-      srsrc % 4 == 0 && srsrc + 3 ≤ 101 && soffset ≤ 101
+      src.base + src.count ≤ hw.vgprs && addrVgpr < hw.vgprs &&
+      srsrc % 4 == 0 && srsrc + 3 < hw.sgprs && soffset < hw.sgprs
   | .globalLoad dst vaddr saddr offset width tx elems =>
       0 < tx && 0 < elems && dst.kind != .sgpr && dst.count == width.dwords &&
-      dst.base + dst.count ≤ 256 && vaddr < 256 &&
-      saddr % 2 == 0 && saddr + 1 ≤ 101 && offset < 4096 && offset % 4 == 0
+      dst.base + dst.count ≤ hw.vgprs && vaddr < hw.vgprs &&
+      saddr % 2 == 0 && saddr + 1 < hw.sgprs && offset < hw.globalOffsetLimit && offset % 4 == 0
   | .globalStore src vaddr saddr offset width tx elems =>
       0 < tx && 0 < elems && src.kind != .sgpr && src.count == width.dwords &&
-      src.base + src.count ≤ 256 && vaddr < 256 &&
-      saddr % 2 == 0 && saddr + 1 ≤ 101 && offset < 4096 && offset % 4 == 0
+      src.base + src.count ≤ hw.vgprs && vaddr < hw.vgprs &&
+      saddr % 2 == 0 && saddr + 1 < hw.sgprs && offset < hw.globalOffsetLimit && offset % 4 == 0
   | .ldsRead dst addrVgpr offset width _ replays =>
       replays == 0 && dst.kind != .sgpr && dst.count == width.dwords &&
-      dst.base + dst.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax && offset % 4 == 0
+      dst.base + dst.count ≤ hw.vgprs && addrVgpr < hw.vgprs && offset < hw.ldsBytes && offset % 4 == 0
   | .ldsWrite addrVgpr src offset width _ replays =>
       replays == 0 && src.kind != .sgpr && src.count == width.dwords &&
-      src.base + src.count ≤ 256 && addrVgpr < 256 && offset < cdna3LdsBytesMax && offset % 4 == 0
+      src.base + src.count ≤ hw.vgprs && addrVgpr < hw.vgprs && offset < hw.ldsBytes && offset % 4 == 0
   | .dsSwizzle dst srcVgpr offset =>
       dst.kind != .sgpr && dst.count == 1 &&
-      dst.base + 1 ≤ 256 && srcVgpr < 256 && offset < 65536
-  | .seq s₁ s₂ => checkLayoutSafeBool s₁ && checkLayoutSafeBool s₂
-  | .ifScalar _ cond t e => cond ≤ 101 && checkLayoutSafeBool t && checkLayoutSafeBool e
-  | .predSplit _ cond t e => cond ≤ 101 && checkLayoutSafeBool t && checkLayoutSafeBool e
-  | .forRange _ iter lim _ body => decide (2 ≤ iter ∧ iter ≤ 101) && lim ≤ 101 && checkLayoutSafeBool body
+      dst.base + 1 ≤ hw.vgprs && srcVgpr < hw.vgprs && offset < hw.dsOffsetLimit
+  | .seq s₁ s₂ => checkLayoutSafeBool hw s₁ && checkLayoutSafeBool hw s₂
+  | .ifScalar _ cond t e => cond < hw.sgprs && checkLayoutSafeBool hw t && checkLayoutSafeBool hw e
+  | .predSplit _ cond t e => cond < hw.sgprs && checkLayoutSafeBool hw t && checkLayoutSafeBool hw e
+  | .forRange _ iter lim _ body => decide (2 ≤ iter ∧ iter < hw.sgprs) && lim < hw.sgprs && checkLayoutSafeBool hw body
   | .pingPong _ iter lim _ p p0 p1 e =>
-      decide (2 ≤ iter ∧ iter ≤ 101) && lim ≤ 101 &&
-      checkLayoutSafeBool p && checkLayoutSafeBool p0 && checkLayoutSafeBool p1 && checkLayoutSafeBool e
-  | .ctaGrid _ _ waves body => 0 < waves && checkLayoutSafeBool body
-  | .call _ body => checkLayoutSafeBool body
+      decide (2 ≤ iter ∧ iter < hw.sgprs) && lim < hw.sgprs &&
+      checkLayoutSafeBool hw p && checkLayoutSafeBool hw p0 && checkLayoutSafeBool hw p1 && checkLayoutSafeBool hw e
+  | .ctaGrid _ _ waves body => 0 < waves && checkLayoutSafeBool hw body
+  | .call _ body => checkLayoutSafeBool hw body
 
-theorem checkLayoutSafeBool_sound (s : GStmt) :
-    checkLayoutSafeBool s = true → GLayoutSafe s := by
+theorem checkLayoutSafeBool_sound (hw : HwTarget) (s : GStmt) :
+    checkLayoutSafeBool hw s = true → GLayoutSafe hw s := by
   induction s with
   | skip | comment _ | waitVm _ | waitLgkm _ | waitBoth _ _ | waitVs _ | barrier =>
       intro _; trivial
@@ -777,7 +905,7 @@ theorem checkLayoutSafeBool_sound (s : GStmt) :
       simp only [checkLayoutSafeBool, Bool.and_eq_true, beq_iff_eq,
         decide_eq_true_eq] at h
       rcases h with ⟨⟨⟨⟨hk, hc⟩, hb⟩, hvs⟩, hrest⟩
-      refine ⟨hk, hc, hb, allValidValuSrcsBool_sound srcs hvs, ?_⟩
+      refine ⟨hk, hc, hb, allValidValuSrcsBool_sound hw srcs hvs, ?_⟩
       cases op with
       | mov | exp | frcp => simpa using hrest
       | mulLo => simpa [Bool.and_eq_true, decide_eq_true_eq] using hrest
@@ -788,7 +916,7 @@ theorem checkLayoutSafeBool_sound (s : GStmt) :
           | cons _ r =>
               cases r with
               | nil => simp at hrest
-              | cons s1 _ => exact isVgprSrcBool_sound s1 hrest
+              | cons s1 _ => exact isVgprSrcBool_sound hw s1 hrest
   | mfma accDst srcA srcB accSrc m n k _ =>
       intro h
       simp only [checkLayoutSafeBool, GLayoutSafe, Bool.and_eq_true, beq_iff_eq,
@@ -916,17 +1044,17 @@ theorem checkAbiValidBool_sound (k : GKernel) :
 /-- Executable boolean decision procedure for `GRealizable`. -/
 def checkRealizableBool (k : GKernel) (minWaves : Nat := 1) : Bool :=
   k.scratchBytes == 0 &&
-  (k.ldsBytes ≤ cdna3LdsBytesMax && k.body.ldsStaticFit k.ldsBytes) &&
+  (k.ldsBytes ≤ k.hw.ldsBytes && k.body.ldsStaticFit k.ldsBytes) &&
   k.usedVgprs ≤ k.vgprCount &&
   k.usedAgprs ≤ k.agprCount &&
   k.usedSgprs ≤ k.sgprCount &&
-  k.vgprCount ≤ 256 &&
+  k.vgprCount ≤ k.hw.vgprs &&
   if k.arch == "gfx1100" then
     k.agprCount == 0 &&
     k.sgprCount ≤ rdna3MaxSgprs &&
     minWaves ≤ rdna3WavesPerSimd k.vgprCount k.wavefrontSize
   else
-    k.agprCount ≤ 256 &&
+    k.agprCount ≤ gfx942.agprs &&
     k.vgprCount + k.agprCount ≤ cdna3TotalVecRegsPerSimd &&
     k.sgprCount ≤ cdna3MaxSgprs &&
     minWaves ≤ cdna3WavesPerSimd k.vgprCount k.agprCount k.sgprCount
@@ -964,7 +1092,7 @@ def diagnoseKernel (k : GKernel) (minWaves : Nat := 1) : List LowLevelDiag :=
     else [{ code := "SYNC_HAZARD"
             message := s!"Scoreboard synchronization failed on arch={k.arch}" }]
   let d1 :=
-    if checkLayoutSafeBool k.body then d0
+    if checkLayoutSafeBool k.hw k.body then d0
     else d0 ++ [{ code := "LAYOUT_BANK_CONFLICT"
                   message := "GLayoutSafe violated (non-zero bank replays, uncoalesced tx, or out-of-range registers)" }]
   let d2 :=
@@ -972,9 +1100,9 @@ def diagnoseKernel (k : GKernel) (minWaves : Nat := 1) : List LowLevelDiag :=
     else d1 ++ [{ code := "ABI_INVALID"
                   message := s!"AMDHSA kernarg/workgroup ABI invalid (kernargBytes={k.abi.kernargBytes})" }]
   let d3 :=
-    if k.ldsBytes ≤ cdna3LdsBytesMax then d2
+    if k.ldsBytes ≤ k.hw.ldsBytes then d2
     else d2 ++ [{ code := "LDS_OVERFLOW"
-                  message := s!"LDS allocation {k.ldsBytes}B exceeds 64KB cap ({cdna3LdsBytesMax}B)" }]
+                  message := s!"LDS allocation {k.ldsBytes}B exceeds the {k.hw.arch} LDS cap ({k.hw.ldsBytes}B)" }]
   let d4 :=
     if checkRealizableBool k minWaves then d3
     else d3 ++ [{ code := "REG_PRESSURE_OCCUPANCY"
@@ -987,7 +1115,7 @@ Discharges ALL 5 low-level obligations (`syncProof`, `layoutProof`, `abiProof`, 
 high-level functional/complexity `(SpecProp, specProof)`. -/
 def buildVerifiedKernel (k : GKernel) (minWaves : Nat) (postSync : AbsScoreboard)
     (hSync : checkSyncAuto k.arch emptyAbs k.body = some postSync)
-    (hLayout : checkLayoutSafeBool k.body = true)
+    (hLayout : checkLayoutSafeBool k.hw k.body = true)
     (hAbi : checkAbiValidBool k = true)
     (hReal : checkRealizableBool k minWaves = true)
     (SpecProp : Prop) (specProof : SpecProp)
@@ -997,7 +1125,7 @@ def buildVerifiedKernel (k : GKernel) (minWaves : Nat) (postSync : AbsScoreboard
   kernel := k
   postSync := postSync
   syncProof := checkSyncAuto_sound k.arch emptyAbs postSync k.body hSync
-  layoutProof := checkLayoutSafeBool_sound k.body hLayout
+  layoutProof := checkLayoutSafeBool_sound k.hw k.body hLayout
   abiProof := checkAbiValidBool_sound k hAbi
   minWaves := minWaves
   realizeProof := checkRealizableBool_sound k minWaves hReal

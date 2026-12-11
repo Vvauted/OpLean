@@ -61,6 +61,8 @@ public import OpLean.Kernels.FlashAttention
 public import OpLean.Kernels.FlashAttentionExec
 public import OpLean.Opt.ConstantOpt
 public import OpLean.AMDGPU.ScoreboardCore
+public import OpLean.AMDGPU.HwTarget
+public import OpLean.AMDGPU.RegMapLimits
 public import OpLean.AMDGPU.Cdna3DecodeCore
 public import OpLean.AMDGPU.Rdna3DecodeCore
 public import OpLean.AMDGPU.EncodeSound

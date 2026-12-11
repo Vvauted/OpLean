@@ -92,7 +92,7 @@ theorem sync_safe :
   · roof_sync
 
 theorem layout_safe :
-    GLayoutSafe AllReduceKernel.body := by
+    GLayoutSafe gfx942 AllReduceKernel.body := by
   roof_layout using [AllReduceKernel.kernel, AllReduceKernel.body]
 
 theorem abi_valid :

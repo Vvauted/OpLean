@@ -156,7 +156,7 @@ theorem sync_safe :
   roof_sync_pingpong ppInv0, ppInv1
 
 theorem layout_safe :
-    GLayoutSafe FlashAttentionKernel.body := by
+    GLayoutSafe gfx942 FlashAttentionKernel.body := by
   roof_layout using [FlashAttentionKernel.kernel, FlashAttentionKernel.body]
 
 theorem abi_valid :

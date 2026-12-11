@@ -161,14 +161,14 @@ inductive GSyncTripleArch (arch : String) : AbsScoreboard → GStmt → AbsScore
       absLe post' post = true →
       GSyncTripleArch arch pre s post
   | ifScalar {pre tPost ePost post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt} :
-      absAnyRegPending [2000 + cond] pre = false →
+      absAnyRegPending [sbSgprOffset + cond] pre = false →
       GSyncTripleArch arch pre t tPost →
       GSyncTripleArch arch pre e ePost →
       absLe tPost post = true →
       absLe ePost post = true →
       GSyncTripleArch arch pre (.ifScalar tag cond t e) post
   | predSplit {pre tPost ePost post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt} :
-      absAnyRegPending [2000 + cond] pre = false →
+      absAnyRegPending [sbSgprOffset + cond] pre = false →
       GSyncTripleArch arch pre t tPost →
       GSyncTripleArch arch pre e ePost →
       absLe tPost post = true →
@@ -177,17 +177,17 @@ inductive GSyncTripleArch (arch : String) : AbsScoreboard → GStmt → AbsScore
   | forRange {pre inv post : AbsScoreboard} {tag : String} {iter lim : ℕ}
       {trips : GDimExpr} {body : GStmt} :
       absLe pre inv = true →
-      absAnyRegPending [2000 + iter] inv = false →
-      absAnyRegPending [2000 + lim] inv = false →
+      absAnyRegPending [sbSgprOffset + iter] inv = false →
+      absAnyRegPending [sbSgprOffset + lim] inv = false →
       GSyncTripleArch arch inv body inv →
       absLe inv post = true →
       GSyncTripleArch arch pre (.forRange tag iter lim trips body) post
   | pingPong {pre inv0 inv1 post : AbsScoreboard} {tag : String} {iter lim : ℕ}
       {halfTrips : GDimExpr} {prolog phase0 phase1 epilog : GStmt} :
       GSyncTripleArch arch pre prolog inv0 →
-      absAnyRegPending [2000 + iter] inv0 = false →
-      absAnyRegPending [2000 + lim] inv0 = false →
-      absAnyRegPending [2000 + iter] inv1 = false →
+      absAnyRegPending [sbSgprOffset + iter] inv0 = false →
+      absAnyRegPending [sbSgprOffset + lim] inv0 = false →
+      absAnyRegPending [sbSgprOffset + iter] inv1 = false →
       GSyncTripleArch arch inv0 phase0 inv1 →
       GSyncTripleArch arch inv1 phase1 inv0 →
       GSyncTripleArch arch inv0 epilog post →
@@ -213,7 +213,7 @@ abbrev GSyncSplit := GSyncSplitArch "gfx942"
 
 theorem GSyncSplitArch.toTriple_predSplit {arch : String} {pre postT postE : Bool → AbsScoreboard}
     {a0 post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt}
-    (hcond : absAnyRegPending [2000 + cond] a0 = false)
+    (hcond : absAnyRegPending [sbSgprOffset + cond] a0 = false)
     (h0T : absLe a0 (pre true) = true)
     (h0F : absLe a0 (pre false) = true)
     (ht : GSyncSplitArch arch pre t postT)
@@ -228,7 +228,7 @@ theorem GSyncSplitArch.toTriple_predSplit {arch : String} {pre postT postE : Boo
 
 theorem GSyncSplit.toTriple_predSplit {pre postT postE : Bool → AbsScoreboard}
     {a0 post : AbsScoreboard} {tag : String} {cond : ℕ} {t e : GStmt}
-    (hcond : absAnyRegPending [2000 + cond] a0 = false)
+    (hcond : absAnyRegPending [sbSgprOffset + cond] a0 = false)
     (h0T : absLe a0 (pre true) = true)
     (h0F : absLe a0 (pre false) = true)
     (ht : GSyncSplit pre t postT)

@@ -105,7 +105,7 @@ theorem sync_safe :
 omit [OpLean.Lang.HwFp] in
 /-- Verified resource and alignment safety for `gfx1100` Wave32 WMMA. -/
 theorem layout_safe :
-    GLayoutSafe WmmaGemmRdna3.body := by
+    GLayoutSafe gfx1100 WmmaGemmRdna3.body := by
   roof_layout using [WmmaGemmRdna3.kernel, WmmaGemmRdna3.body]
 
 omit [OpLean.Lang.HwFp] in

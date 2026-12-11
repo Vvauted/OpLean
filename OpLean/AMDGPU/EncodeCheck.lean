@@ -33,7 +33,7 @@ open OpLean.Lang
 -- ===========================================================================
 
 @[inline] def checkGRegSpan512OkBool (r : GRegSpan) : Bool :=
-  (r.kind == .sgpr && r.base < 106) || (r.kind != .sgpr && r.base < 256)
+  (r.kind == .sgpr && r.base < gfx1100.sgprs) || (r.kind != .sgpr && r.base < gfx1100.vgprs)
 
 theorem checkGRegSpan512OkBool_sound {r : GRegSpan} (h : checkGRegSpan512OkBool r = true) :
     GRegSpan512Ok r := by
@@ -43,7 +43,7 @@ theorem checkGRegSpan512OkBool_sound {r : GRegSpan} (h : checkGRegSpan512OkBool 
 
 @[inline] def checkGValuSrcOkBool : GValuSrc → Bool
   | .reg r => checkGRegSpan512OkBool r
-  | .imm k => k ≤ 64
+  | .imm k => k ≤ gfx1100.inlineConstMax
 
 theorem checkGValuSrcOkBool_sound {s : GValuSrc} (h : checkGValuSrcOkBool s = true) :
     GValuSrcOk s := by
@@ -52,7 +52,7 @@ theorem checkGValuSrcOkBool_sound {s : GValuSrc} (h : checkGValuSrcOkBool s = tr
   | imm k => simpa [checkGValuSrcOkBool, GValuSrcOk] using h
 
 @[inline] def checkValuVsrc1OkBool : GValuSrc → Bool
-  | .reg r => r.kind == .vgpr && r.base < 256
+  | .reg r => r.kind == .vgpr && r.base < gfx1100.vgprs
   | .imm _ => false
 
 theorem checkValuVsrc1OkBool_sound {s : GValuSrc} (h : checkValuVsrc1OkBool s = true) :
@@ -78,39 +78,39 @@ theorem checkValuVsrc1OkBool_iff {s : GValuSrc} : checkValuVsrc1OkBool s = true 
 
 /-- Operand-field part of the RDNA3 (`gfx1100`) encodability check: the Boolean form of
 `Cdna3InstrRdna3Ok` for every non-branch instruction (branches are checked against the block-offset
-table by `checkCdna3InstrRdna3OkBool`). Scalar operands are SGPRs below 106, tuples are aligned,
+table by `checkCdna3InstrRdna3OkBool`). Scalar operands are SGPRs below `gfx1100.sgprs`, tuples are aligned,
 VGPR fields name VGPR spans, VALU sources respect the constant-bus limit, `ds_swizzle` is in
 bit-mask mode, the SMEM offset is below `2^20`, and `v_wmma` is the bf16 → f32 variant. -/
 def checkRdna3InstrFieldsBool : Cdna3Instr → Bool
   | .bufferLoad .. | .bufferLoadLds .. | .bufferStore .. | .vMfma .. => false
   | .globalLoad w vdst vaddr saddr offset =>
-      vdst.base < 256 && vaddr < 256 && saddr < 106 && offset < 4096 &&
+      vdst.base < gfx1100.vgprs && vaddr < gfx1100.vgprs && saddr < gfx1100.sgprs && offset < gfx1100.globalOffsetLimit &&
       saddr % 2 == 0 && rdna3VgprSpanOk vdst w.dwords
   | .globalStore w vsrc vaddr saddr offset =>
-      vsrc.base < 256 && vaddr < 256 && saddr < 106 && offset < 4096 &&
+      vsrc.base < gfx1100.vgprs && vaddr < gfx1100.vgprs && saddr < gfx1100.sgprs && offset < gfx1100.globalOffsetLimit &&
       saddr % 2 == 0 && rdna3VgprSpanOk vsrc w.dwords
   | .sLoad count sdst sbase offset =>
-      sdst < 106 && sbase < 106 && offset < 2 ^ 20 && (count == 1 || count == 2 || count == 4) &&
-      sdst + count ≤ 106 && sdst % count == 0 && sbase % 2 == 0
+      sdst < gfx1100.sgprs && sbase < gfx1100.sgprs && offset < gfx1100.smemOffsetLimit && (count == 1 || count == 2 || count == 4) &&
+      sdst + count ≤ gfx1100.sgprs && sdst % count == 0 && sbase % 2 == 0
   | .dsRead w vdst addr_ offset =>
-      vdst.base < 256 && addr_ < 256 && offset < 65536 && rdna3VgprSpanOk vdst w.dwords
+      vdst.base < gfx1100.vgprs && addr_ < gfx1100.vgprs && offset < gfx1100.dsOffsetLimit && rdna3VgprSpanOk vdst w.dwords
   | .dsWrite w addr_ src offset =>
-      addr_ < 256 && src.base < 256 && offset < 65536 && rdna3VgprSpanOk src w.dwords
+      addr_ < gfx1100.vgprs && src.base < gfx1100.vgprs && offset < gfx1100.dsOffsetLimit && rdna3VgprSpanOk src w.dwords
   | .dsSwizzle vdst addr_ offset =>
-      vdst.base < 256 && addr_ < 256 && offset < 32768 && rdna3VgprSpanOk vdst 1
+      vdst.base < gfx1100.vgprs && addr_ < gfx1100.vgprs && offset < gfx1100.dsSwizzleOffsetLimit && rdna3VgprSpanOk vdst 1
   | .vWmma m vdst srcA srcB accSrc =>
-      m == rdna3WmmaBf16Mnemonic && vdst.base < 256 &&
+      m == rdna3WmmaBf16Mnemonic && vdst.base < gfx1100.vgprs &&
       checkGRegSpan512OkBool srcA && checkGRegSpan512OkBool srcB && checkGRegSpan512OkBool accSrc &&
       rdna3VgprSpanOk vdst 8 && rdna3VgprSpanOk srcA 8 &&
       rdna3VgprSpanOk srcB 8 && rdna3VgprSpanOk accSrc 8
   | .vAlu op dst srcs =>
-      dst.base < 256 &&
+      dst.base < gfx1100.vgprs &&
       checkGRegSpan512OkBool (srcs[0]?.getD (GRegSpan.v 0)) &&
       (match op with
        | .mov | .exp | .frcp => true
        | .add | .xor | .and_ | .shr | .shl
        | .fadd | .fsub | .fmul | .fmax =>
-           (srcs[1]?.getD (GRegSpan.v 0)).kind == .vgpr && (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+           (srcs[1]?.getD (GRegSpan.v 0)).kind == .vgpr && (srcs[1]?.getD (GRegSpan.v 0)).base < gfx1100.vgprs
        | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
@@ -126,7 +126,7 @@ def checkRdna3InstrFieldsBool : Cdna3Instr → Bool
            spanSgprCount [srcs[0]?.getD (GRegSpan.v 0), srcs[1]?.getD (GRegSpan.v 0),
              srcs[2]?.getD (GRegSpan.v 0)] ≤ 2)
   | .vAluOp op dst srcs =>
-      dst.base < 256 &&
+      dst.base < gfx1100.vgprs &&
       checkGValuSrcOkBool (srcs[0]?.getD (.imm 0)) &&
       (match op with
        | .mov | .exp | .frcp => true
@@ -146,17 +146,17 @@ def checkRdna3InstrFieldsBool : Cdna3Instr → Bool
            rdna3ValuSrcOk (srcs[2]?.getD (.imm 0)) &&
            valuSrcSgprCount3 [srcs[0]?.getD (.imm 0), srcs[1]?.getD (.imm 0),
              srcs[2]?.getD (.imm 0)] ≤ 2)
-  | .sMovB32 dst src0 => dst < 106 && src0 < 106
-  | .sMovkI32 dst _ => dst < 106
+  | .sMovB32 dst src0 => dst < gfx1100.sgprs && src0 < gfx1100.sgprs
+  | .sMovkI32 dst _ => dst < gfx1100.sgprs
   | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
-      dst < 106 && src0 < 106 && src1 < 106
-  | .sAddImm1U32 dst src0 => dst < 106 && src0 < 106
-  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 106 && src0 < 106 && imm ≤ 64
-  | .sCmpLtU32 src0 src1 => src0 < 106 && src1 < 106
-  | .sCmpLgZeroU32 src0 => src0 < 106
+      dst < gfx1100.sgprs && src0 < gfx1100.sgprs && src1 < gfx1100.sgprs
+  | .sAddImm1U32 dst src0 => dst < gfx1100.sgprs && src0 < gfx1100.sgprs
+  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < gfx1100.sgprs && src0 < gfx1100.sgprs && imm ≤ gfx1100.inlineConstMax
+  | .sCmpLtU32 src0 src1 => src0 < gfx1100.sgprs && src1 < gfx1100.sgprs
+  | .sCmpLgZeroU32 src0 => src0 < gfx1100.sgprs
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ => true
   | .sWaitcnt _ _ | .sWaitcntVscnt _ | .sBarrier | .sEndpgm | .sNop | .vNop => true
-  | .sWaitcntDepctr simm => simm < 65536
+  | .sWaitcntDepctr simm => simm < gfx1100.simm16Limit
 
 /-- Computable per-instruction RDNA3 (`gfx1100`) encodability checker. -/
 def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr → Bool
@@ -170,35 +170,35 @@ def checkCdna3InstrRdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
 def checkCdna3InstrCdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr → Bool
   | .vWmma .. | .sWaitcntVscnt _ | .sWaitcntDepctr _ | .vNop => false
   | .bufferLoad _ vdata vaddr srsrc soffset =>
-      vdata.base < 256 && vaddr < 256 && srsrc < 128 && soffset < 256
+      vdata.base < gfx942.vgprs && vaddr < gfx942.vgprs && srsrc < 128 && soffset < 256
   | .bufferLoadLds _ vaddr srsrc soffset _ =>
-      vaddr < 256 && srsrc < 128 && soffset < 256
+      vaddr < gfx942.vgprs && srsrc < 128 && soffset < 256
   | .bufferStore _ vdata vaddr srsrc soffset =>
-      vdata.base < 256 && vaddr < 256 && srsrc < 128 && soffset < 256
-  | .globalLoad _ vdst vaddr saddr _ => vdst.base < 256 && vaddr < 256 && saddr < 128
-  | .globalStore _ vsrc vaddr saddr _ => vsrc.base < 256 && vaddr < 256 && saddr < 128
+      vdata.base < gfx942.vgprs && vaddr < gfx942.vgprs && srsrc < 128 && soffset < 256
+  | .globalLoad _ vdst vaddr saddr _ => vdst.base < gfx942.vgprs && vaddr < gfx942.vgprs && saddr < 128
+  | .globalStore _ vsrc vaddr saddr _ => vsrc.base < gfx942.vgprs && vaddr < gfx942.vgprs && saddr < 128
   | .sLoad count sdst sbase offset =>
-      sdst < 102 && sbase < 102 && offset < 2 ^ 20 && decide (count = 1 ∨ count = 2 ∨ count = 4) &&
-      decide (sdst + count ≤ 102) && decide (sdst % count = 0) && decide (sbase % 2 = 0)
-  | .dsRead _ vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 65536
-  | .dsWrite _ addr_ src offset => addr_ < 256 && src.base < 256 && offset < 65536
-  | .dsSwizzle vdst addr_ offset => vdst.base < 256 && addr_ < 256 && offset < 32768
+      sdst < gfx942.sgprs && sbase < gfx942.sgprs && offset < gfx942.smemOffsetLimit && decide (count = 1 ∨ count = 2 ∨ count = 4) &&
+      decide (sdst + count ≤ gfx942.sgprs) && decide (sdst % count = 0) && decide (sbase % 2 = 0)
+  | .dsRead _ vdst addr_ offset => vdst.base < gfx942.vgprs && addr_ < gfx942.vgprs && offset < gfx942.dsOffsetLimit
+  | .dsWrite _ addr_ src offset => addr_ < gfx942.vgprs && src.base < gfx942.vgprs && offset < gfx942.dsOffsetLimit
+  | .dsSwizzle vdst addr_ offset => vdst.base < gfx942.vgprs && addr_ < gfx942.vgprs && offset < gfx942.dsSwizzleOffsetLimit
   | .vMfma m vdst srcA srcB accSrc =>
-      (cdna3MfmaOpcode? m).isSome && vdst.base < 256 &&
+      (cdna3MfmaOpcode? m).isSome && vdst.base < gfx942.vgprs &&
       checkGRegSpan512OkBool srcA && checkGRegSpan512OkBool srcB && checkGRegSpan512OkBool accSrc
   | .vAlu op dst srcs =>
-      dst.base < 256 &&
+      dst.base < gfx942.vgprs &&
       checkGRegSpan512OkBool (srcs[0]?.getD (GRegSpan.v 0)) &&
       (match op with
        | .mov | .exp | .frcp => true
        | .add | .xor | .and_ | .shr | .shl
-       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < 256
+       | .fadd | .fsub | .fmul | .fmax => (srcs[1]?.getD (GRegSpan.v 0)).base < gfx942.vgprs
        | .mulLo => checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0))
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGRegSpan512OkBool (srcs[1]?.getD (GRegSpan.v 0)) &&
            checkGRegSpan512OkBool (srcs[2]?.getD (GRegSpan.v 0)))
   | .vAluOp op dst srcs =>
-      dst.base < 256 &&
+      dst.base < gfx942.vgprs &&
       checkGValuSrcOkBool (srcs[0]?.getD (.imm 0)) &&
       (match op with
        | .mov | .exp | .frcp => true
@@ -208,14 +208,14 @@ def checkCdna3InstrCdna3OkBool (tbl : List (Nat × Nat)) (pc : Nat) : Cdna3Instr
        | .fma | .perm | .lshlAdd | .madU24 =>
            checkGValuSrcOkBool (srcs[1]?.getD (.imm 0)) &&
            checkGValuSrcOkBool (srcs[2]?.getD (.imm 0)))
-  | .sMovB32 dst src0 => dst < 102 && src0 < 102
-  | .sMovkI32 dst _ => dst < 102
+  | .sMovB32 dst src0 => dst < gfx942.sgprs && src0 < gfx942.sgprs
+  | .sMovkI32 dst _ => dst < gfx942.sgprs
   | .sAddU32 dst src0 src1 | .sSubU32 dst src0 src1 | .sMulI32 dst src0 src1 =>
-      dst < 102 && src0 < 102 && src1 < 102
-  | .sAddImm1U32 dst src0 => dst < 102 && src0 < 102
-  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < 102 && src0 < 102 && imm ≤ 64
-  | .sCmpLtU32 src0 src1 => src0 < 102 && src1 < 102
-  | .sCmpLgZeroU32 src0 => src0 < 102
+      dst < gfx942.sgprs && src0 < gfx942.sgprs && src1 < gfx942.sgprs
+  | .sAddImm1U32 dst src0 => dst < gfx942.sgprs && src0 < gfx942.sgprs
+  | .sAddImmU32 dst src0 imm | .sLshlB32 dst src0 imm => dst < gfx942.sgprs && src0 < gfx942.sgprs && imm ≤ gfx942.inlineConstMax
+  | .sCmpLtU32 src0 src1 => src0 < gfx942.sgprs && src1 < gfx942.sgprs
+  | .sCmpLgZeroU32 src0 => src0 < gfx942.sgprs
   | .sCbranchScc1 tgt | .sCbranchScc0 tgt | .sBranch tgt =>
       match lookupBlockPc tbl tgt with
       | some tp => (encodeBranchSimm16 pc tp).isSome
@@ -516,7 +516,7 @@ def checkInstrsLinearRdna3 (pc maxTgt : Nat) : List Cdna3Instr → Option (Nat �
       else none
 
 def checkBlocksLinearRdna3 (nextId pc maxTgt : Nat) : List Cdna3Block → Option (Nat × Nat)
-  | [] => if maxTgt ≤ nextId && pc < 131072 then some (nextId, pc) else none
+  | [] => if maxTgt ≤ nextId && pc < gfx1100.branchRangeBytes then some (nextId, pc) else none
   | blk :: rest =>
       if blk.id == nextId then
         match checkInstrsLinearRdna3 pc maxTgt blk.instrs with

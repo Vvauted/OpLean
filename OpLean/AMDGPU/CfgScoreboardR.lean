@@ -287,12 +287,12 @@ theorem checkCfgInvariantR_sound {cfg : SbCfg} {inv : List AbsScoreboard}
 def maskStepLdsSafeR (m : MaskScoreboard) (op : SbOp) : Bool :=
   match op with
   | .issueVm _ writeRegs _ =>
-      (regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0
+      (regsToMask (writeRegs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0
   | .issueLgkm _ writeRegs readsLds _ =>
       !(readsLds && m.vm.ldsPending) &&
-      ((regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0)
+      ((regsToMask (writeRegs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0)
   | .valuOrMfma _ writeRegs =>
-      (regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0
+      (regsToMask (writeRegs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0
   | .sBarrier =>
       maskQueueIsEmpty m.lgkm && maskQueueIsEmpty m.vs &&
         !(m.vm.front.any (·.writesHbm) || m.vm.overflow.writesHbm) &&

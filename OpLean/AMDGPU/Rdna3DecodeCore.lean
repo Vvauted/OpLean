@@ -6,6 +6,7 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.AMDGPU.Cdna3DecodeCore
+public import OpLean.AMDGPU.HwTarget
 
 /-!
 # Zero-Mathlib Verified AMD RDNA3 (`gfx1100`) Bitfield Codecs & Occupancy
@@ -29,10 +30,14 @@ namespace OpLean.AMDGPU
 
 def rdna3MachGfx1100 : Nat := 0x041
 def rdna3NullSgpr : Nat := 124
-def rdna3MaxSgprs : Nat := 106
-def rdna3MaxVgprs : Nat := 256
-def rdna3LdsBytesMax : Nat := 65536
-def rdna3MaxWavesPerSimd : Nat := 16
+/-- `gfx1100.sgprs`. -/
+def rdna3MaxSgprs : Nat := gfx1100.sgprs
+/-- `gfx1100.vgprs`. -/
+def rdna3MaxVgprs : Nat := gfx1100.vgprs
+/-- `gfx1100.ldsBytes`. -/
+def rdna3LdsBytesMax : Nat := gfx1100.ldsBytes
+/-- `gfx1100.maxWavesPerSimd`. -/
+def rdna3MaxWavesPerSimd : Nat := gfx1100.maxWavesPerSimd
 
 def rdna3TotalVgprsPerSimd (waveSize : Nat) : Nat :=
   if waveSize == 32 then 1536 else 768
@@ -57,6 +62,7 @@ theorem rdna3WavesPerSimd_le_96_wave32 (v : Nat) (hv0 : 0 < v) (hv : v ≤ 96) :
     rdna3WavesPerSimd v 32 = 16 := by
   unfold rdna3WavesPerSimd rdna3MaxVgprs rdna3MaxWavesPerSimd
     rdna3VgprAllocGranule rdna3TotalVgprsPerSimd
+  simp only [gfx1100_vgprs, gfx1100_maxWavesPerSimd]
   have hnotGt : ¬ (v > 256) := by omega
   have hnotZero : (v == 0) = false := beq_false_of_ne (by omega)
   simp only [hnotGt, hnotZero, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]

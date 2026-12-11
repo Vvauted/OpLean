@@ -155,7 +155,7 @@ theorem crossCheck_of {prog : Cdna3Program} {inv : List (List XState)}
     (h3 : xCheck prog inv = true) : crossCheck prog = true := by
   have hx : xInv prog = inv := by
     unfold xInv
-    show xFix prog (prog.blocks.length + 1 + 1) (xInit prog) = inv
+    show xFix prog (progPoints prog + 1 + 1) (xInit prog) = inv
     rw [xFix]
     simp only [h1, hne]
     rw [xFix]

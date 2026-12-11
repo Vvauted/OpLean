@@ -263,35 +263,35 @@ variable {W : Nat}
 
 /-- Two register files agree at the scoreboard register `n` (decoded as `toSbRegs` encodes:
 `n < 1000` VGPR `n` in every lane, `1000 ≤ n < 2000` AGPR `n - 1000`, `2000 ≤ n` SGPR
-`n - 2000`). -/
+`n - sbSgprOffset`). -/
 def SbRegEq (p q : BvWavePriv W) (n : Nat) : Prop :=
-  if n < 1000 then ∀ l, p.vgprs l n = q.vgprs l n
-  else if n < 2000 then ∀ l, p.agprs l (n - 1000) = q.agprs l (n - 1000)
-  else p.sgprs (n - 2000) = q.sgprs (n - 2000)
+  if n < sbAgprOffset then ∀ l, p.vgprs l n = q.vgprs l n
+  else if n < sbSgprOffset then ∀ l, p.agprs l (n - sbAgprOffset) = q.agprs l (n - sbAgprOffset)
+  else p.sgprs (n - sbSgprOffset) = q.sgprs (n - sbSgprOffset)
 
 /-- Agreement on every register of a scoreboard register list. -/
 def RegsAgree (regs : List Nat) (p q : BvWavePriv W) : Prop :=
   ∀ n ∈ regs, SbRegEq p q n
 
 omit [OpLean.Lang.HwFp] in
-theorem SbRegEq.vgpr {p q : BvWavePriv W} {r : Nat} (hr : r < 1000) (h : SbRegEq p q r)
+theorem SbRegEq.vgpr {p q : BvWavePriv W} {r : Nat} (hr : r < sbAgprOffset) (h : SbRegEq p q r)
     (l : Fin W) : p.vgprs l r = q.vgprs l r := by
   simp only [SbRegEq, hr, ↓reduceIte] at h
   exact h l
 
 omit [OpLean.Lang.HwFp] in
-theorem SbRegEq.agpr {p q : BvWavePriv W} {r : Nat} (hr : r < 1000) (h : SbRegEq p q (1000 + r))
+theorem SbRegEq.agpr {p q : BvWavePriv W} {r : Nat} (hr : r < sbAgprOffset) (h : SbRegEq p q (sbAgprOffset + r))
     (l : Fin W) : p.agprs l r = q.agprs l r := by
-  have h1 : ¬ 1000 + r < 1000 := by omega
-  have h2 : 1000 + r < 2000 := by omega
+  have h1 : ¬ sbAgprOffset + r < sbAgprOffset := by omega
+  have h2 : sbAgprOffset + r < sbSgprOffset := by omega
   simp only [SbRegEq, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left] at h
   exact h l
 
 omit [OpLean.Lang.HwFp] in
-theorem SbRegEq.sgpr {p q : BvWavePriv W} {s : Nat} (h : SbRegEq p q (2000 + s)) :
+theorem SbRegEq.sgpr {p q : BvWavePriv W} {s : Nat} (h : SbRegEq p q (sbSgprOffset + s)) :
     p.sgprs s = q.sgprs s := by
-  have h1 : ¬ 2000 + s < 1000 := by omega
-  have h2 : ¬ 2000 + s < 2000 := by omega
+  have h1 : ¬ sbSgprOffset + s < sbAgprOffset := by omega
+  have h2 : ¬ sbSgprOffset + s < sbSgprOffset := by omega
   simp only [SbRegEq, h1, h2, ↓reduceIte, Nat.add_sub_cancel_left] at h
   exact h
 
@@ -306,9 +306,9 @@ theorem SbRegEq.refl (p : BvWavePriv W) (n : Nat) : SbRegEq p p n := by
 omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.symm {p q : BvWavePriv W} {n : Nat} (h : SbRegEq p q n) : SbRegEq q p n := by
   unfold SbRegEq at *
-  by_cases h1 : n < 1000
+  by_cases h1 : n < sbAgprOffset
   · simp only [h1, ↓reduceIte] at *; exact fun l => (h l).symm
-  · by_cases h2 : n < 2000
+  · by_cases h2 : n < sbSgprOffset
     · simp only [h1, h2, ↓reduceIte] at *; exact fun l => (h l).symm
     · simp only [h1, h2, ↓reduceIte] at *; exact h.symm
 
@@ -316,9 +316,9 @@ omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.trans {p q r : BvWavePriv W} {n : Nat} (h₁ : SbRegEq p q n)
     (h₂ : SbRegEq q r n) : SbRegEq p r n := by
   unfold SbRegEq at *
-  by_cases h1 : n < 1000
+  by_cases h1 : n < sbAgprOffset
   · simp only [h1, ↓reduceIte] at *; exact fun l => (h₁ l).trans (h₂ l)
-  · by_cases h2 : n < 2000
+  · by_cases h2 : n < sbSgprOffset
     · simp only [h1, h2, ↓reduceIte] at *; exact fun l => (h₁ l).trans (h₂ l)
     · simp only [h1, h2, ↓reduceIte] at *; exact h₁.trans h₂
 
@@ -331,20 +331,20 @@ theorem RegsAgree.mono {regs regs' : List Nat} {p q : BvWavePriv W} (h : RegsAgr
 
 omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.vgprOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
-    (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {r : Nat} (hr : r < 1000)
+    (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {r : Nat} (hr : r < sbAgprOffset)
     (hm : r ∈ regs) (l : Fin W) : v₁.vgprs l r = v₂.vgprs l r :=
   (h r hm).vgpr hr l
 
 omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.agprOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
-    (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {r : Nat} (hr : r < 1000)
-    (hm : 1000 + r ∈ regs) (l : Fin W) : v₁.agprs l r = v₂.agprs l r :=
+    (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {r : Nat} (hr : r < sbAgprOffset)
+    (hm : sbAgprOffset + r ∈ regs) (l : Fin W) : v₁.agprs l r = v₂.agprs l r :=
   (h _ hm).agpr hr l
 
 omit [OpLean.Lang.HwFp] in
 theorem RegsAgree.sgprOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
     (h : RegsAgree regs (privOfWaveState v₁) (privOfWaveState v₂)) {s : Nat}
-    (hm : 2000 + s ∈ regs) : v₁.sgprs s = v₂.sgprs s :=
+    (hm : sbSgprOffset + s ∈ regs) : v₁.sgprs s = v₂.sgprs s :=
   (h _ hm).sgpr
 
 omit [OpLean.Lang.HwFp] in
@@ -356,14 +356,14 @@ theorem GRegSpan.mem_toSbRegs_vgpr {sp : GRegSpan} (hk : sp.kind = .vgpr) {i : N
 
 omit [OpLean.Lang.HwFp] in
 theorem GRegSpan.mem_toSbRegs_agpr {sp : GRegSpan} (hk : sp.kind = .agpr) {i : Nat}
-    (hi : i < sp.count) : 1000 + (sp.base + i) ∈ sp.toSbRegs := by
+    (hi : i < sp.count) : sbAgprOffset + (sp.base + i) ∈ sp.toSbRegs := by
   obtain ⟨kind, base, cnt⟩ := sp
   subst hk
   exact List.mem_map.2 ⟨i, List.mem_range.2 hi, by simp; omega⟩
 
 omit [OpLean.Lang.HwFp] in
 theorem GRegSpan.mem_toSbRegs_sgpr {sp : GRegSpan} (hk : sp.kind = .sgpr) {i : Nat}
-    (hi : i < sp.count) : 2000 + (sp.base + i) ∈ sp.toSbRegs := by
+    (hi : i < sp.count) : sbSgprOffset + (sp.base + i) ∈ sp.toSbRegs := by
   obtain ⟨kind, base, cnt⟩ := sp
   subst hk
   exact List.mem_map.2 ⟨i, List.mem_range.2 hi, by simp; omega⟩
@@ -385,7 +385,7 @@ theorem RegsAgree.spanOf {regs : List Nat} {v₁ v₂ : BvWaveState W}
 omit [OpLean.Lang.HwFp] in
 /-- A written dword of a well-formed span is encoded in the span's register list. -/
 theorem spanWritesReg_vgpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = true)
-    (h : spanWritesReg .vgpr sp n r = true) : r < 1000 ∧ r ∈ sp.toSbRegs := by
+    (h : spanWritesReg .vgpr sp n r = true) : r < sbAgprOffset ∧ r ∈ sp.toSbRegs := by
   rw [spanWritesReg_eq_true_iff] at h
   obtain ⟨hk, h1, h2⟩ := h
   obtain ⟨kind, base, cnt⟩ := sp
@@ -398,7 +398,7 @@ theorem spanWritesReg_vgpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = tr
 
 omit [OpLean.Lang.HwFp] in
 theorem spanWritesReg_agpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = true)
-    (h : spanWritesReg .agpr sp n r = true) : r < 1000 ∧ 1000 + r ∈ sp.toSbRegs := by
+    (h : spanWritesReg .agpr sp n r = true) : r < sbAgprOffset ∧ sbAgprOffset + r ∈ sp.toSbRegs := by
   rw [spanWritesReg_eq_true_iff] at h
   obtain ⟨hk, h1, h2⟩ := h
   obtain ⟨kind, base, cnt⟩ := sp
@@ -411,7 +411,7 @@ theorem spanWritesReg_agpr_mem {sp : GRegSpan} {n r : Nat} (hwf : sp.sbWf n = tr
 
 omit [OpLean.Lang.HwFp] in
 theorem spanWritesReg_sgpr_mem {sp : GRegSpan} {n s : Nat} (hwf : sp.sbWf n = true)
-    (h : spanWritesReg .sgpr sp n s = true) : 2000 + s ∈ sp.toSbRegs := by
+    (h : spanWritesReg .sgpr sp n s = true) : sbSgprOffset + s ∈ sp.toSbRegs := by
   rw [spanWritesReg_eq_true_iff] at h
   obtain ⟨hk, h1, h2⟩ := h
   obtain ⟨kind, base, cnt⟩ := sp
@@ -475,21 +475,21 @@ omit [OpLean.Lang.HwFp] in
 `1000`) in the write list of `toSbOpFor`. -/
 theorem instrWritesVgpr_mem {arch : String} {ins : Cdna3Instr} {r : Nat}
     (hwf : instrInflightWf arch ins = true) (h : instrWritesVgpr ins r = true) :
-    r < 1000 ∧ r ∈ instrWriteRegs arch ins := by
+    r < sbAgprOffset ∧ r ∈ instrWriteRegs arch ins := by
   cases ins <;> simp only [instrWritesVgpr] at h <;> (try exact absurd h Bool.false_ne_true) <;>
     (refine spanWritesReg_vgpr_mem ?_ h; simp_all [instrInflightWf, GRegSpan.vecWf])
 
 omit [OpLean.Lang.HwFp] in
 theorem instrWritesAgpr_mem {arch : String} {ins : Cdna3Instr} {r : Nat}
     (hwf : instrInflightWf arch ins = true) (h : instrWritesAgpr ins r = true) :
-    r < 1000 ∧ 1000 + r ∈ instrWriteRegs arch ins := by
+    r < sbAgprOffset ∧ sbAgprOffset + r ∈ instrWriteRegs arch ins := by
   cases ins <;> simp only [instrWritesAgpr] at h <;> (try exact absurd h Bool.false_ne_true) <;>
     (refine spanWritesReg_agpr_mem ?_ h; simp_all [instrInflightWf, GRegSpan.vecWf])
 
 omit [OpLean.Lang.HwFp] in
 theorem instrWritesSgpr_mem {arch : String} {ins : Cdna3Instr} {s : Nat}
     (hwf : instrInflightWf arch ins = true) (h : instrWritesSgpr ins s = true) :
-    2000 + s ∈ instrWriteRegs arch ins := by
+    sbSgprOffset + s ∈ instrWriteRegs arch ins := by
   cases ins <;> simp only [instrWritesSgpr] at h <;> (try exact absurd h Bool.false_ne_true)
   case sLoad count sdst sbase offset =>
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
@@ -508,28 +508,28 @@ theorem sbRegEq_of_frame {arch : String} {ins : Cdna3Instr} (hwf : instrInflight
     (hs : ∀ s, instrWritesSgpr ins s = false → p'.sgprs s = p.sgprs s)
     {n : Nat} (hn : n ∉ instrWriteRegs arch ins) : SbRegEq p' p n := by
   unfold SbRegEq
-  by_cases h1 : n < 1000
+  by_cases h1 : n < sbAgprOffset
   · simp only [h1, ↓reduceIte]
     intro l
     apply hv
     cases hw : instrWritesVgpr ins n
     · rfl
     · exact absurd (instrWritesVgpr_mem hwf hw).2 hn
-  · by_cases h2 : n < 2000
+  · by_cases h2 : n < sbSgprOffset
     · simp only [h1, h2, ↓reduceIte]
       intro l
       apply ha
-      cases hw : instrWritesAgpr ins (n - 1000)
+      cases hw : instrWritesAgpr ins (n - sbAgprOffset)
       · rfl
       · have := (instrWritesAgpr_mem hwf hw).2
-        rw [show 1000 + (n - 1000) = n by omega] at this
+        rw [show sbAgprOffset + (n - sbAgprOffset) = n by omega] at this
         exact absurd this hn
     · simp only [h1, h2, ↓reduceIte]
       apply hs
-      cases hw : instrWritesSgpr ins (n - 2000)
+      cases hw : instrWritesSgpr ins (n - sbSgprOffset)
       · rfl
       · have := instrWritesSgpr_mem hwf hw
-        rw [show 2000 + (n - 2000) = n by omega] at this
+        rw [show sbSgprOffset + (n - sbSgprOffset) = n by omega] at this
         exact absurd this hn
 
 /-- **Write frame.** `execBvInstr` changes no scoreboard register outside the write list. -/
@@ -546,7 +546,7 @@ theorem execBvInstr_sbRegEq_of_not_mem_writeRegs {arch : String} {ins : Cdna3Ins
 scoreboard encoding) are never written by a well-formed instruction. -/
 theorem execBvInstr_high_frame {arch : String} {ins : Cdna3Instr}
     (hwf : instrInflightWf arch ins = true) (v : BvWaveState W) (l : Fin W) {r : Nat}
-    (hr : 1000 ≤ r) :
+    (hr : sbAgprOffset ≤ r) :
     (execBvInstr ins v).vgprs l r = v.vgprs l r ∧ (execBvInstr ins v).agprs l r = v.agprs l r := by
   constructor
   · apply execBvInstr_vgprs_frame
@@ -610,7 +610,7 @@ local macro "rd_mem" : tactic =>
 
 omit [OpLean.Lang.HwFp] in
 theorem SbRegEq.sgpr_of_eq {p q : BvWavePriv W} {n s : Nat} (h : SbRegEq p q n)
-    (hn : n = 2000 + s) : p.sgprs s = q.sgprs s := by
+    (hn : n = sbSgprOffset + s) : p.sgprs s = q.sgprs s := by
   subst hn; exact h.sgpr
 
 omit [OpLean.Lang.HwFp] in
@@ -622,29 +622,29 @@ theorem instrFp_congr {arch : String} {ins : Cdna3Instr} (hwf : instrInflightWf 
   case bufferLoad w vdata vaddr srsrc soffset =>
     simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
     have hv := (hR vaddr (by rd_mem)).vgpr hwf.2
-    have hs := (hR (2000 + soffset) (by rd_mem)).sgpr
+    have hs := (hR (sbSgprOffset + soffset) (by rd_mem)).sgpr
     simp only [instrFp, hv, hs]
   case bufferLoadLds w vaddr srsrc soffset ldsOff =>
     simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
     have hv := (hR vaddr (by rd_mem)).vgpr hwf.2
-    have hs := (hR (2000 + soffset) (by rd_mem)).sgpr
+    have hs := (hR (sbSgprOffset + soffset) (by rd_mem)).sgpr
     simp only [instrFp, hv, hs]
   case bufferStore w vdata vaddr srsrc soffset =>
     simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
     have hv := (hR vaddr (by rd_mem)).vgpr hwf.2
-    have hs := (hR (2000 + soffset) (by rd_mem)).sgpr
+    have hs := (hR (sbSgprOffset + soffset) (by rd_mem)).sgpr
     simp only [instrFp, hv, hs]
   case globalLoad w vdst vaddr saddr offset =>
     simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
     have hv := (hR vaddr (by rd_mem)).vgpr hwf.2
-    have hs := (hR (2000 + saddr) (by rd_mem)).sgpr
-    have hs1 := (hR (2000 + saddr + 1) (by rd_mem)).sgpr_of_eq (s := saddr + 1) (by omega)
+    have hs := (hR (sbSgprOffset + saddr) (by rd_mem)).sgpr
+    have hs1 := (hR (sbSgprOffset + saddr + 1) (by rd_mem)).sgpr_of_eq (s := saddr + 1) (by omega)
     simp only [instrFp, hv, hs, hs1]
   case globalStore w vsrc vaddr saddr offset =>
     simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
     have hv := (hR vaddr (by rd_mem)).vgpr hwf.2
-    have hs := (hR (2000 + saddr) (by rd_mem)).sgpr
-    have hs1 := (hR (2000 + saddr + 1) (by rd_mem)).sgpr_of_eq (s := saddr + 1) (by omega)
+    have hs := (hR (sbSgprOffset + saddr) (by rd_mem)).sgpr
+    have hs1 := (hR (sbSgprOffset + saddr + 1) (by rd_mem)).sgpr_of_eq (s := saddr + 1) (by omega)
     simp only [instrFp, hv, hs, hs1]
   case dsRead w vdst addr offset =>
     simp only [instrInflightWf, Bool.and_eq_true, decide_eq_true_eq] at hwf
@@ -1194,7 +1194,7 @@ theorem retireRegs_sbRegEq_of_not_mem_writeRegs {arch : String} {ins : Cdna3Inst
 omit [OpLean.Lang.HwFp] in
 theorem retireRegs_high_frame {arch : String} {ins : Cdna3Instr} {q : MemQueue}
     (hq : hwQueue? arch ins = some q) (hwf : instrInflightWf arch ins = true)
-    (cur : BvWavePriv W) (res : BvWaveState W) (l : Fin W) {r : Nat} (hr : 1000 ≤ r) :
+    (cur : BvWavePriv W) (res : BvWaveState W) (l : Fin W) {r : Nat} (hr : sbAgprOffset ≤ r) :
     (retireRegs ins cur res).vgprs l r = cur.vgprs l r ∧
       (retireRegs ins cur res).agprs l r = cur.agprs l r := by
   have hv : instrWritesVgpr ins r = false := by

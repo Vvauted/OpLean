@@ -1796,3 +1796,10 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.emitted_of_compile
 #print axioms OpLean.TileLang.tileGemmRelu_ptrProv
 #print axioms OpLean.TileLang.gemm128_relu_grid_sound
+#print axioms OpLean.AMDGPU.HwTarget.ofArch_bounds
+#print axioms OpLean.AMDGPU.HwTarget.ofArch_gfx1100
+#print axioms OpLean.Lang.GKernel.hw_ldsBytes
+#print axioms OpLean.Lang.GKernel.hw_vgprs
+#print axioms OpLean.Lang.syncLoopFuel_ge
+#print axioms OpLean.Lang.findLoopInvAux_fuel_mono
+#print axioms OpLean.Lang.findPingPongInvs_fuel_mono

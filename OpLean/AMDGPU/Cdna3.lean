@@ -45,6 +45,7 @@ theorem cdna3_occupancy_8_waves (v a s : ℕ)
     cdna3WavesPerSimd v a s = 8 := by
   unfold cdna3MaxSgprs at hs
   unfold cdna3WavesPerSimd cdna3VecRegGranule cdna3TotalVecRegsPerSimd cdna3MaxSgprs
+  simp only [gfx942_sgprs, gfx942_vecRegsPerSimd] at hs ⊢
   set tot := ((v + a + 7) / 8) * 8
   have htot_le : tot ≤ 64 := by dsimp [tot]; omega
   by_cases h0 : tot = 0
@@ -59,6 +60,7 @@ theorem cdna3_occupancy_4_waves (v a s : ℕ)
     4 ≤ cdna3WavesPerSimd v a s := by
   unfold cdna3MaxSgprs at hs
   unfold cdna3WavesPerSimd cdna3VecRegGranule cdna3TotalVecRegsPerSimd cdna3MaxSgprs
+  simp only [gfx942_sgprs, gfx942_vecRegsPerSimd] at hs ⊢
   set tot := ((v + a + 7) / 8) * 8
   have htot_le : tot ≤ 128 := by dsimp [tot]; omega
   by_cases h0 : tot = 0

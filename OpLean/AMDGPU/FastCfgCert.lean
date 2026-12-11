@@ -198,7 +198,7 @@ def maskWaitQueue (k : Nat) (mq : MaskQueue) : MaskQueue :=
   else mq
 
 @[inline] def maskQueueHasSmem (mq : MaskQueue) : Bool :=
-  (mq.unionMask >>> 2000) != 0
+  (mq.unionMask >>> sbSgprOffset) != 0
 
 def maskWaitLgkmQueue (k : Nat) (mq : MaskQueue) : MaskQueue :=
   if k == 0 then emptyMaskQueue
@@ -358,9 +358,9 @@ private theorem foldl_or_ldsRead_testBit (xs : List MaskSlot) (init k : Nat) :
 
 theorem maskLdsReadPending_sound {regs : List Nat} {q : List PendingOp} {mq : MaskQueue}
     (hw : maskQueueWf mq = true)
-    (hpend : regs.any (fun r => decide (r < 2000) && q.any (fun op => op.ldsReadRegs.any (· == r))) = true)
+    (hpend : regs.any (fun r => decide (r < sbSgprOffset) && q.any (fun op => op.ldsReadRegs.any (· == r))) = true)
     (hc : maskQueueConcretizes q mq) :
-    ∃ r, (regsToMask (regs.filter (· < 2000))).testBit r = true ∧ mq.ldsReadUnionMask.testBit r = true := by
+    ∃ r, (regsToMask (regs.filter (· < sbSgprOffset))).testBit r = true ∧ mq.ldsReadUnionMask.testBit r = true := by
   unfold maskQueueWf at hw
   simp only [Bool.and_eq_true, beq_iff_eq] at hw
   rw [List.any_eq_true] at hpend
@@ -504,10 +504,10 @@ private theorem queueHasSmem_implies_maskQueueHasSmem {q : List PendingOp} {mq :
   have hpend : regPendingIn r q = true :=
     List.any_eq_true.mpr ⟨op, hopMem, List.any_eq_true.mpr ⟨r, hrMem, by simp⟩⟩
   have hbit := maskRegPending_sound hw hpend hc
-  have hshiftBit : (mq.unionMask >>> 2000).testBit (r - 2000) = true := by
+  have hshiftBit : (mq.unionMask >>> sbSgprOffset).testBit (r - sbSgprOffset) = true := by
     rw [Nat.testBit_shiftRight, Nat.add_sub_cancel' (by simpa using hrGe)]
     exact hbit
-  have hne : mq.unionMask >>> 2000 ≠ 0 := by
+  have hne : mq.unionMask >>> sbSgprOffset ≠ 0 := by
     intro h0
     rw [h0, Nat.zero_testBit] at hshiftBit
     cases hshiftBit
@@ -601,11 +601,11 @@ def maskStepRegSafe (m : MaskScoreboard) (op : SbOp) : Bool :=
 
 def maskStepLdsSafe (m : MaskScoreboard) (op : SbOp) : Bool :=
   match op with
-  | .issueVm _ writeRegs _ => (regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0
+  | .issueVm _ writeRegs _ => (regsToMask (writeRegs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0
   | .issueLgkm _ writeRegs readsLds _ =>
       !(readsLds && (m.lgkm.ldsPending || m.vm.ldsPending)) &&
-      ((regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0)
-  | .valuOrMfma _ writeRegs => (regsToMask (writeRegs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0
+      ((regsToMask (writeRegs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0)
+  | .valuOrMfma _ writeRegs => (regsToMask (writeRegs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0
   | .sBarrier =>
       maskQueueIsEmpty m.lgkm && maskQueueIsEmpty m.vs &&
         !(m.vm.front.any (·.writesHbm) || m.vm.overflow.writesHbm) &&
@@ -709,7 +709,7 @@ theorem maskStepRegSafe_concrete {m : MaskScoreboard} {st : ScoreboardState} {op
 
 private theorem disjoint_ldsReadPending_concrete (regs : List Nat) {st : ScoreboardState} {m : MaskScoreboard}
     (hw : maskQueueWf m.lgkm = true) (hc : maskQueueConcretizes st.lgkmQueue m.lgkm)
-    (hd : ((regsToMask (regs.filter (· < 2000)) &&& m.lgkm.ldsReadUnionMask) == 0) = true) :
+    (hd : ((regsToMask (regs.filter (· < sbSgprOffset)) &&& m.lgkm.ldsReadUnionMask) == 0) = true) :
     (!ldsReadRegPending regs st) = true := by
   have hno := (land_eq_zero_iff_no_common_bit _ _).mp hd
   cases hp : ldsReadRegPending regs st

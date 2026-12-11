@@ -73,9 +73,9 @@ def diff (D E : DefSet) : DefSet :=
 
 /-- Add one scoreboard-encoded register (`< 1000` VGPR, `< 2000` AGPR, `≥ 2000` SGPR). -/
 def addCode (D : DefSet) (n : Nat) : DefSet :=
-  if n < 1000 then { D with v := D.v ||| (1 <<< n) }
-  else if n < 2000 then { D with a := D.a ||| (1 <<< (n - 1000)) }
-  else { D with s := D.s ||| (1 <<< (n - 2000)) }
+  if n < sbAgprOffset then { D with v := D.v ||| (1 <<< n) }
+  else if n < sbSgprOffset then { D with a := D.a ||| (1 <<< (n - sbAgprOffset)) }
+  else { D with s := D.s ||| (1 <<< (n - sbSgprOffset)) }
 
 def ofCodes (codes : List Nat) : DefSet :=
   codes.foldl addCode empty
@@ -166,18 +166,18 @@ private theorem foldl_addCode_mono (codes : List Nat) (D : DefSet) :
 omit [OpLean.Lang.HwFp] in
 private theorem foldl_addCode_mem :
     ∀ (codes : List Nat) (D : DefSet) {n : Nat}, n ∈ codes →
-      (if n < 1000 then (codes.foldl DefSet.addCode D).v.testBit n = true
-       else if n < 2000 then (codes.foldl DefSet.addCode D).a.testBit (n - 1000) = true
-       else (codes.foldl DefSet.addCode D).s.testBit (n - 2000) = true)
+      (if n < sbAgprOffset then (codes.foldl DefSet.addCode D).v.testBit n = true
+       else if n < sbSgprOffset then (codes.foldl DefSet.addCode D).a.testBit (n - sbAgprOffset) = true
+       else (codes.foldl DefSet.addCode D).s.testBit (n - sbSgprOffset) = true)
   | [], _, _, hm => by simp at hm
   | c :: rest, D, n, hm => by
       rcases List.mem_cons.1 hm with rfl | hrest
       · have hmono := foldl_addCode_mono rest (D.addCode n)
-        by_cases h1 : n < 1000
+        by_cases h1 : n < sbAgprOffset
         · simp only [h1, ↓reduceIte]
           apply hmono.1
           simp [DefSet.addCode, h1, Nat.testBit_or, nat_testBit_one_shiftLeft]
-        · by_cases h2 : n < 2000
+        · by_cases h2 : n < sbSgprOffset
           · simp only [h1, h2, ↓reduceIte]
             apply hmono.2.1
             simp [DefSet.addCode, h1, h2, Nat.testBit_or, nat_testBit_one_shiftLeft]
@@ -374,14 +374,14 @@ theorem DefAgree.regsAgree_of_codes {W : Nat} {codes : List Nat} {D : DefSet}
   intro n hn
   have hmem := foldl_addCode_mem codes DefSet.empty hn
   unfold SbRegEq
-  by_cases h1 : n < 1000
+  by_cases h1 : n < sbAgprOffset
   · simp only [h1, ↓reduceIte] at hmem ⊢
     exact h.v n (DefSet.le_v hle hmem)
-  · by_cases h2 : n < 2000
+  · by_cases h2 : n < sbSgprOffset
     · simp only [h1, h2, ↓reduceIte] at hmem ⊢
-      exact h.a (n - 1000) (DefSet.le_a hle hmem)
+      exact h.a (n - sbAgprOffset) (DefSet.le_a hle hmem)
     · simp only [h1, h2, ↓reduceIte] at hmem ⊢
-      exact h.s (n - 2000) (DefSet.le_s hle hmem)
+      exact h.s (n - sbSgprOffset) (DefSet.le_s hle hmem)
 
 omit [OpLean.Lang.HwFp] in
 theorem DefAgree.regsAgree_instrReadRegs {W : Nat} {arch : String} {ins : Cdna3Instr}

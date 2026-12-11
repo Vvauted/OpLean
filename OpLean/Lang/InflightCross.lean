@@ -529,9 +529,23 @@ def xFix (prog : Cdna3Program) : Nat → List (List XState) → List (List XStat
   | 0, inv => inv
   | n + 1, inv => let inv' := xIter prog inv; if inv' == inv then inv else xFix prog n inv'
 
+/-- Program points of `prog` (instructions plus one per block). -/
+def progPoints (prog : Cdna3Program) : Nat :=
+  prog.blocks.foldl (fun n b => n + b.instrs.length + 1) 0
+
+/-- Fuel of the state-set fixpoint: the program points plus two. A round that does not reach the
+fixpoint adds at least one abstract state to some block; the states that can be new in round `k`
+are produced along paths through `k` program points from a state new in round `k - 1`, so the
+budget covers every chain of first discoveries along acyclic paths. Queue states can grow without
+bound around a loop without waits, for which no fuel suffices. The candidate is untrusted:
+`xCheck` validates it (`xIter_eq_of_xCheck`: an accepted candidate is a fixed point, so any larger
+fuel returns the same candidate); running out of fuel only makes `crossCheck` fail. The fuel is at
+least the former `blocks + 2`. -/
+def xFixFuel (prog : Cdna3Program) : Nat := progPoints prog + 2
+
 /-- Candidate invariant by (Gauss–Seidel) fixpoint iteration from the entry state. -/
 def xInv (prog : Cdna3Program) : List (List XState) :=
-  xFix prog (prog.blocks.length + 2)
+  xFix prog (xFixFuel prog)
     ((List.replicate prog.blocks.length []).modify 0 (fun _ => [XState.init]))
 
 /-- **The CFG cross-barrier checker.** -/
