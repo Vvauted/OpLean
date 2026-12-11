@@ -44,6 +44,15 @@ public import OpLean.Tile.CompileRow
 public import OpLean.Tile.ExamplesRow
 public import OpLean.Tile.CompileExamplesRow
 public import OpLean.Tile.SpecRow
+public import OpLean.Tile.ElabVec
+public import OpLean.Tile.ElabVecLeaf
+public import OpLean.Tile.ElabVecSim
+public import OpLean.Tile.ElabVecStmt
+public import OpLean.Tile.ElabVecCorrect
+public import OpLean.Tile.CompileVec
+public import OpLean.Tile.CompileExamplesVec
+public import OpLean.Tile.SpecVec
+public import OpLean.Tile.SumComm
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
@@ -257,6 +266,7 @@ public import OpLean.Compiler.IR.Sugar
 public import OpLean.Examples.IR.IRCatalog
 public import OpLean.Examples.IR.IRPorts
 public import OpLean.Compiler.IR.Frame
+public import OpLean.Compiler.IR.RowLeaf
 public import OpLean.Compiler.IR.Lockstep
 public import OpLean.Compiler.IR.LockstepKernel
 public import OpLean.Compiler.IR.TheoremWg
