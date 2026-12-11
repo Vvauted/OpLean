@@ -44,6 +44,12 @@ public import OpLean.Tile.CompileRow
 public import OpLean.Tile.ExamplesRow
 public import OpLean.Tile.CompileExamplesRow
 public import OpLean.Tile.SpecRow
+public import OpLean.Tile.GateStruct
+public import OpLean.Tile.GateCfg
+public import OpLean.Tile.GateTyped
+public import OpLean.Tile.GateTypedGemm
+public import OpLean.Tile.GridCompile
+public import OpLean.Tile.GridCompileGemm
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
