@@ -7,6 +7,7 @@ module
 
 public import OpLean.Tile.GateCfg
 public import OpLean.Tile.GateCross
+public import OpLean.Tile.GateSync
 public import OpLean.Compiler.IR.TheoremMixX
 
 /-!
@@ -17,7 +18,6 @@ programs is no longer evaluated: it type-checks the program (`Prog.typeCheck`), 
 fragment (`MixFrag`, at least one buffer), elaborates, and evaluates only the **residual gates**
 (`ResidualGates`):
 
-* `checkSyncAuto` (scoreboard proof of the synchronised body),
 * `progDefUseOk` (def-use certificate of the compiled program),
 * `phaseRaceCheck` (same-epoch race freedom of the IR body),
 * `wgpOk` (WGP-mode coherence side condition of the compiled CFG; linear-time `wgpTailCheck` first),
@@ -44,7 +44,8 @@ open OpLean.Lang OpLean.AMDGPU OpLean.Language OpLean.High OpLean.Compiler.IR Op
 
 set_option linter.concreteInstances false
 
-/-- The gates still evaluated per program by the typed compiler (besides `checkSyncAuto`).
+/-- The gates still evaluated per program by the typed compiler (`checkSyncAuto` is not run:
+the scoreboard derivation is the pass theorem `insertAutoSync_triple`, `syncTriple_of_elab`).
 `crossOk` is not among them (`xStructOk_of_elab`). -/
 def ResidualGates (hk : HKernel) (NW : Nat) : Bool :=
   progDefUseOk (compileKernel (lowerHKernel hk)) && phaseRaceCheck hk NW &&
@@ -62,17 +63,14 @@ def Prog.compileT (p : Prog) : Option VerifiedKernel :=
     match he : p.elab with
     | none => none
     | some hk =>
-        match hS : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body with
-        | none => none
-        | some pst =>
-            if hR : ResidualGates hk p.waves = true then
-              have hW : WellTyped p := (Prog.typeCheck_iff p).1 hF.1
-              have hG : gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk))) = true := by
-                simp only [ResidualGates, Bool.and_eq_true] at hR; exact hR.2
-              some (compileToVerifiedKernel hk pst hS (checkLayoutSafe_of_elab he hW hF.2.1)
-                (checkAbiValid_of_elab he hF.2.1 hF.2.2) (checkRealizable_of_elab he hW hF.2.1) True trivial
-                hG (cdna3KernelEmitCheck_of_elab he))
-            else none
+        if hR : ResidualGates hk p.waves = true then
+          have hW : WellTyped p := (Prog.typeCheck_iff p).1 hF.1
+          have hG : gfx11EmitCheck (elideFallthrough (compileKernel (lowerHKernel hk))) = true := by
+            simp only [ResidualGates, Bool.and_eq_true] at hR; exact hR.2
+          some (compileToVerifiedKernelT hk (syncTriple_of_elab he) (checkLayoutSafe_of_elab he hW hF.2.1)
+            (checkAbiValid_of_elab he hF.2.1 hF.2.2) (checkRealizable_of_elab he hW hF.2.1) True trivial
+            hG (cdna3KernelEmitCheck_of_elab he))
+        else none
   else none
 
 theorem Prog.compileT_inv {p : Prog} {vk : VerifiedKernel} (h : p.compileT = some vk) :
@@ -84,28 +82,22 @@ theorem Prog.compileT_inv {p : Prog} {vk : VerifiedKernel} (h : p.compileT = som
     · cases h
     · rename_i hk he
       split at h
+      · rename_i hR
+        cases h
+        exact ⟨hF, hk, he, rfl, hR⟩
       · cases h
-      · split at h
-        · rename_i hR
-          cases h
-          exact ⟨hF, hk, he, rfl, hR⟩
-        · cases h
   · cases h
 
 /-- **Completeness relative to the residual gates.** -/
 theorem Prog.compileT_isSome_of {p : Prog} {hk : HKernel} (hF : FrontOk p) (he : p.elab = some hk)
-    (hS : (checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body).isSome = true)
     (hR : ResidualGates hk p.waves = true) : p.compileT.isSome = true := by
-  obtain ⟨pst, hpst⟩ := Option.isSome_iff_exists.1 hS
   unfold Prog.compileT
   rw [dif_pos hF]
   split
   · rename_i h; rw [he] at h; cases h
   · rename_i hk' he'
     rw [he] at he'; cases he'
-    split
-    · rename_i h; rw [h] at hpst; cases hpst
-    · rw [dif_pos hR]; rfl
+    rw [dif_pos hR]; rfl
 
 section Sound
 

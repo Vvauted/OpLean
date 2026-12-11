@@ -12,7 +12,7 @@ public import OpLean.Tile.GateTyped
 # The typed compiler on the GEMM (`OpLean.Tile.GateTypedGemm`)
 
 `gemm128_relu_compileT_isSome`: the typed compiler `Prog.compileT` accepts the ReLU GEMM; only the
-residual gates (`checkSyncAuto`, `progDefUseOk`, `phaseRaceCheck`, `wgpTailCheck`,
+residual gates (`progDefUseOk`, `phaseRaceCheck`, `wgpTailCheck`,
 `gfx11EmitCheck`) are evaluated — `MixKernelOk`, layout, ABI, realisability, CDNA3,
 `progInflightWf`, control purity, `launchOk` and the cross-barrier gate (`xStructOk_of_elab`; the
 chunked `crossCheck` certificate is no longer needed) come from the universal theorems.
@@ -35,6 +35,6 @@ theorem tileGemmRelu_residual : ResidualGates tileGemmRelu_hk (gemm128 .relu).wa
     tileGemmRelu_cert.2.2.2.1⟩
 
 theorem gemm128_relu_compileT_isSome : (gemm128 .relu).compileT.isSome = true :=
-  Prog.compileT_isSome_of gemm128_relu_frontOk tileGemmRelu_elab tileGemmRelu_sync tileGemmRelu_residual
+  Prog.compileT_isSome_of gemm128_relu_frontOk tileGemmRelu_elab tileGemmRelu_residual
 
 end OpLean.TileLang
