@@ -47,6 +47,7 @@ public import OpLean.Tile.SpecRow
 public import OpLean.Tile.GateStruct
 public import OpLean.Tile.GateCfg
 public import OpLean.Tile.GateCross
+public import OpLean.Tile.GateSync
 public import OpLean.Tile.GateTyped
 public import OpLean.Tile.GateTypedGemm
 public import OpLean.Tile.GridCompile
@@ -183,6 +184,7 @@ public import OpLean.Lang.CfgAsync
 public import OpLean.High.CfgTrace
 public import OpLean.High.CrossStruct
 public import OpLean.High.AutoSyncCross
+public import OpLean.High.AutoSyncTriple
 public import OpLean.High.CfgAsyncAuto
 public import OpLean.High.CfgAsyncElided
 public import OpLean.Lang.InflightDefs
