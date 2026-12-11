@@ -43,10 +43,10 @@ operand rule (`instrOperandsOk`). -/
 def pcomb (i : Cdna3Instr) : Bool := instrCtrlPure i && instrInflightWf "gfx1100" i && instrOperandsOk i
 
 /-- Structural well-formedness of a lowered gfx1100 statement: layout-safe for `gfx1100`, VGPR
-watermark inside the fixed tile-register map (`tileVgprWatermark`), no AGPR, SGPR watermark inside
+watermark inside the fixed tile-register map (`regMapVgprWatermark`), no AGPR, SGPR watermark inside
 the gfx1100 SGPR file, static LDS offsets inside `lb`, per-instruction in-flight conditions. -/
 def GOk (lb : Nat) (s : GStmt) : Prop :=
-  checkLayoutSafeBool gfx1100 s = true ∧ s.maxVgprUsed ≤ tileVgprWatermark ∧ s.maxAgprUsed ≤ 0 ∧
+  checkLayoutSafeBool gfx1100 s = true ∧ s.maxVgprUsed ≤ regMapVgprWatermark ∧ s.maxAgprUsed ≤ 0 ∧
     s.maxSgprUsed ≤ gfx1100.sgprs ∧
     s.ldsStaticFit lb = true ∧ s.checkAll pcomb (fun _ => true) = true
 
@@ -269,7 +269,7 @@ theorem gok_barrier (lb : Nat) : GOk lb .barrier := by
   simp [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
     GStmt.ldsStaticFit]
 
-theorem gok_zeroSpan (lb : Nat) : ∀ (n base : Nat), base + n ≤ tileVgprWatermark → GOk lb (emitZeroVgprSpan base n)
+theorem gok_zeroSpan (lb : Nat) : ∀ (n base : Nat), base + n ≤ regMapVgprWatermark → GOk lb (emitZeroVgprSpan base n)
   | 0, _, _ => by simp only [emitZeroVgprSpan]; exact gok_skip lb
   | 1, base, h => by simp only [emitZeroVgprSpan]; gok_close
   | n + 2, base, h => by
@@ -278,7 +278,7 @@ theorem gok_zeroSpan (lb : Nat) : ∀ (n base : Nat), base + n ≤ tileVgprWater
 
 theorem gok_storeElems (lb accBase sAddr sStride els txn : Nat) (he : 0 < els) (ht : 0 < txn) (hs : sAddr % 2 = 0)
     (hs1 : sAddr + 1 < gfx1100.sgprs) (hst : sStride < gfx1100.sgprs) :
-    ∀ (n i : Nat), accBase + i + n ≤ tileVgprWatermark → GOk lb (emitStoreMatrixElemsAux accBase sAddr sStride els txn i n)
+    ∀ (n i : Nat), accBase + i + n ≤ regMapVgprWatermark → GOk lb (emitStoreMatrixElemsAux accBase sAddr sStride els txn i n)
   | 0, _, _ => by simp only [emitStoreMatrixElemsAux]; exact gok_skip lb
   | 1, i, h => by simp only [emitStoreMatrixElemsAux]; gok_close
   | n + 2, i, h => by
@@ -289,7 +289,7 @@ theorem gok_storeElems (lb accBase sAddr sStride els txn : Nat) (he : 0 < els) (
 /-- Source operands of an elaborated elementwise map: a register (VGPR span below the watermark) or
 a `u32` parameter. -/
 def SrcFine (lim : Nat) : HTileSrc → Prop
-  | .reg t => (physTileReg "gfx1100" t).base + lim ≤ tileVgprWatermark
+  | .reg t => (physTileReg "gfx1100" t).base + lim ≤ regMapVgprWatermark
   | .u32Param _ => True
   | .negInf => False
 
@@ -299,7 +299,7 @@ theorem SrcFine.mono {lim lim' : Nat} {s : HTileSrc} (h : SrcFine lim s) (hl : l
 
 theorem gok_mapElemAux (lb fl : Nat) (op : HMapOp) (s0 s1 : HTileSrc) (dstBase : Nat)
     (hop : op = .mov ∨ op = .exp ∨ ((op = .fadd ∨ op = .fmul ∨ op = .fmax) ∧ ∃ t, s1 = .reg t)) :
-    ∀ (n ele : Nat), dstBase + ele + n ≤ tileVgprWatermark → SrcFine (ele + n) s0 → SrcFine (ele + n) s1 →
+    ∀ (n ele : Nat), dstBase + ele + n ≤ regMapVgprWatermark → SrcFine (ele + n) s0 → SrcFine (ele + n) s1 →
       GOk lb (emitTileMapElemAux "gfx1100" dstBase op s0 s1 fl ele n)
   | 0, _, _, _, _ => by simp only [emitTileMapElemAux]; exact gok_skip lb
   | n + 1, ele, h, h0, h1 => by
@@ -344,7 +344,7 @@ theorem gok_fragAddr (lb NW s o m fi : Nat) (sel : SmemWaveSel) (hfi : fi ≤ 64
         SmemTileSpec.rowByteShift, GWidth.byteShift]
       split_ifs <;> gok_close
 
-theorem gok_ldsRead (lb base ofs NW s o m : Nat) (hb : base + 4 ≤ tileVgprWatermark) (ho : ofs + 16 ≤ lb)
+theorem gok_ldsRead (lb base ofs NW s o m : Nat) (hb : base + 4 ≤ regMapVgprWatermark) (ho : ofs + 16 ≤ lb)
     (hlb : lb ≤ gfx1100.ldsBytes) (h4 : ofs % 4 = 0) :
     GOk lb (.ldsRead (GRegSpan.v base 4) 4 ofs .b128 (smSpec NW s o m).swizzle
       (smSpec NW s o m).bankReplays) := by
@@ -357,7 +357,7 @@ theorem gok_loadFromSmemFrags (lb dstBase ofs NW s o m : Nat) (sel : SmemWaveSel
       | .waveRow cs st bi => cs ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64
       | .waveCol cm st bi => cm ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64)
     (ho : ofs + 16 ≤ lb) (hlb : lb ≤ gfx1100.ldsBytes) (h4 : ofs % 4 = 0) :
-    ∀ (n i : Nat), i + n ≤ 64 → dstBase + 4 * (i + n) ≤ tileVgprWatermark →
+    ∀ (n i : Nat), i + n ≤ 64 → dstBase + 4 * (i + n) ≤ regMapVgprWatermark →
       GOk lb (emitLoadFromSmemFrags dstBase ofs .b128 (smSpec NW s o m) sel i n)
   | 0, _, _, _ => by simp only [emitLoadFromSmemFrags]; exact gok_skip lb
   | 1, i, hi, h => by
@@ -385,7 +385,7 @@ theorem gok_matStoreAddr (lb NW j : Nat) (g : AccGeo) (sr sc : Nat) (hNW : 2 ≤
     h0, h0', ite_true] <;> gok_close
 
 theorem gok_matTileAddr (lb NW j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 : NW ≤ 16)
-    (hit : it < loopSlots) (hk : k ≤ 64) :
+    (hit : it < regMapLoopSlots) (hk : k ≤ 64) :
     GOk lb (emitMatrixTileAddrSpec (layAB NW) j it k bias byY) := by
   have hl : Nat.log2 NW ≤ 4 := log2_le_of_lt_pow (by omega)
   have h1 : ¬ NW ≤ 1 := by omega
@@ -420,7 +420,7 @@ theorem gok_l_tileZero_z :
 
 theorem gok_l_mapElem (dst : TileReg) (op : HMapOp) (s0 s1 : HTileSrc) (fl : Nat)
     (hop : op = .mov ∨ op = .exp ∨ ((op = .fadd ∨ op = .fmul ∨ op = .fmax) ∧ ∃ t, s1 = .reg t))
-    (hd : (physTileReg "gfx1100" dst).base + dst.dwords ≤ tileVgprWatermark) (h0 : SrcFine dst.dwords s0)
+    (hd : (physTileReg "gfx1100" dst).base + dst.dwords ≤ regMapVgprWatermark) (h0 : SrcFine dst.dwords s0)
     (h1 : SrcFine dst.dwords s1) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.tileMapElem dst op s0 s1 fl) none) := by
   have hn0 : (s0 == .negInf) = false := by cases s0 <;> simp_all [SrcFine]
@@ -471,7 +471,7 @@ theorem gok_l_epi (id nL : Nat) :
       exact (gok_l_epi id nL a).seq (gok_l_epi id nL b)
 
 theorem gok_l_load (NW b j it k bias : Nat) (byY : Bool) (hNW : 2 ≤ NW) (hN16 : NW ≤ 16)
-    (hit : it < loopSlots) (hk : k ≤ 64) :
+    (hit : it < regMapLoopSlots) (hk : k ≤ 64) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li
       (.loadMatrixTile gReg b j it k bias byY 256 16 .b128 (layAB NW)) none) := by
   simp only [lowerHStmtRawAux, Bool.false_eq_true, ite_false]
@@ -491,7 +491,7 @@ theorem gok_l_stage (NW s o m t : Nat) (hs : lookupSmemTile sm s = smSpec NW s o
   gok_close
 
 theorem gok_l_loadFromSmem (NW s o m t x : Nat) (sel : SmemWaveSel)
-    (hs : lookupSmemTile sm s = smSpec NW s o m) (hNW : 2 ≤ NW) (hx : x < tileVecSlots)
+    (hs : lookupSmemTile sm s = smSpec NW s o m) (hNW : 2 ≤ NW) (hx : x < regMapVecSlots)
     (hsel : match sel with
       | .single => True
       | .waveRow cs st bi => cs ≤ 64 ∧ st ≤ 64 ∧ bi ≤ 64
@@ -511,7 +511,7 @@ theorem gok_l_loadFromSmem (NW s o m t x : Nat) (sel : SmemWaveSel)
   · simp only [lowerHStmtRawAux, hs, hu, ite_true, hfc, smSpec_stageOffset _ _ _ _ _ hNW, hb]
     exact gok_loadFromSmemFrags lb _ _ NW s o m _ hsel ho hlb h4' 2 0 (by omega) (by omega)
 
-theorem gok_l_contract (a x y : Nat) (mn : String) (ha : a < tileAccSlots) (hx : x < tileVecSlots) (hy : y < tileVecSlots)
+theorem gok_l_contract (a x y : Nat) (mn : String) (ha : a < regMapAccSlots) (hx : x < regMapVecSlots) (hy : y < regMapVecSlots)
     (hxa : 8 + 4 * x + 8 ≤ 16 + 8 * a) (hya : 8 + 4 * y + 8 ≤ 16 + 8 * a) :
     GOk lb (lowerHStmtRawAux "gfx1100" cta ts us sm li (.tileContract (TileReg.acc a 8)
       (TileReg.vec x 8) (TileReg.vec y 8) (TileReg.acc a 8) (.wmmaBf16 16 16 16 mn)) none) := by
@@ -704,7 +704,7 @@ theorem GOk.seqSkip {lb : Nat} {a b : GStmt} (ha : GOk lb a) (hb : GOk lb b) : G
   · exact ha
   · exact ha.seq hb
 
-theorem gok_prologue (lb : Nat) (hk : HKernel) (hT : hk.tensors.length ≤ ptrSlots) (hU : hk.u32Params.length ≤ u32ParamSlots)
+theorem gok_prologue (lb : Nat) (hk : HKernel) (hT : hk.tensors.length ≤ regMapPtrSlots) (hU : hk.u32Params.length ≤ regMapU32Slots)
     (hh : hk.hoistMatrixAddrs = none) (hpp : GOk lb (collectPipelinedLoopInit hk.u32Params hk.body)) :
     GOk lb (emitAbiLoadPrologue hk) := by
   unfold emitAbiLoadPrologue

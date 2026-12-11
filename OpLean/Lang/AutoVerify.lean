@@ -392,11 +392,13 @@ theorem insertAutoSync_preserves_io_flops (arch : String) (env : String → ℕ)
 -- 3. General Sound Computable Checker for `GSyncTripleArch` (0 User Invariants)
 -- ===========================================================================
 
+/-- Loop-invariant search: from `curInv`, run the body; stop at a post-fixed point, otherwise join
+and retry. The fuel is consulted only when a round fails (`fuel + 1` rounds in total), so in the
+common case (the first candidate is invariant) the fuel expression is never evaluated. -/
 def findLoopInvAux (iter lim : Nat) (pre : AbsScoreboard)
     (stepBody : AbsScoreboard → Option AbsScoreboard) :
     Nat → AbsScoreboard → Option AbsScoreboard
-  | 0, _ => none
-  | fuel + 1, curInv =>
+  | fuel, curInv =>
       if absAnyRegPending [sbSgprOffset + iter] curInv || absAnyRegPending [sbSgprOffset + lim] curInv then
         none
       else
@@ -406,13 +408,15 @@ def findLoopInvAux (iter lim : Nat) (pre : AbsScoreboard)
             if absLe pre curInv && absLe bodyPost curInv then
               some curInv
             else
-              findLoopInvAux iter lim pre stepBody fuel (absScoreboardJoin curInv bodyPost)
+              match fuel with
+              | 0 => none
+              | fuel + 1 => findLoopInvAux iter lim pre stepBody fuel (absScoreboardJoin curInv bodyPost)
 
+/-- Ping-pong invariant search (`fuel + 1` rounds; the fuel is consulted only when a round fails). -/
 def findPingPongInvs (iter lim : Nat)
     (step0 step1 : AbsScoreboard → Option AbsScoreboard) :
     Nat → AbsScoreboard → Option (AbsScoreboard × AbsScoreboard)
-  | 0, _ => none
-  | fuel + 1, cur0 =>
+  | fuel, cur0 =>
       if absAnyRegPending [sbSgprOffset + iter] cur0 || absAnyRegPending [sbSgprOffset + lim] cur0 then
         none
       else
@@ -427,7 +431,9 @@ def findPingPongInvs (iter lim : Nat)
                   if absLe out0 cur0 then
                     some (cur0, out1)
                   else
-                    findPingPongInvs iter lim step0 step1 fuel (absScoreboardJoin cur0 out0)
+                    match fuel with
+                    | 0 => none
+                    | fuel + 1 => findPingPongInvs iter lim step0 step1 fuel (absScoreboardJoin cur0 out0)
 
 /-! ### Fuel of the invariant searches
 
@@ -443,8 +449,10 @@ search whose iterates stay inside it. The abstract domain itself has infinite as
 loop body that pushes a queue entry without waiting lengthens the front in every round); for those
 no fuel suffices, the search returns `none` and the program is rejected: incompleteness only, since
 `checkSyncAuto_sound` re-validates every invariant independently of the fuel, and more fuel never
-loses a result (`findLoopInvAux_fuel_mono`, `findPingPongInvs_fuel_mono`). `syncLoopFuel ≥ 10`,
-above the former constant fuel `6`, so every invariant found before is found again unchanged. -/
+loses a result (`findLoopInvAux_fuel_mono`, `findPingPongInvs_fuel_mono`). The searches run
+`fuel + 1` rounds and consult the fuel only after a failed round (so the size measure is evaluated
+only when the first candidate is not invariant); `syncLoopFuel ≥ 10`, above the former constant fuel
+`6`, so every invariant found before is found again unchanged. -/
 
 /-- Number of scoreboard events (atomic statements with a scoreboard op) of a statement. -/
 def GStmt.sbEvents (arch : String) : GStmt → Nat
@@ -505,11 +513,12 @@ theorem findLoopInvAux_fuel_mono {iter lim : Nat} {pre : AbsScoreboard}
     {stepBody : AbsScoreboard → Option AbsScoreboard} :
     ∀ (n m : Nat) (cur r : AbsScoreboard), n ≤ m →
       findLoopInvAux iter lim pre stepBody n cur = some r →
-      findLoopInvAux iter lim pre stepBody m cur = some r
-  | 0, _, _, _, _, h => by simp [findLoopInvAux] at h
-  | _ + 1, 0, _, _, hle, _ => absurd hle (by omega)
-  | n + 1, m + 1, cur, r, hle, h => by
-      simp only [findLoopInvAux] at h ⊢
+      findLoopInvAux iter lim pre stepBody m cur = some r := by
+  intro n
+  induction n with
+  | zero =>
+      intro m cur r _ h
+      rw [findLoopInvAux] at h ⊢
       split at h
       · exact absurd h (by simp)
       · rename_i hreg
@@ -521,18 +530,35 @@ theorem findLoopInvAux_fuel_mono {iter lim : Nat} {pre : AbsScoreboard}
             simp only at h ⊢
             split at h
             · rename_i hc; rw [if_pos hc]; exact h
-            · rename_i hc; rw [if_neg hc]; exact findLoopInvAux_fuel_mono n m _ _ (by omega) h
+            · exact absurd h (by simp)
+  | succ n ih =>
+      intro m cur r hle h
+      obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+      rw [findLoopInvAux] at h ⊢
+      split at h
+      · exact absurd h (by simp)
+      · rename_i hreg
+        rw [if_neg hreg]
+        cases hb : stepBody cur with
+        | none => rw [hb] at h; exact absurd h (by simp)
+        | some post =>
+            rw [hb] at h
+            simp only at h ⊢
+            split at h
+            · rename_i hc; rw [if_pos hc]; exact h
+            · rename_i hc; rw [if_neg hc]; exact ih m _ _ (by omega) h
 
 /-- More fuel never loses a pair of ping-pong invariants. -/
 theorem findPingPongInvs_fuel_mono {iter lim : Nat}
     {step0 step1 : AbsScoreboard → Option AbsScoreboard} :
     ∀ (n m : Nat) (cur : AbsScoreboard) (r : AbsScoreboard × AbsScoreboard), n ≤ m →
       findPingPongInvs iter lim step0 step1 n cur = some r →
-      findPingPongInvs iter lim step0 step1 m cur = some r
-  | 0, _, _, _, _, h => by simp [findPingPongInvs] at h
-  | _ + 1, 0, _, _, hle, _ => absurd hle (by omega)
-  | n + 1, m + 1, cur, r, hle, h => by
-      simp only [findPingPongInvs] at h ⊢
+      findPingPongInvs iter lim step0 step1 m cur = some r := by
+  intro n
+  induction n with
+  | zero =>
+      intro m cur r _ h
+      rw [findPingPongInvs] at h ⊢
       split at h
       · exact absurd h (by simp)
       · rename_i hreg
@@ -553,7 +579,32 @@ theorem findPingPongInvs_fuel_mono {iter lim : Nat}
                   simp only at h ⊢
                   split at h
                   · rename_i hc; rw [if_pos hc]; exact h
-                  · rename_i hc; rw [if_neg hc]; exact findPingPongInvs_fuel_mono n m _ _ (by omega) h
+                  · exact absurd h (by simp)
+  | succ n ih =>
+      intro m cur r hle h
+      obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+      rw [findPingPongInvs] at h ⊢
+      split at h
+      · exact absurd h (by simp)
+      · rename_i hreg
+        rw [if_neg hreg]
+        cases h0 : step0 cur with
+        | none => rw [h0] at h; exact absurd h (by simp)
+        | some out1 =>
+            rw [h0] at h
+            simp only at h ⊢
+            split at h
+            · exact absurd h (by simp)
+            · rename_i hi
+              rw [if_neg hi]
+              cases h1 : step1 out1 with
+              | none => rw [h1] at h; exact absurd h (by simp)
+              | some out0 =>
+                  rw [h1] at h
+                  simp only at h ⊢
+                  split at h
+                  · rename_i hc; rw [if_pos hc]; exact h
+                  · rename_i hc; rw [if_neg hc]; exact ih m _ _ (by omega) h
 
 def checkAtomicSync (arch : String) (pre : AbsScoreboard) (s : GStmt) : Option AbsScoreboard :=
   match s.atomicSbOpFor? arch with

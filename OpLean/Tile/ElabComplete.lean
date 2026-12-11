@@ -41,8 +41,8 @@ def opCB (p : Prog) : Nat := ((p.frags.map accGeoOf).map (·.cb)).foldr max 0
 
 /-- IR register budget: fragment VGPRs + staging / operand VGPRs `≤ 224`, operand ids `< 40`. -/
 def IRBudget (p : Prog) : Prop :=
-  (p.frags.map FBuf.vgprs).sum + 8 * (1 + opRA p + opCB p) ≤ tileVgprWatermark - tileAccBase ∧
-    opRA p + opCB p ≤ tileOperandSlots
+  (p.frags.map FBuf.vgprs).sum + 8 * (1 + opRA p + opCB p) ≤ regMapVgprWatermark - regMapAccBase ∧
+    opRA p + opCB p ≤ regMapOperandSlots
 
 instance (p : Prog) : Decidable (IRBudget p) := by unfold IRBudget; infer_instance
 

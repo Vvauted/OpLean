@@ -215,7 +215,7 @@ theorem matPhase_drf (hk : HKernel) (NW : Nat) {s : HStmt} (hM : matPhaseOk hk N
     (hNone : hk.hoistMatrixAddrs = none)
     (hSafe : SmemLayoutSafe hk.smemTiles NW hk.body = true)
     (hSingle : singleStoreTensor hk.body.storeSites = true)
-    (hU32 : hk.u32Params.length ≤ u32ParamSlots) (hGt : 1 < NW) (hLe : NW ≤ 16)
+    (hU32 : hk.u32Params.length ≤ regMapU32Slots) (hGt : 1 < NW) (hLe : NW ≤ 16)
     (hSm : ∀ x ∈ s.smemOps, x ∈ hk.body.smemOps)
     (hSites : ∀ x ∈ s.storeSites, x ∈ hk.body.storeSites)
     {t : TState NW} {bv : BvWorkgroupState NW 32} (hm : TMatchesBv hk NW t bv false)
@@ -305,7 +305,7 @@ theorem DrfAlongLockstep.of_cons_barrier {NW W : Nat} {p : MProg W} {st : BvWork
 /-- Kernel-level conditions of the phase gate. -/
 def phaseKernelOk (hk : HKernel) (NW : Nat) : Bool :=
   hk.hoistMatrixAddrs.isNone && SmemLayoutSafe hk.smemTiles NW hk.body &&
-    singleStoreTensor hk.body.storeSites && decide (hk.u32Params.length ≤ u32ParamSlots) &&
+    singleStoreTensor hk.body.storeSites && decide (hk.u32Params.length ≤ regMapU32Slots) &&
     decide (1 < NW) && decide (NW ≤ 16)
 
 /-- **The phase induction**: along the lock-step run of the lowered body, from every machine state

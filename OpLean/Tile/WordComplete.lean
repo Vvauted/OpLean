@@ -75,7 +75,7 @@ def wavesOk (n : Nat) : Bool := n == 1 || n == 2 || n == 4 || n == 8 || n == 16
 
 /-- **Source-level well-formedness** of a word kernel under a compile configuration. -/
 def WordKernelAst.WellFormed (w : WordKernelAst) (cfg : CompileConfig) : Prop :=
-  w.numInputs ≤ 7 ∧ w.u32Params.length ≤ u32ParamSlots ∧ w.expr.regCount ≤ tileVecSlots ∧
+  w.numInputs ≤ 7 ∧ w.u32Params.length ≤ regMapU32Slots ∧ w.expr.regCount ≤ regMapVecSlots ∧
     w.expr.tidsBelow (w.numInputs + 1) = true ∧ w.expr.pidsBelow w.u32Len = true ∧
     wavesOk cfg.numWaves = true
 

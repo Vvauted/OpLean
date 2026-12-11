@@ -1500,25 +1500,25 @@ def HStmt.wfRef (stg ptrLen u32Len : Nat) : HStmt → Bool
   | .condBranch _ cid t e =>
       cid < u32Len && t.wfRef stg ptrLen u32Len && e.wfRef stg ptrLen u32Len
   | .loadTile dst tid _ _ w =>
-      !dst.isAccum && dst.id < tileVecSlots && tid < ptrLen && w == .b32
+      !dst.isAccum && dst.id < regMapVecSlots && tid < ptrLen && w == .b32
   | .storeTile src tid _ _ w =>
-      !src.isAccum && src.id < tileVecSlots && tid < ptrLen && w == .b32
+      !src.isAccum && src.id < regMapVecSlots && tid < ptrLen && w == .b32
   | .tileMap dst op srcs _ =>
       let arityOk :=
         match op with
         | .mov | .exp | .frcp => srcs.length ≥ 1
         | .add | .mul | .xor | .fadd | .fsub | .fmul | .fmax => srcs.length ≥ 2
         | .fma | .perm => srcs.length ≥ 3
-      !dst.isAccum && dst.id < tileVecSlots && arityOk &&
-        srcs.all (fun s => !s.isAccum && s.id < tileVecSlots)
+      !dst.isAccum && dst.id < regMapVecSlots && arityOk &&
+        srcs.all (fun s => !s.isAccum && s.id < regMapVecSlots)
   | .tileReduce dst src _ _ stages =>
-      !dst.isAccum && !src.isAccum && dst.id < tileVecSlots && src.id < tileVecSlots &&
+      !dst.isAccum && !src.isAccum && dst.id < regMapVecSlots && src.id < regMapVecSlots &&
         stages ≥ 1 && stages == stg
   | .loadTileTail dst tid lenParamId blockSize padVal =>
-      !dst.isAccum && dst.id < tileVecSlots && dst.dwords == 1 && tid < ptrLen && lenParamId < u32Len &&
+      !dst.isAccum && dst.id < regMapVecSlots && dst.dwords == 1 && tid < ptrLen && lenParamId < u32Len &&
         blockSize == 2 ^ stg && blockSize < 65536 && padVal ≤ 64
   | .storeTileTail src tid lenParamId blockSize =>
-      !src.isAccum && src.id < tileVecSlots && src.dwords == 1 && tid < ptrLen && lenParamId < u32Len &&
+      !src.isAccum && src.id < regMapVecSlots && src.dwords == 1 && tid < ptrLen && lenParamId < u32Len &&
         blockSize == 2 ^ stg && blockSize < 65536
   | _ => false
 
@@ -1527,8 +1527,8 @@ matching workgroup geometry `(NW, W)`, 4B word tensors, and matching butterfly s
 def HKernel.wfForRefinement (hk : HKernel) (NW W : Nat) : Bool :=
   let stg := Nat.log2 (NW * W)
   0 < W && 0 < NW &&
-  hk.tensors.length ≤ ptrSlots &&
-  hk.u32Params.length ≤ u32ParamSlots &&
+  hk.tensors.length ≤ regMapPtrSlots &&
+  hk.u32Params.length ≤ regMapU32Slots &&
   hk.smemTiles.isEmpty &&
   hk.ctaThreads == NW * W &&
   isPow2Bool (NW * W) &&
@@ -1957,7 +1957,7 @@ private lemma emitGlobalTileAddr_bvStep {W : Nat} (hk : HKernel)
     (bv : BvWaveState W)
     (hWg : bv.sgprs 2 = BitVec.ofNat 32 wgX)
     (hU32s : ∀ j, j < hk.u32Params.length → bv.sgprs (20 + j) = u32s j)
-    (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hLane : ∀ l : Fin W, bv.vgprs l 0 = BitVec.ofNat 32 (baseIdx + l.val))
     (Q : BvWaveState W → Prop)
     (hQ : ∀ bv' : BvWaveState W,
@@ -2041,7 +2041,7 @@ private lemma emitGlobalTileAddr_bvStep {W : Nat} (hk : HKernel)
 
 private lemma emitGlobalTileAddr_bvWP (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (hPtrLen : hk.tensors.length ≤ ptrSlots) (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
     (_hCtaPos : 0 < hk.ctaThreads) (hPow2 : isPow2Bool hk.ctaThreads = true)
     (hStgEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
@@ -2079,11 +2079,11 @@ private lemma emitGlobalTileAddr_bvWP (hk : HKernel)
 
 private lemma emitButterflyReduce_bvWP (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (hPtrLen : hk.tensors.length ≤ ptrSlots) (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hStgPos : 0 < Nat.log2 hk.ctaThreads)
     (hStgLt : Nat.log2 hk.ctaThreads < 16)
     (hPowEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
-    (dst src : TileReg) (hdst : dst.id < tileVecSlots) (hsrc : src.id < tileVecSlots)
+    (dst src : TileReg) (hdst : dst.id < regMapVecSlots) (hsrc : src.id < regMapVecSlots)
     (kind : HReduceKind) (flopsPerLane : Nat)
     (hst : HWaveState hk.ctaThreads) (bv : BvWaveState hk.ctaThreads)
     (hMatch : HWaveMatchesBv hk hk.ctaThreads ptrs u32s hst bv) :
@@ -2520,7 +2520,7 @@ private lemma bvEval_tileMap_word {W : Nat} (bv : BvWaveState W)
       | .mov | .exp | .frcp => decide (srcs.length ≥ 1)
       | .add | .mul | .xor | .fadd | .fsub | .fmul | .fmax => decide (srcs.length ≥ 2)
       | .fma | .perm => decide (srcs.length ≥ 3)) = true)
-    (hsrcs : srcs.all (fun s => !s.isAccum && s.id < tileVecSlots) = true)
+    (hsrcs : srcs.all (fun s => !s.isAccum && s.id < regMapVecSlots) = true)
     (tregs : Fin W → Nat → BitVec 32)
     (ht : ∀ l : Fin W, ∀ r : Nat, r < 40 → bv.vgprs l (8 + 4 * r) = tregs l r) (l : Fin W) :
     let vSrcs := padMapSrcs op (srcs.map physVec1)
@@ -2533,7 +2533,7 @@ private lemma bvEval_tileMap_word {W : Nat} (bv : BvWaveState W)
     bvEvalValuOp (lowerMapOp op)
       (bvReadSpanDword bv bv0 l 0) (bvReadSpanDword bv bv1 l 0) (bvReadSpanDword bv bv2 l 0) =
       evalHMapWord op (tregs l r0.id) (tregs l r1.id) (tregs l r2.id) := by
-  have hall : ∀ s ∈ srcs, s.id < tileVecSlots := by
+  have hall : ∀ s ∈ srcs, s.id < regMapVecSlots := by
     intro s hs
     have hp := List.all_eq_true.mp hsrcs s hs
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hp
@@ -2867,12 +2867,12 @@ private lemma seqPrefixHbm_rem_eq_tailWriteHbm {W : Nat} (hbm0 : BitVec 64 → B
   rw [hcongr]
 
 private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (hPtrLen : hk.tensors.length ≤ ptrSlots) (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
     (hCtaPos : 0 < hk.ctaThreads) (hPow2Cta : isPow2Bool hk.ctaThreads = true)
     (hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads)
     (hStgLtCta : Nat.log2 hk.ctaThreads < 16) (hCta32k : hk.ctaThreads < 32768)
-    (dst : TileReg) (hdstAcc : dst.isAccum = false) (hdst40 : dst.id < tileVecSlots) (hdstDw1 : dst.dwords = 1)
+    (dst : TileReg) (hdstAcc : dst.isAccum = false) (hdst40 : dst.id < regMapVecSlots) (hdstDw1 : dst.dwords = 1)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (lenParamId : Nat) (hLen : lenParamId < hk.u32Params.length)
     (blockSize : Nat) (hBlk : blockSize = hk.ctaThreads)
@@ -3423,12 +3423,12 @@ private lemma lowerTileTailLoad_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (
         u32s_st := hMatch.u32s_st }
 
 private lemma lowerTileTailStore_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (hPtrLen : hk.tensors.length ≤ ptrSlots) (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
     (hCtaPos : 0 < hk.ctaThreads) (hPow2Cta : isPow2Bool hk.ctaThreads = true)
     (hStgEqCta : hk.ctaThreads = 2 ^ Nat.log2 hk.ctaThreads)
     (hStgLtCta : Nat.log2 hk.ctaThreads < 16) (hCta32k : hk.ctaThreads < 32768)
-    (src : TileReg) (hsrcAcc : src.isAccum = false) (hsrc40 : src.id < tileVecSlots) (hsrcDw1 : src.dwords = 1)
+    (src : TileReg) (hsrcAcc : src.isAccum = false) (hsrc40 : src.id < regMapVecSlots) (hsrcDw1 : src.dwords = 1)
     (tid : Nat) (hTid : tid < hk.tensors.length)
     (lenParamId : Nat) (hLen : lenParamId < hk.u32Params.length)
     (blockSize : Nat) (hBlk : blockSize = hk.ctaThreads)
@@ -4385,7 +4385,7 @@ private lemma waveView_ro_step {NW W : Nat} (st : BvWorkgroupState NW W) (ins : 
 
 private lemma emitGlobalTileAddr_wgWP {NW W : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (hPtrLen : hk.tensors.length ≤ ptrSlots) (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hElem4 : hk.tensors.all (fun t => t.elemBytes == 4) = true)
     (hCtaPos : 0 < hk.ctaThreads) (hPow2 : isPow2Bool hk.ctaThreads = true)
     (hStgEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
@@ -4521,12 +4521,12 @@ private lemma flat_idx_unique (NW W : Nat) (w₁ w₂ : Fin NW) (l₁ l₂ : Fin
 
 private lemma emitButterflyReduce_wgWP {NW W : Nat} (hk : HKernel)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32)
-    (hPtrLen : hk.tensors.length ≤ ptrSlots) (hU32Len : hk.u32Params.length ≤ u32ParamSlots)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hU32Gt0 : 0 < W) (hCtaEq : hk.ctaThreads = NW * W)
     (hStgPos : 0 < Nat.log2 hk.ctaThreads)
     (hStgLt : Nat.log2 hk.ctaThreads < 16)
     (hPowEq : hk.ctaThreads = 2 ^ (Nat.log2 hk.ctaThreads))
-    (dst src : TileReg) (hdst : dst.id < tileVecSlots) (hsrc : src.id < tileVecSlots)
+    (dst src : TileReg) (hdst : dst.id < regMapVecSlots) (hsrc : src.id < regMapVecSlots)
     (kind : HReduceKind) (flopsPerLane : Nat)
     (hst : HWgState NW W) (bv : BvWorkgroupState NW W)
     (hMatch : HWgMatchesBv hk NW W ptrs u32s hst bv) :
