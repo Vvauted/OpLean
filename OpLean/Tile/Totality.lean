@@ -215,10 +215,10 @@ theorem writeLoc_total (p : Prog) (σ : Scope) (E : Env) (st : BState) (mask : B
         (fun s' h => upd_isSome _ _ _ _ h) (fun _ h => h)) (by simp)
   | fr f =>
       have hD' : f < p.frags.length := hD
-      refine ⟨{ st with fr := upd st.fr f (some T) }, by simp [writeLoc, hD'], rfl, hO,
+      refine ⟨{ st with fr := upd st.fr f (some (repl R C T)) }, by simp [writeLoc, hD'], rfl, hO,
         fun _ h => h, fun f' h => upd_isSome _ _ _ _ h, fun Γ hI => ?_⟩
-      show Initd (Γ.insert (.fr f)) { st with fr := upd st.fr f (some T) }
-      exact Initd.insert_fr (Initd.mono (st' := { st with fr := upd st.fr f (some T) }) hI
+      show Initd (Γ.insert (.fr f)) { st with fr := upd st.fr f (some (repl R C T)) }
+      exact Initd.insert_fr (Initd.mono (st' := { st with fr := upd st.fr f (some (repl R C T)) }) hI
         (fun _ h => h) (fun f' h => upd_isSome _ _ _ _ h)) (by simp)
   | view v r c =>
       obtain ⟨⟨V, B⟩, hvb, hrole, hm, hoR, hoC⟩ := OptP.elim hD

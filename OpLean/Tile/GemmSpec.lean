@@ -141,7 +141,7 @@ theorem gemm128_block_spec (epi : EpilogueAst) (L : Launch) (A Bt : Tensor.MatBf
     fun _ _ _ => rfl
 
   have hfill : exec hwModel (gemm128 epi) ⟨L, bx, by_⟩ (.fill (.fr 0) 0) BState.init = some s1 := by
-    simp [exec, Prog.locShape, writeLoc, gemm128, s1]
+    simp [exec, Prog.locShape, writeLoc, gemm128, s1, repl]
   have hloop : exec hwModel (gemm128 epi) ⟨L, bx, by_⟩ (.loop 0 (prm 2) 2 gemm128LoopBody) s1 = some s2 := by
     simp only [exec, lin_param_eval, Nat.one_mul]; exact hs2
   rw [exec_seq, hfill, Option.bind_some, exec_seq, hloop, Option.bind_some, exec_seq]

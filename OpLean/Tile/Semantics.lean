@@ -268,13 +268,22 @@ def copyShape (src dst : Loc) : Option (Nat × Nat) :=
 
 end Prog
 
-/-- Value of an element-wise operand at tile element `(i, j)`. -/
+/-- Value of an element-wise operand at tile element `(i, j)`. Vector fragments (`R × 1`,
+`1 × C`) are **lane-indexed**: a copy into a vector fragment replicates its column / row (`repl`),
+a `reduce` stores the butterfly view of every lane, so a broadcast operand (`.row` / `.col`, typed
+`R × 1` / `1 × C` by `BcastOk`) reads its element `(i, j)` — the value the lane holding `(i, j)`
+holds, exactly what the hardware computes. -/
 def opRead (E : Env) (st : BState) (i j : Nat) : Operand → Word
-  | .fr f .full => (st.fr f).getD (fun _ _ => 0) i j
-  | .fr f .row => (st.fr f).getD (fun _ _ => 0) i 0
-  | .fr f .col => (st.fr f).getD (fun _ _ => 0) 0 j
+  | .fr f _ => (st.fr f).getD (fun _ _ => 0) i j
   | .scalar k => E.L.scalars k
   | .lit w => w
+
+/-- Replication of an `R × C` tile written into a fragment: a single row (`R = 1`) / column
+(`C = 1`) is replicated over all rows / columns (vector fragments are lane-indexed). -/
+def repl (R C : Nat) (T : Tile) : Tile :=
+  fun i j => T (if R = 1 then 0 else i) (if C = 1 then 0 else j)
+
+@[simp] theorem repl_const (R C : Nat) (w : Word) : repl R C (fun _ _ => w) = fun _ _ => w := rfl
 
 /-- The fragment operands are initialised. -/
 def Operand.ready (st : BState) : Operand → Bool
@@ -325,7 +334,7 @@ def readLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) : Loc �
 def writeLoc (p : Prog) (E : Env) (st : BState) (mask : Bool) (R C : Nat) (T : Tile) :
     Loc → Option BState
   | .sh s => if s < p.shared.length then some { st with sh := upd st.sh s (some T) } else none
-  | .fr f => if f < p.frags.length then some { st with fr := upd st.fr f (some T) } else none
+  | .fr f => if f < p.frags.length then some { st with fr := upd st.fr f (some (repl R C T)) } else none
   | .view v r c =>
       match p.viewBuf v with
       | none => none
@@ -383,8 +392,8 @@ def exec (p : Prog) (E : Env) : Stmt → BState → Option BState
       match p.frags[src]?, p.frags[dst]?, st.fr src with
       | some Fs, some _, some S =>
           let T : Tile := match dim with
-            | .rows => fun i _ => bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) 0
-            | .cols => fun _ j => bfly op.comb (fun i' => S i' j) (Nat.log2 Fs.rows) 0
+            | .rows => fun i j => bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) j
+            | .cols => fun i j => bfly op.comb (fun i' => S i' j) (Nat.log2 Fs.rows) i
           let st1 := { st with fr := upd st.fr dst (some T) }
           match scratch with
           | none => some st1
