@@ -1941,3 +1941,19 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.barClean_of_elab
 #print axioms OpLean.TileLang.xStructOk_of_elab
 #print axioms OpLean.TileLang.inflightCheckX_of_elab
+-- racefree2 (E3/P1): insertAutoSync is scoreboard safe by construction for every syncFree body; compileT without checkSyncAuto
+#print axioms OpLean.High.syncFree_of_barClean
+#print axioms OpLean.High.absLe_refl
+#print axioms OpLean.High.absQueueLe_wait
+#print axioms OpLean.High.absQueueLe_waitLgkm
+#print axioms OpLean.High.absStepSafe_emptyAbs
+#print axioms OpLean.High.minimalWait_triple
+#print axioms OpLean.High.drainAll_triple
+#print axioms OpLean.High.triple_wrapSeq
+#print axioms OpLean.High.triple_atomic
+#print axioms OpLean.High.insertAutoSyncAux_triple
+#print axioms OpLean.High.insertAutoSync_triple
+#print axioms OpLean.High.lowerHKernel_syncTriple
+#print axioms OpLean.TileLang.syncTriple_of_elab
+#print axioms OpLean.TileLang.Prog.compileT_sound
+#print axioms OpLean.TileLang.gemm128_relu_compileT_isSome
