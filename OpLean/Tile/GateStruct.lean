@@ -37,9 +37,14 @@ open OpLean.Lang OpLean.AMDGPU OpLean.Language OpLean.High OpLean.Compiler.IR Op
 set_option linter.concreteInstances false
 set_option linter.unusedSimpArgs false
 
+/-- Per-instruction conditions of the in-flight theorems on a compiled instruction: control purity
+(`instrCtrlPure`), register-frame well-formedness (`instrInflightWf` on `gfx1100`) and the `v_wmma`
+operand rule (`instrOperandsOk`). -/
+def pcomb (i : Cdna3Instr) : Bool := instrCtrlPure i && instrInflightWf "gfx1100" i && instrOperandsOk i
+
 def GOk (lb : Nat) (s : GStmt) : Prop :=
   checkLayoutSafeBool s = true ∧ s.maxVgprUsed ≤ 240 ∧ s.maxAgprUsed ≤ 0 ∧ s.maxSgprUsed ≤ 102 ∧
-    s.ldsStaticFit lb = true
+    s.ldsStaticFit lb = true ∧ s.checkAll pcomb (fun _ => true) = true
 
 def gWaitOnly : GStmt → Bool
   | .skip | .waitVm _ | .waitLgkm _ | .waitBoth .. | .waitVs _ => true
@@ -47,9 +52,10 @@ def gWaitOnly : GStmt → Bool
   | _ => false
 
 theorem GOk.seq {lb : Nat} {a b : GStmt} (ha : GOk lb a) (hb : GOk lb b) : GOk lb (.seq a b) := by
-  obtain ⟨a1, a2, a3, a4, a5⟩ := ha
-  obtain ⟨b1, b2, b3, b4, b5⟩ := hb
-  refine ⟨by simp [checkLayoutSafeBool, a1, b1], ?_, ?_, ?_, by simp [GStmt.ldsStaticFit, a5, b5]⟩ <;>
+  obtain ⟨a1, a2, a3, a4, a5, a6⟩ := ha
+  obtain ⟨b1, b2, b3, b4, b5, b6⟩ := hb
+  refine ⟨by simp [checkLayoutSafeBool, a1, b1], ?_, ?_, ?_, by simp [GStmt.ldsStaticFit, a5, b5],
+    by simp [a6, b6]⟩ <;>
     simp only [GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed, Nat.max_le] <;> omega
 
 theorem GOk.of_waitOnly (lb : Nat) (s : GStmt) (h : gWaitOnly s = true) : GOk lb s := by
@@ -99,53 +105,57 @@ variable {lb : Nat}
 theorem GOk.iff_forRange {tag : String} {iter lim : Nat} {trp : GDimExpr} {bd : GStmt} :
     GOk lb (.forRange tag iter lim trp bd) ↔ (2 ≤ iter ∧ iter ≤ 101 ∧ lim ≤ 101) ∧ GOk lb bd := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-    GStmt.ldsStaticFit, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
+    GStmt.ldsStaticFit, GStmt.checkAll_forRange, Bool.true_and, Bool.and_eq_true, decide_eq_true_eq,
+    Nat.max_le]
   constructor
-  · rintro ⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e, f, ⟨g, h, i⟩, j⟩; exact ⟨⟨a, b, c⟩, d, e, f, i, j⟩
-  · rintro ⟨⟨a, b, c⟩, d, e, f, i, j⟩; exact ⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e, f, ⟨by omega, by omega, i⟩, j⟩
+  · rintro ⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e, f, ⟨g, h, i⟩, j, k⟩; exact ⟨⟨a, b, c⟩, d, e, f, i, j, k⟩
+  · rintro ⟨⟨a, b, c⟩, d, e, f, i, j, k⟩; exact ⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e, f, ⟨by omega, by omega, i⟩, j, k⟩
 
 theorem GOk.iff_ctaGrid {tag : String} {n : GDimExpr} {w : Nat} {bd : GStmt} :
     GOk lb (.ctaGrid tag n w bd) ↔ 0 < w ∧ GOk lb bd := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-    GStmt.ldsStaticFit, Bool.and_eq_true, decide_eq_true_eq]
+    GStmt.ldsStaticFit, GStmt.checkAll_ctaGrid, Bool.and_eq_true, decide_eq_true_eq]
   tauto
 
 theorem GOk.iff_call {nm : String} {bd : GStmt} : GOk lb (.call nm bd) ↔ GOk lb bd := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-    GStmt.ldsStaticFit]
+    GStmt.ldsStaticFit, GStmt.checkAll_call]
 
 theorem GOk.iff_ifScalar {tag : String} {c : Nat} {t e : GStmt} :
     GOk lb (.ifScalar tag c t e) ↔ c ≤ 101 ∧ GOk lb t ∧ GOk lb e := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-    GStmt.ldsStaticFit, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
+    GStmt.ldsStaticFit, GStmt.checkAll_ifScalar, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
   constructor
-  · rintro ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨f0, f1, f2⟩, g1, g2⟩
-    exact ⟨a, ⟨b, d1, e1, f1, g1⟩, c, d2, e2, f2, g2⟩
-  · rintro ⟨a, ⟨b, d1, e1, f1, g1⟩, c, d2, e2, f2, g2⟩
-    exact ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨by omega, f1, f2⟩, g1, g2⟩
+  · rintro ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨f0, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
+    exact ⟨a, ⟨b, d1, e1, f1, g1, h1⟩, c, d2, e2, f2, g2, h2⟩
+  · rintro ⟨a, ⟨b, d1, e1, f1, g1, h1⟩, c, d2, e2, f2, g2, h2⟩
+    exact ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨by omega, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
 
 theorem GOk.iff_predSplit {tag : String} {c : Nat} {t e : GStmt} :
     GOk lb (.predSplit tag c t e) ↔ c ≤ 101 ∧ GOk lb t ∧ GOk lb e := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-    GStmt.ldsStaticFit, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
+    GStmt.ldsStaticFit, GStmt.checkAll_predSplit, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
   constructor
-  · rintro ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨f0, f1, f2⟩, g1, g2⟩
-    exact ⟨a, ⟨b, d1, e1, f1, g1⟩, c, d2, e2, f2, g2⟩
-  · rintro ⟨a, ⟨b, d1, e1, f1, g1⟩, c, d2, e2, f2, g2⟩
-    exact ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨by omega, f1, f2⟩, g1, g2⟩
+  · rintro ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨f0, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
+    exact ⟨a, ⟨b, d1, e1, f1, g1, h1⟩, c, d2, e2, f2, g2, h2⟩
+  · rintro ⟨a, ⟨b, d1, e1, f1, g1, h1⟩, c, d2, e2, f2, g2, h2⟩
+    exact ⟨⟨⟨a, b⟩, c⟩, ⟨d1, d2⟩, ⟨e1, e2⟩, ⟨by omega, f1, f2⟩, ⟨g1, g2⟩, h1, h2⟩
 
 theorem GOk.iff_pingPong {tag : String} {iter lim : Nat} {ht : GDimExpr} {p p0 p1 e : GStmt} :
     GOk lb (.pingPong tag iter lim ht p p0 p1 e) ↔
       (2 ≤ iter ∧ iter ≤ 101 ∧ lim ≤ 101) ∧ GOk lb p ∧ GOk lb p0 ∧ GOk lb p1 ∧ GOk lb e := by
   simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-    GStmt.ldsStaticFit, Bool.and_eq_true, decide_eq_true_eq, Nat.max_le]
+    GStmt.ldsStaticFit, GStmt.checkAll_pingPong, Bool.true_and, Bool.and_eq_true, decide_eq_true_eq,
+    Nat.max_le]
   constructor
   · intro h; obtain ⟨⟨⟨⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e⟩, f⟩, g⟩, ⟨v1, v2, v3, v4⟩, ⟨w1, w2, w3, w4⟩,
-      ⟨x0, x00, x1, x2, x3, x4⟩, ⟨⟨y1, y2⟩, y3⟩, y4⟩ := h
-    exact ⟨⟨a, b, c⟩, ⟨d, v1, w1, x1, y1⟩, ⟨e, v2, w2, x2, y2⟩, ⟨f, v3, w3, x3, y3⟩, ⟨g, v4, w4, x4, y4⟩⟩
-  · rintro ⟨⟨a, b, c⟩, ⟨d, v1, w1, x1, y1⟩, ⟨e, v2, w2, x2, y2⟩, ⟨f, v3, w3, x3, y3⟩, ⟨g, v4, w4, x4, y4⟩⟩
+      ⟨x0, x00, x1, x2, x3, x4⟩, ⟨⟨⟨y1, y2⟩, y3⟩, y4⟩, z1, z2, z3, z4⟩ := h
+    exact ⟨⟨a, b, c⟩, ⟨d, v1, w1, x1, y1, z1⟩, ⟨e, v2, w2, x2, y2, z2⟩, ⟨f, v3, w3, x3, y3, z3⟩,
+      ⟨g, v4, w4, x4, y4, z4⟩⟩
+  · rintro ⟨⟨a, b, c⟩, ⟨d, v1, w1, x1, y1, z1⟩, ⟨e, v2, w2, x2, y2, z2⟩, ⟨f, v3, w3, x3, y3, z3⟩,
+      ⟨g, v4, w4, x4, y4, z4⟩⟩
     exact ⟨⟨⟨⟨⟨⟨⟨a, b⟩, c⟩, d⟩, e⟩, f⟩, g⟩, ⟨v1, v2, v3, v4⟩, ⟨w1, w2, w3, w4⟩,
-      ⟨by omega, by omega, x1, x2, x3, x4⟩, ⟨⟨y1, y2⟩, y3⟩, y4⟩
+      ⟨by omega, by omega, x1, x2, x3, x4⟩, ⟨⟨⟨y1, y2⟩, y3⟩, y4⟩, z1, z2, z3, z4⟩
 
 end Ctrl
 
@@ -160,10 +170,10 @@ theorem GOk.insertAutoSyncAux {lb : Nat} (ar : String) :
       intro sb h
       have h' := h
       simp only [GOk, checkLayoutSafeBool, GStmt.maxVgprUsed, GStmt.maxAgprUsed, GStmt.maxSgprUsed,
-        GStmt.ldsStaticFit, Bool.and_eq_true, Nat.max_le] at h'
-      obtain ⟨⟨a1, b1⟩, ⟨a2, b2⟩, ⟨a3, b3⟩, ⟨a4, b4⟩, a5, b5⟩ := h'
+        GStmt.ldsStaticFit, GStmt.checkAll_seq, Bool.and_eq_true, Nat.max_le] at h'
+      obtain ⟨⟨a1, b1⟩, ⟨a2, b2⟩, ⟨a3, b3⟩, ⟨a4, b4⟩, ⟨a5, b5⟩, a6, b6⟩ := h'
       simp only [OpLean.Lang.insertAutoSyncAux]
-      exact (iha sb ⟨a1, a2, a3, a4, a5⟩).wrapSeq (ihb _ ⟨b1, b2, b3, b4, b5⟩)
+      exact (iha sb ⟨a1, a2, a3, a4, a5, a6⟩).wrapSeq (ihb _ ⟨b1, b2, b3, b4, b5, b6⟩)
   | ctaGrid tag n w bd ih =>
       intro sb h
       obtain ⟨hw, hb⟩ := GOk.iff_ctaGrid.1 h
@@ -227,7 +237,9 @@ macro "gok_close" : tactic => `(tactic| (
     GStmt.ldsStaticFit, allValidValuSrcsBool, isValidValuSrcBool, isVgprSrcBool, GRegSpan.maxVgprEnd,
     GRegSpan.maxAgprEnd, GRegSpan.maxSgprEnd, GValuSrc.maxVgprEnd, GValuSrc.maxAgprEnd,
     GValuSrc.maxSgprEnd, GStmt.maxList, valuSrcSgprCount, GWidth.dwords, GWidth.bytes,
-    decide_eq_true_eq, Nat.max_le, GRegSpan.wmmaRegsOk, GRegSpan.disjointB, cdna3LdsBytesMax] <;>
+    decide_eq_true_eq, Nat.max_le, GRegSpan.wmmaRegsOk, GRegSpan.disjointB, cdna3LdsBytesMax,
+    GStmt.checkAll, compileAtomicInstr?, pcomb, instrCtrlPure, instrInflightWf, instrOperandsOk,
+    GRegSpan.sbWf, GRegSpan.vecWf, valuArity] <;>
   (repeat' apply And.intro) <;> first | omega | exact decide_eq_true (by omega)))
 
 theorem gok_skip (lb : Nat) : GOk lb .skip := by
@@ -884,7 +896,7 @@ theorem checkLayoutSafe_of_elab : checkLayoutSafeBool (lowerHKernel hk).body = t
 /-- **Realisability gate, universally** (scratch, LDS allocation and static offsets, VGPR / AGPR /
 SGPR budgets, occupancy). -/
 theorem checkRealizable_of_elab : checkRealizableBool (lowerHKernel hk) hk.minWaves = true := by
-  obtain ⟨⟨-, hV, hA, hS, hL⟩, hlb⟩ := gok_lowerHKernel_elab he hW hF
+  obtain ⟨⟨-, hV, hA, hS, hL, -⟩, hlb⟩ := gok_lowerHKernel_elab he hW hF
   obtain ⟨c, bd, hc, hb, rfl⟩ := elab_inv he
   have e1 : (lowerHKernel (c.kernel p p.body.nScalars bd)).vgprCount =
       max 8 ((((lowerHKernel (c.kernel p p.body.nScalars bd)).body.maxVgprUsed + 7) / 8) * 8) := rfl
