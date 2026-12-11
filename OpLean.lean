@@ -316,3 +316,7 @@ public import OpLean.Compiler.IR.ScalarComplete
 public import OpLean.Compiler.IR.Sugar
 public import OpLean.Examples.IR.IRCatalog
 public import OpLean.Examples.IR.IRPorts
+public import OpLean.High.RegAlloc
+public import OpLean.Compiler.IR.Footprint
+public import OpLean.Compiler.IR.AllocCheck
+public import OpLean.Examples.IR.AllocCensus

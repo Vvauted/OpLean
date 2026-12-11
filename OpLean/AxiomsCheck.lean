@@ -1891,3 +1891,7 @@ zero custom axioms, and zero reduction-oracle shortcuts.
 #print axioms OpLean.TileLang.fsum_comb_comm
 #print axioms OpLean.TileLang.bfly_fsum_lane_indep
 #print axioms OpLean.TileLang.rowAllReduce_sum_lane_indep
+#print axioms OpLean.High.RegAlloc.legacy_vbase
+#print axioms OpLean.High.RegAlloc.legacy_acc_gfx1100
+#print axioms OpLean.Compiler.IR.allocOk_virt
+#print axioms OpLean.Examples.IR.irCatalog_allocOk_legacy
