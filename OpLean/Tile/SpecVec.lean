@@ -150,7 +150,7 @@ theorem rmsNorm256_block_spec [HwFp] (L : Launch) (X : Tensor.MatF32) (Wr : Nat 
   rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby j hj _ _ (eval_cy1 _ _ _) (eval_zero _ _ _),
     loaded_rowY L 1 by_ [] .full hby j hj _ _ (eval_cy1 _ _ _) (eval_zero _ _ _), eval_const, eval_nil',
     Nat.mul_zero, Nat.zero_add, hX by_ j hby hj, hW j hj,
-    bfly_fsum_congr _ (fun c => f32Mul (X by_ c) (X by_ c)) (fun c hc => by
+    bfly_fsum_congr0 _ (fun c => f32Mul (X by_ c) (X by_ c)) (fun c hc => by
       rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby c hc _ _ (eval_cy1 _ _ _) (eval_zero _ _ _),
         eval_const, hX by_ c hby hc]) j hj]
   rfl
@@ -170,13 +170,14 @@ theorem bfly_fmax_congr (f g : Nat → Word) (h : ∀ c, c < 256 → f c = g c) 
   exact butterflyTree_congr_lt _ _ _ 8 (fun c hc => h c hc) j hj
 
 set_option maxHeartbeats 1000000 in
-/-- **Block semantics of `softmax256`**: block `(0, by)` writes row `by` of
-`Tensor.softmaxShift 8 X (Tensor.rowAllReduce .fmax 8 X)` (the in-kernel row maximum). -/
+/-- **Block semantics of `softmax256`**: block `(0, by)` writes row `by` of `Tensor.softmaxShift 8 X m`
+with `m i _ = canonNaN (Tensor.rowAllReduce .fmax 8 X i 0)`, the in-kernel row maximum (lane-free:
+the butterfly maximum with the canonical NaN). -/
 theorem softmax256_block_spec [HwFp] (L : Launch) (X : Tensor.MatF32)
     (hX : ∀ i j, i < L.P 0 → j < 256 → L.G 0 (i * 256 + j) = X i j)
     (by_ : Nat) (hby : by_ < L.P 0) {st : BState} (hst : blockRun hwModel softmax256 L 0 by_ = some st) :
     (∀ j, j < 256 → st.out 1 (by_ * 256 + j) =
-      some (Tensor.softmaxShift 8 X (Tensor.rowAllReduce .fmax 8 X) by_ j)) ∧
+      some (Tensor.softmaxShift 8 X (fun i _ => canonNaN (Tensor.rowAllReduce .fmax 8 X i 0)) by_ j)) ∧
     (∀ b n, st.out b n ≠ none → b = 1 ∧ ∃ j, j < 256 ∧ n = by_ * 256 + j) := by
   unfold blockRun at hst
   rw [softmax256_body] at hst
@@ -204,18 +205,20 @@ theorem softmax256_block_spec [HwFp] (L : Launch) (X : Tensor.MatF32)
   have h8 : Nat.log2 256 = 8 := Nat.log2_two_pow (n := 8)
   simp only [WordExpr.eval, WordUnOp.eval, WordBinOp.eval, opRead, List.getD_cons_zero,
     List.getD_cons_succ, hfr2, upd_same, upd_ne _ _ (show (0 : Nat) ≠ 1 by decide), Option.getD_some, h8,
-    eval_cy1, eval_zero, cvt_f32,
+    eval_cy1, eval_zero, cvt_f32, RedOp.finish,
     show max 1 8 = 8 from rfl]
   rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby j hj by_ 0 rfl rfl, eval_const, hX by_ j hby hj,
     bfly_fmax_congr _ (X by_) (fun c hc => by
-      rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby c hc by_ 0 rfl rfl, eval_const, hX by_ c hby hc]) j hj,
+      rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby c hc by_ 0 rfl rfl, eval_const, hX by_ c hby hc]) 0
+      (by decide),
     wordButterfly_eq_butterflyTree,
-    butterflyTree_congr_lt _ _ (fun c => HwFp.exp2 (f32Sub (X by_ c) (Tensor.rowAllReduce .fmax 8 X by_ c))) 8
+    butterflyTree_congr_lt _ _
+      (fun c => HwFp.exp2 (f32Sub (X by_ c) (canonNaN (Tensor.rowAllReduce .fmax 8 X by_ 0)))) 8
       (fun c hc => by
-        rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby c hc by_ 0 rfl rfl, eval_const, hX by_ c hby hc,
-          bfly_fmax_congr _ (X by_) (fun c' hc' => by
+        rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby c hc by_ 0 rfl rfl, eval_const, hX by_ c hby hc]
+        try rw [bfly_fmax_congr _ (X by_) (fun c' hc' => by
             rw [loaded_rowY L 0 by_ (Lin.const 256) .full hby c' hc' by_ 0 rfl rfl, eval_const,
-              hX by_ c' hby hc']) c hc]
+              hX by_ c' hby hc']) 0 (by decide)]
         rfl) j hj]
   simp only [Tensor.softmaxShift, Tensor.zipWith, wordRedOpToHReduceKind]
   rfl
@@ -264,7 +267,8 @@ theorem rmsNorm256_compile_sound (L : Launch) (X : Tensor.MatF32) (Wr : Nat → 
   exact ha j hj
 
 /-- **End-to-end theorem of the compiled `softmax256`** (as written in `OpLean.Tile.Examples`)
-against `Tensor.softmaxShift` with the in-kernel row maximum `Tensor.rowAllReduce .fmax`. -/
+against `Tensor.softmaxShift` with the in-kernel row maximum
+`canonNaN (Tensor.rowAllReduce .fmax 8 X i 0)` (lane-free). -/
 theorem softmax256_compile_sound (L : Launch) (X : Tensor.MatF32)
     (hX : ∀ i j, i < L.P 0 → j < 256 → L.G 0 (i * 256 + j) = X i j)
     (sz : Nat → Nat) (K : KLaunch)
@@ -276,7 +280,7 @@ theorem softmax256_compile_sound (L : Launch) (X : Tensor.MatF32)
       (BitVec.ofNat 32 K.wgX) (BitVec.ofNat 32 K.wgY) (BitVec.ofNat 32 K.wgZ) stLaunch) :
     InflightSound 4 softmax256Vk noteBytes stLaunch (fun h =>
       (∀ j, j < 256 → h (K.ptrs 1 + BitVec.ofNat 64 (4 * (K.wgY * 256 + j))) =
-          Tensor.softmaxShift 8 X (Tensor.rowAllReduce .fmax 8 X) K.wgY j) ∧
+          Tensor.softmaxShift 8 X (fun i _ => canonNaN (Tensor.rowAllReduce .fmax 8 X i 0)) K.wgY j) ∧
       (∀ a, (∀ j, j < 256 → K.ptrs 1 + BitVec.ofNat 64 (4 * (K.wgY * 256 + j)) ≠ a) →
         h a = K.hbm a)) := by
   have hC := Prog.compileV_sound softmax256 softmax256Vk softmax256Vk_compileV

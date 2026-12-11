@@ -26,8 +26,11 @@ the constants:
   `reduce` statement, `vRed`) is `k` per-element workgroup butterflies (`tileReduce`, stages
   `log₂ (32 NW)`) followed by `m` cross-element stages (`tileMap` with the butterfly combine: `fma`
   with the register `1.0` for `fsum`, `fmax`, `add`), i.e. exactly the butterfly of the whole row
-  in the order of `bfly` (lane-faithful: element `e` of lane `L` receives the view of column
-  `e · 32 NW + L`);
+  in the order of `bfly` (element `e` of lane `L` receives the view of column `e · 32 NW + L`, as
+  `WordExpr.eval` specifies for a `WordExpr.reduce`). The `reduce` statement is lane-free in the
+  tile semantics (`RedOp.finish` of the view of lane `0`): its final map is a move for the word
+  reductions (all views agree) and the canonicalising `v_sub_f32 r, r, 0.0` for the `f32` maximum
+  (`vFinOp`: the views agree up to NaN payloads, the canonical NaN makes them equal);
 * constants `0`, `-∞` (matrix prologue), `1.0` (`vOne`: `385 · (-∞)` by integer doubling), kernel
   scalars (matrix prologue broadcasts);
 * phases: every statement of a `seq` is separated by a barrier, so each elaborated statement is one
@@ -230,11 +233,29 @@ def redKind : RedOp → HReduceKind
   | .word op => wordRedOpToHReduceKind op
   | .fmax => .fmax
 
+/-- Final map of a reduction (`RedOp.finish`): a move for word reductions; for the `f32` maximum
+the canonicalising `r - (+0)` (`v_sub_f32 r, r, 0.0`: every NaN becomes the canonical NaN, every
+other word is unchanged — `f32Sub_zero_canon`). -/
+def vFinOp : RedOp → HMapOp
+  | .fmax => .fsub
+  | .word _ => .mov
+
+/-- Sources of the final map of a reduction (the result block; the constant `0` for `fmax`). -/
+def vFinSrcs (p : Prog) (op : RedOp) (r : Nat × Bool) : List (Nat × Bool) :=
+  match op with
+  | .fmax => [r, (vzR p, false)]
+  | .word _ => [r]
+
+/-- Flops per lane of the final map. -/
+def vFinFl : RedOp → Nat
+  | .fmax => 1
+  | .word _ => 0
+
 /-- `reduce dst src op rows`. -/
 def vReduceS (p : Prog) (nS dst src : Nat) (op : RedOp) : Option HStmt :=
   if isVRowFrag p src = true ∧ isVLaneFrag p dst = true ∧ vtR p nS + (vM p + 1) * vK p ≤ 40 then
     some (.seq (vRed (redKind op) (vK p) (vM p) (rStg p.waves) (voR p) (fR p src, true) (vtR p nS))
-      (vMapN (vK p) (fR p dst) .mov [(vtR p nS + vM p * vK p, true)] 0))
+      (vMapN (vK p) (fR p dst) (vFinOp op) (vFinSrcs p op (vtR p nS + vM p * vK p, true)) (vFinFl op)))
   else none
 
 /-- `fill fr w` (copies of a constant register). -/

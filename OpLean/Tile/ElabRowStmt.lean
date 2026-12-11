@@ -6,13 +6,15 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.Tile.ElabRowSim
+public import OpLean.Tile.QNan
 public import OpLean.Tile.ElabGrid
 
 /-!
 # Row elaboration: statements (`OpLean.Tile.ElabRowStmt`)
 
 `sim_rStore` (the lane-ordered `storeTile` writes exactly the logged row), `sim_rFill`,
-`sim_rMap`, `sim_rReduce` (the IR butterfly is the per-lane tile reduction) and the structural
+`sim_rMap`, `sim_rReduce` (every lane of the IR butterfly of a word reduction holds the lane-free
+tile reduction, `bfly_word_lane_indep`) and the structural
 simulation `rStmt_sim` of every elaborated row statement against `exec hwModel`.
 -/
 
@@ -260,8 +262,12 @@ theorem sim_rReduce (hk : HKernel) (hNW : 2 ≤ p.waves) (hpow : 2 ^ rStg p.wave
     rw [hF] at hFs; cases hFs
     obtain ⟨lds', e2⟩ := run_tileReduce hk hNW dst src (wordRedOpToHReduceKind op) 1 (rStg p.waves) t
     refine ⟨_, e2, hR.of hout rfl rfl rfl rfl (hR.regsOk.upd hdst _ hfr _ fun w l => ?_)⟩
-    rw [reduce_lane hpow h1 t src (fun x => S 0 x) (hR.frags src S (isRowFrag_lane hsrc) hS),
-      bfly_eq_wordButterfly, wordButterfly_eq_butterflyTree, hFc]
+    have hlane : 32 * w.val + l.val < 2 ^ Nat.log2 (32 * p.waves) := by
+      have hh : 2 ^ Nat.log2 (32 * p.waves) = 32 * p.waves := hpow
+      rw [hh]; have := w.isLt; have := l.isLt; omega
+    rw [reduce_lane hpow h1 t src (fun x => S 0 x) (hR.frags src S (isRowFrag_lane hsrc) hS), hFc]
+    show _ = bfly (RedOp.word op).comb (fun j' => S 0 j') (Nat.log2 (32 * p.waves)) 0
+    rw [← bfly_word_lane_indep op _ _ _ hlane, bfly_eq_wordButterfly, wordButterfly_eq_butterflyTree]
     rfl
   · rw [if_neg hc] at he; cases he
 

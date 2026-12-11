@@ -27,8 +27,8 @@ structure admitted by the compositional machine theorem `HKernel.compile_sound_m
   `WordExpr.eval`); operands are row fragments (`.full` or `.col` broadcast, which coincide on a
   `1 × C` tile), kernel scalars and the literals `0` / `-∞` (registers set by the prologue);
   registers: fragment `f` is scalar tile register `f`, then `0`, `-∞`, the scalars, temporaries;
-* `reduce dst src (word op) rows` (`tileReduce`): with the per-lane semantics of `reduce`, lane
-  `j` of the (lane-indexed) result holds its butterfly view, exactly as the IR butterfly;
+* `reduce dst src (word op) rows` (`tileReduce`): the tile semantics of `reduce` is lane-free (the
+  butterfly view of lane `0`); for the word reductions every lane of the IR butterfly holds it;
 * `1 × 1` vector fragments share the representation of row fragments (lane `(w, l)` holds the
   element `(0, 32 w + l)`), so `.row` / `.col` broadcasts are register reads;
 * `fill fr` with `0` / `-∞` (register copy), `skip`, `barrier ↦ syncThreads`, `seq`.

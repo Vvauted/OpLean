@@ -439,8 +439,8 @@ theorem exec_map {dst : Nat} {e : WordExpr} {ops : List Operand}
 theorem exec_reduceRows {dst src : Nat} {op : WordRedOp} {scratch : Option Nat}
     (h : exec M p E (.reduce dst src (.word op) .rows scratch) st = some st') :
     ∃ Fs S, p.frags[src]? = some Fs ∧ st.fr src = some S ∧ st'.out = st.out ∧
-      st'.fr = upd st.fr dst (some fun i j => bfly (RedOp.word op).comb (fun j' => S i j')
-        (Nat.log2 Fs.cols) j) := by
+      st'.fr = upd st.fr dst (some fun i _ => (RedOp.word op).finish
+        (bfly (RedOp.word op).comb (fun j' => S i j') (Nat.log2 Fs.cols) 0)) := by
   simp only [exec] at h
   cases hFs : p.frags[src]? with
   | none => rw [hFs] at h; cases h

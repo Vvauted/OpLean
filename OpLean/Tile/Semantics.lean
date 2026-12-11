@@ -270,9 +270,10 @@ end Prog
 
 /-- Value of an element-wise operand at tile element `(i, j)`. Vector fragments (`R × 1`,
 `1 × C`) are **lane-indexed**: a copy into a vector fragment replicates its column / row (`repl`),
-a `reduce` stores the butterfly view of every lane, so a broadcast operand (`.row` / `.col`, typed
-`R × 1` / `1 × C` by `BcastOk`) reads its element `(i, j)` — the value the lane holding `(i, j)`
-holds, exactly what the hardware computes. -/
+a `reduce` stores the reduction of the row (column) in every lane — **lane-free**: the butterfly
+tree order of lane `0`, with the canonical NaN for the `f32` maximum (`RedOp.finish`) — so a
+broadcast operand (`.row` / `.col`, typed `R × 1` / `1 × C` by `BcastOk`) reads the same value at
+every element `(i, j)` of the row (column). -/
 def opRead (E : Env) (st : BState) (i j : Nat) : Operand → Word
   | .fr f _ => (st.fr f).getD (fun _ _ => 0) i j
   | .scalar k => E.L.scalars k
@@ -293,6 +294,16 @@ def Operand.ready (st : BState) : Operand → Bool
 def RedOp.comb : RedOp → Word → Word → Word
   | .word op => op.combine
   | .fmax => fun partner cur => f32Max partner cur
+
+/-- Canonical NaN: every NaN becomes the default quiet NaN `0x7FC00000`. -/
+def canonNaN (w : Word) : Word := if f32IsNan w then 0x7FC00000#32 else w
+
+/-- Final step of a reduction: the `f32` maximum is canonicalised (its butterfly returns one of
+its NaN operands, so only the payload of a NaN result depends on the evaluation order; after
+`canonNaN` the result is the same for every lane); word reductions are unchanged. -/
+def RedOp.finish : RedOp → Word → Word
+  | .fmax => canonNaN
+  | .word _ => id
 
 def Cond.holds (E : Env) (st : BState) : Cond → Prop
   | .le a b => a.eval E.bx E.by_ st.it ≤ b.eval E.bx E.by_ st.it
@@ -392,8 +403,8 @@ def exec (p : Prog) (E : Env) : Stmt → BState → Option BState
       match p.frags[src]?, p.frags[dst]?, st.fr src with
       | some Fs, some _, some S =>
           let T : Tile := match dim with
-            | .rows => fun i j => bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) j
-            | .cols => fun i j => bfly op.comb (fun i' => S i' j) (Nat.log2 Fs.rows) i
+            | .rows => fun i _ => op.finish (bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) 0)
+            | .cols => fun _ j => op.finish (bfly op.comb (fun i' => S i' j) (Nat.log2 Fs.rows) 0)
           let st1 := { st with fr := upd st.fr dst (some T) }
           match scratch with
           | none => some st1

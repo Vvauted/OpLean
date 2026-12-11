@@ -566,7 +566,8 @@ theorem exec_reduceRowsV {M : ElemModel} [HwFp] {dst src : Nat} {op : RedOp} {sc
     {st st' : BState}
     (h : exec M p E (.reduce dst src op .rows scratch) st = some st') :
     ∃ Fs S, p.frags[src]? = some Fs ∧ st.fr src = some S ∧ st'.out = st.out ∧
-      st'.fr = upd st.fr dst (some fun i j => bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) j) := by
+      st'.fr = upd st.fr dst (some fun i _ => op.finish
+        (bfly op.comb (fun j' => S i j') (Nat.log2 Fs.cols) 0)) := by
   simp only [exec] at h
   cases hFs : p.frags[src]? with
   | none => rw [hFs] at h; cases h
@@ -663,14 +664,42 @@ theorem sim_vReduce (hk : HKernel) (hO : VOk p) {dst src : Nat} {op : RedOp} {sc
       hR.regsOk.frame fun w l i hi => blow w l i hi
     refine ⟨_, by rw [run_seq, e1, Option.bind_some, run_vMapN hk hO.nw _ _ _ _ _
       (fun r' hr' => by
-        simp only [List.mem_singleton] at hr'; subst hr'
-        exact resOk_src (nS := p.«body».rScalars) (isVLaneFrag_lt hdst)
-          (Or.inl ⟨rfl, by simp only; omega⟩)) t1], ?_⟩
+        have hres : ResOk p p.«body».rScalars r' := by
+          cases op with
+          | word wop =>
+              simp only [vFinSrcs, List.mem_singleton] at hr'; subst hr'
+              exact Or.inl ⟨rfl, by simp only; omega⟩
+          | fmax =>
+              simp only [vFinSrcs, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hr'
+              rcases hr' with rfl | rfl
+              · exact Or.inl ⟨rfl, by simp only; omega⟩
+              · exact Or.inr (Or.inr ⟨rfl, le_rfl⟩)
+        exact resOk_src (nS := p.«body».rScalars) (isVLaneFrag_lt hdst) hres) t1], ?_⟩
     refine hR.of hout b1 b3 b4 b5 (hR1.upd hdst _ hfr _ fun e w l he => ?_)
-    simp only [List.map_cons, List.map_nil, List.getElem?_cons_zero, List.getElem?_cons_succ,
-      List.getElem?_nil, Option.getD_some, Option.getD_none, TState.tregs, TileReg.vec,
-      evalHMapWord_mov, oreg_vec]
-    rw [bval w l e he, bfly_eq_butterflyTree_red, hFc, hO.log2C]
+    have hcol : e * (32 * p.waves) + (32 * w.val + l.val) < 2 ^ Nat.log2 Fs.cols := by
+      have hpw := rStg_pow hO.pw2
+      rw [hFc, hO.log2C, Nat.pow_add, hpw, hO.km]
+      have := w.isLt; have := l.isLt
+      have : (e + 1) * (32 * p.waves) ≤ vK p * (32 * p.waves) := Nat.mul_le_mul_right _ he
+      rw [Nat.add_mul, Nat.one_mul] at this
+      rw [Nat.mul_comm (32 * p.waves) (vK p)]
+      omega
+    cases op with
+    | word wop =>
+        simp only [vFinOp, vFinSrcs, List.map_cons, List.map_nil, List.getElem?_cons_zero,
+          List.getElem?_cons_succ, List.getElem?_nil, Option.getD_some, Option.getD_none, TState.tregs,
+          TileReg.vec, evalHMapWord_mov, oreg_vec]
+        rw [bval w l e he]
+        show _ = bfly (RedOp.word wop).comb (fun j' => S 0 j') (Nat.log2 Fs.cols) 0
+        rw [← bfly_word_lane_indep wop _ _ _ hcol, bfly_eq_butterflyTree_red, hFc, hO.log2C]
+    | fmax =>
+        simp only [vFinOp, vFinSrcs, List.map_cons, List.map_nil, List.getElem?_cons_zero,
+          List.getElem?_cons_succ, List.getElem?_nil, Option.getD_some, Option.getD_none, TState.tregs,
+          TileReg.vec, oreg_vec, oreg, Bool.false_eq_true, if_false, if_true]
+        rw [bval w l e he, hR1.zero w l]
+        show f32Sub _ 0#32 = RedOp.fmax.finish (bfly RedOp.fmax.comb (fun j' => S 0 j') (Nat.log2 Fs.cols) 0)
+        rw [f32Sub_zero_canon, ← finish_lane RedOp.fmax _ _ _ hcol, bfly_eq_butterflyTree_red, hFc, hO.log2C]
+        rfl
   · rw [if_neg hc] at he; cases he
 
 theorem vStmt_inv_seq {nS : Nat} {a b : Stmt} {h : HStmt} (he : vStmt p nS (.seq a b) = some h) :

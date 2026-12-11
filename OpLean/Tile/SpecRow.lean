@@ -90,6 +90,14 @@ theorem bfly_fsum_congr (f g : Nat → Word) (h : ∀ c, c < 256 → f c = g c) 
   rw [bfly_eq_wordButterfly, wordButterfly_eq_butterflyTree]
   exact butterflyTree_congr_lt _ _ _ 8 (fun c hc => h c hc) j hj
 
+/-- The lane-free tile reduction against the per-lane tensor butterfly (`f32` sum: all lanes
+agree, `bfly_fsum_lane_indep`). -/
+theorem bfly_fsum_congr0 (f g : Nat → Word) (h : ∀ c, c < 256 → f c = g c) (j : Nat) (hj : j < 256) :
+    (RedOp.word .fsum).finish (bfly (RedOp.word .fsum).comb f 8 0) = butterflyTree .sum g 8 j := by
+  show bfly (RedOp.word .fsum).comb f 8 0 = _
+  rw [← bfly_fsum_lane_indep f 8 j (by simpa using hj)]
+  exact bfly_fsum_congr f g h j hj
+
 /-! ## RMSNorm -/
 
 theorem rmsNormRow256_body :
@@ -145,7 +153,7 @@ theorem rmsNormRow256_block_spec [HwFp] (L : Launch) (X Wt : Tensor.MatF32)
   rw [h8]
   rw [loaded_row L 0 bx .full hbx j hj _ _ (eval_cx1 _ _ _) (eval_zero _ _ _),
     loaded_row L 1 bx .full hbx j hj _ _ (eval_cx1 _ _ _) (eval_zero _ _ _), hX bx j hbx hj, hWt bx j hbx hj,
-    bfly_fsum_congr _ (fun c => f32Mul (X bx c) (X bx c)) (fun c hc => by
+    bfly_fsum_congr0 _ (fun c => f32Mul (X bx c) (X bx c)) (fun c hc => by
       rw [loaded_row L 0 bx .full hbx c hc _ _ (eval_cx1 _ _ _) (eval_zero _ _ _), hX bx c hbx hc]) j hj]
   rfl
 

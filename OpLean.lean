@@ -62,6 +62,7 @@ public import OpLean.Tile.CompileVec
 public import OpLean.Tile.CompileExamplesVec
 public import OpLean.Tile.SpecVec
 public import OpLean.Tile.SumComm
+public import OpLean.Tile.QNan
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine

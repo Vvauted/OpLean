@@ -12,10 +12,10 @@ public import OpLean.Compiler.Language.Compile
 /-!
 # Tile reductions are per lane (`OpLean.Tile.ReduceLane`)
 
-The `reduce` statement stores, at element `(i, j)` of its (lane-indexed) result, the butterfly
-fold `bfly comb (S i ·) k j` seen by lane `j` — exactly what the hardware butterflies compute
-(`tileReduce`, `tileRowReduce16`), and what the tensor specification `Tensor.rowAllReduce`
-models. For a commutative combine the lanes agree (`bfly_lane_indep`): every lane of a block of
+The hardware butterflies (`tileReduce`, `tileRowReduce16`) and the tensor specification
+`Tensor.rowAllReduce` are per lane: lane `j` holds the butterfly fold `bfly comb (S i ·) k j`.
+The tile semantics of `reduce` is **lane-free**: it stores the fold of lane `0`, finished by
+`RedOp.finish` (the canonical NaN for the `f32` maximum), at every element of the row. For a commutative combine the lanes agree (`bfly_lane_indep`): every lane of a block of
 `2^k` lanes holds the same value, e.g. the `u32` sum (`bfly_usum_lane_indep`). For non-commutative
 combines (the `f32` maximum on two NaN operands, the `f32` FMA-sum on NaN payloads) the lanes may
 disagree and the semantics keeps the lane index.
@@ -23,7 +23,7 @@ disagree and the semantics keeps the lane index.
 * `bfly_eq_wordButterfly`, `bfly_eq_rowAllReduce`: the tile butterfly of a word reduction is the
   word butterfly of `WordExpr.eval` and the per-lane `Tensor.rowAllReduce`.
 * `exec_reduce_rows_eq_rowAllReduce`: the result of a word `reduce` along rows is
-  `Tensor.rowAllReduce` of the source.
+  `Tensor.rowAllReduce` of the source at lane `0` (in every lane).
 -/
 
 @[expose] public section
@@ -113,11 +113,13 @@ theorem exec_reduce_rows_eq_rowAllReduce [HwFp] {M : ElemModel} {p : Prog} {E : 
     {st st' : BState} {dst src : Nat} {op : WordRedOp} {scratch : Option Nat} {Fs Fd : FBuf} {S : Tile}
     (hFs : p.frags[src]? = some Fs) (hFd : p.frags[dst]? = some Fd) (hS : st.fr src = some S)
     (h : exec M p E (.reduce dst src (.word op) .rows scratch) st = some st') :
-    st'.fr dst = some (fun i j => Tensor.rowAllReduce (wordRedOpToHReduceKind op) (Nat.log2 Fs.cols) S i j) := by
+    st'.fr dst = some (fun i _ => Tensor.rowAllReduce (wordRedOpToHReduceKind op) (Nat.log2 Fs.cols) S i 0) := by
   simp only [exec, hFs, hFd, hS] at h
-  have hT : (fun i j => Tensor.rowAllReduce (wordRedOpToHReduceKind op) (Nat.log2 Fs.cols) S i j) =
-      fun i j => bfly (RedOp.word op).comb (fun j' => S i j') (Nat.log2 Fs.cols) j := by
-    funext i j; rw [bfly_eq_rowAllReduce]
+  have hT : (fun i (_ : Nat) => Tensor.rowAllReduce (wordRedOpToHReduceKind op) (Nat.log2 Fs.cols) S i 0) =
+      fun i _ => (RedOp.word op).finish (bfly (RedOp.word op).comb (fun j' => S i j') (Nat.log2 Fs.cols) 0) := by
+    funext i j
+    show _ = bfly (RedOp.word op).comb (fun j' => S i j') (Nat.log2 Fs.cols) 0
+    rw [bfly_eq_rowAllReduce]
   rw [hT]
   cases scratch with
   | none => simp only [Option.some.injEq] at h; subst h; simp
