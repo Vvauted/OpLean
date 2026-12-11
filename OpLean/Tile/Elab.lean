@@ -217,15 +217,19 @@ def mkCtx (p : Prog) : Option ECtx :=
 
 /-! ## Statements -/
 
+/-- Broadcast of a `u32` parameter into the epilogue register (binary matrix maps take register
+operands only: `HStmt.wfWgMatRef`). -/
+def bcastParam (i : Nat) : HStmt := .tileMapElem zReg .mov (.u32Param i) (.u32Param i)
+
 /-- Epilogue on one accumulator register (`nL` = number of size parameters). -/
 def epiStmt (r : TileReg) (nL : Nat) : EpilogueAst → HStmt
   | .id => .skip
   | .relu => .seq (.tileZero zReg) (.tileMapElem r .fmax (.reg r) (.reg zReg))
   | .exp2 => .tileMapElem r .exp (.reg r) (.reg r)
   | .square => .tileMapElem r .fmul (.reg r) (.reg r)
-  | .scale q => .tileMapElem r .fmul (.reg r) (.u32Param (nL + 3 + q))
-  | .bias q => .tileMapElem r .fadd (.reg r) (.u32Param (nL + 3 + q))
-  | .clampLo q => .tileMapElem r .fmax (.reg r) (.u32Param (nL + 3 + q))
+  | .scale q => .seq (bcastParam (nL + 3 + q)) (.tileMapElem r .fmul (.reg r) (.reg zReg))
+  | .bias q => .seq (bcastParam (nL + 3 + q)) (.tileMapElem r .fadd (.reg r) (.reg zReg))
+  | .clampLo q => .seq (bcastParam (nL + 3 + q)) (.tileMapElem r .fmax (.reg r) (.reg zReg))
   | .seq a b => .seq (epiStmt r nL a) (epiStmt r nL b)
 
 /-- Output layout of accumulator sub-tile `(sr, sc)`. -/

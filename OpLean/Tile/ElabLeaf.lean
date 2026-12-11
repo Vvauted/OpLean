@@ -183,6 +183,33 @@ theorem mapElem_acc (hk : HKernel) (NW id : Nat) (hid28 : id < 28) (op : HMapOp)
   · simp only [TileReg.acc, tileRegBase, Nat.mod_eq_of_lt hid28, ite_true]
     rw [hWriteSpan_out _ l hx]
 
+theorem epi_param (hk : HKernel) (NW id : Nat) (hid : 1 ≤ id) (hid28 : id < 28) (op : HMapOp)
+    (hop : op.isUnaryWgMat = false) (i : Nat) (m : HWgMatrixState NW) :
+    ∃ m', wgEval hk NW (.seq (bcastParam i)
+        (.tileMapElem (TileReg.acc id 8) op (.reg (TileReg.acc id 8)) (.reg zReg))) m = some m' ∧
+      Same m m' ∧ m'.hbm = m.hbm ∧ m'.lds = m.lds ∧
+      (∀ w l ele, ele < 8 → m'.vregs w l (16 + 8 * id + ele) =
+        bvEvalValuOp (lowerMapOp op) (m.vregs w l (16 + 8 * id + ele)) (m.u32s i) 0#32) ∧
+      (∀ w l x, (x < 12 ∨ 20 ≤ x) → (x < 16 + 8 * id ∨ 16 + 8 * id + 8 ≤ x) →
+        m'.vregs w l x = m.vregs w l x) := by
+  let m1 : HWgMatrixState NW := { m with
+    vregs := fun w => hWriteSpan (m.vregs w) (tileRegBase zReg) zReg.dwords (fun l ele =>
+      bvEvalValuOp (lowerMapOp .mov) (evalHTileSrc m w l ele (.u32Param i))
+        (if HMapOp.isUnaryWgMat .mov then 0#32 else evalHTileSrc m w l ele (.u32Param i)) 0#32) }
+  obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := mapElem_acc hk NW id hid28 op (.reg zReg) 1 m1
+  refine ⟨m2, by simp only [bcastParam, wgEval, Option.bind_some]; exact h2,
+    Same.trans (m₂ := m1) ⟨rfl, rfl, rfl, rfl, rfl⟩ hs2, hh2, hl2,
+    fun w l ele he => ?_, fun w l x h1 h2 => ?_⟩
+  · rw [hv2 w l ele he]
+    have e1 : m1.vregs w l (16 + 8 * id + ele) = m.vregs w l (16 + 8 * id + ele) :=
+      hWriteSpan_out _ l (by rw [tileRegBase_zReg]; right; show 12 + 8 ≤ _; omega)
+    have e2 : m1.vregs w l (tileRegBase zReg + ele) = m.u32s i := by
+      show hWriteSpan _ _ _ _ l _ = _
+      rw [hWriteSpan_in _ l (show ele < zReg.dwords from he)]; rfl
+    simp only [evalHTileSrc, hop, Bool.false_eq_true, ite_false, e1, e2]
+  · rw [hk2 w l x h2]
+    exact hWriteSpan_out _ l (by rw [tileRegBase_zReg]; show x < 12 ∨ 12 + 8 ≤ x; omega)
+
 theorem epiStmt_spec (hk : HKernel) (NW id nL : Nat) (hid : 1 ≤ id) (hid28 : id < 28) :
     ∀ (e : EpilogueAst) (m : HWgMatrixState NW), ∃ m',
       wgEval hk NW (epiStmt (TileReg.acc id 8) nL e) m = some m' ∧ Same m m' ∧ m'.hbm = m.hbm ∧
@@ -218,23 +245,20 @@ theorem epiStmt_spec (hk : HKernel) (NW id nL : Nat) (hid : 1 ≤ id) (hid28 : i
         simp only [evalHTileSrc, tileRegBase_acc id hid28, HMapOp.isUnaryWgMat, Bool.false_eq_true,
           ite_false, lowerMapOp, bvEvalValuOp, EpilogueAst.eval], fun w l x _ h2 => hk2 w l x h2⟩
   | .scale q, m => by
-      obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := mapElem_acc hk NW id hid28 .fmul (.u32Param (nL + 3 + q)) 1 m
+      obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := epi_param hk NW id hid hid28 .fmul rfl (nL + 3 + q) m
       exact ⟨m2, h2, hs2, hh2, hl2, fun w l ele he => by
         rw [hv2 w l ele he]
-        simp only [evalHTileSrc, HMapOp.isUnaryWgMat, Bool.false_eq_true, ite_false, lowerMapOp,
-          bvEvalValuOp, EpilogueAst.eval, Nat.add_assoc], fun w l x _ h2 => hk2 w l x h2⟩
+        simp only [lowerMapOp, bvEvalValuOp, EpilogueAst.eval, Nat.add_assoc], hk2⟩
   | .bias q, m => by
-      obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := mapElem_acc hk NW id hid28 .fadd (.u32Param (nL + 3 + q)) 1 m
+      obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := epi_param hk NW id hid hid28 .fadd rfl (nL + 3 + q) m
       exact ⟨m2, h2, hs2, hh2, hl2, fun w l ele he => by
         rw [hv2 w l ele he]
-        simp only [evalHTileSrc, HMapOp.isUnaryWgMat, Bool.false_eq_true, ite_false, lowerMapOp,
-          bvEvalValuOp, EpilogueAst.eval, Nat.add_assoc], fun w l x _ h2 => hk2 w l x h2⟩
+        simp only [lowerMapOp, bvEvalValuOp, EpilogueAst.eval, Nat.add_assoc], hk2⟩
   | .clampLo q, m => by
-      obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := mapElem_acc hk NW id hid28 .fmax (.u32Param (nL + 3 + q)) 1 m
+      obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := epi_param hk NW id hid hid28 .fmax rfl (nL + 3 + q) m
       exact ⟨m2, h2, hs2, hh2, hl2, fun w l ele he => by
         rw [hv2 w l ele he]
-        simp only [evalHTileSrc, HMapOp.isUnaryWgMat, Bool.false_eq_true, ite_false, lowerMapOp,
-          bvEvalValuOp, EpilogueAst.eval, Nat.add_assoc], fun w l x _ h2 => hk2 w l x h2⟩
+        simp only [lowerMapOp, bvEvalValuOp, EpilogueAst.eval, Nat.add_assoc], hk2⟩
   | .seq a b, m => by
       obtain ⟨m1, h1, hs1, hh1, hl1, hv1, hk1⟩ := epiStmt_spec hk NW id nL hid hid28 a m
       obtain ⟨m2, h2, hs2, hh2, hl2, hv2, hk2⟩ := epiStmt_spec hk NW id nL hid hid28 b m1

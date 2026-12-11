@@ -15,9 +15,10 @@ accumulator tiles and whose shared buffers are cooperative `bf16` staging buffer
 register / LDS allocation (`mkCtx`) succeeds as soon as the **IR register budget** `IRBudget`
 holds: fragment VGPRs (exactly as counted by the typing budget `Budget`, `FBuf.vgprs`) plus the
 staging and WMMA-operand VGPRs `8·(1 + opRA + opCB)` fit into the `224` VGPRs left by the typing
-budget's reservation. The typing budget alone does not suffice: its 32 reserved VGPRs do not
-cover the operand registers of a `gemm` on shared operands (`gemm128` needs `8·(1 + 4 + 2) = 56`;
-`gemm128_irBudget`), so D4 must refine `Budget` by this term. Statement-level completeness of
+budget's reservation. The 32 reserved VGPRs alone do not cover the operand registers of a `gemm`
+on shared operands (`gemm128` needs `8·(1 + 4 + 2) = 56`; `gemm128_irBudget`), so the typing
+`Budget` contains this term (`Prog.opRows`, `Prog.opCols`): `Budget.irBudget`, and
+`mkCtx_complete_of_wellTyped` needs no budget hypothesis beyond `WellTyped`. Statement-level completeness of
 `elabS` is by construction: each elaborated construct is accepted exactly under the syntactic
 conditions checked in `ECtx.elabLoad` / `elabStore` / `elabGemm` / the loop case.
 -/
@@ -102,6 +103,34 @@ theorem mkCtx_complete (p : Prog) (hW : WellTyped p) (hN : 2 ≤ p.waves) (hF : 
   unfold mkCtx
   rw [hg, hs]
   exact if_pos ⟨hN, hc, hB.2, hlins⟩
+
+theorem opRA_eq (p : Prog) : opRA p = p.opRows := by
+  unfold opRA Prog.opRows
+  rw [List.map_map]
+  congr 2
+  funext F
+  obtain ⟨R, C, dt, l⟩ := F
+  cases l <;> rfl
+
+theorem opCB_eq (p : Prog) : opCB p = p.opCols := by
+  unfold opCB Prog.opCols
+  rw [List.map_map]
+  congr 2
+  funext F
+  obtain ⟨R, C, dt, l⟩ := F
+  cases l <;> rfl
+
+/-- **The typing budget implies the IR register budget** (D4: the refined `Budget` contains the
+WMMA operand / staging term `8·(1 + opRows + opCols)`). -/
+theorem Budget.irBudget {p : Prog} (h : Budget p) : IRBudget p := by
+  obtain ⟨h1, h2, -⟩ := h
+  refine ⟨?_, ?_⟩ <;> rw [opRA_eq, opCB_eq] <;> omega
+
+/-- **Completeness of the allocation from the typing alone.** -/
+theorem mkCtx_complete_of_wellTyped (p : Prog) (hW : WellTyped p) (hN : 2 ≤ p.waves) (hF : AccFrags p)
+    (hS : StagingShared p) (hlins : (collectLins p).length ≤ 16) :
+    ∃ c, mkCtx p = some c ∧ c.geos = p.frags.map accGeoOf ∧ c.a0 + c.nAcc ≤ 28 :=
+  mkCtx_complete p hW hN hF hS hlins hW.2.2.2.irBudget
 
 /-- The GEMM satisfies the IR budget (`64` fragment VGPRs + `56` staging / operand VGPRs) but its
 operand registers exceed the typing budget's `32` reserved VGPRs. -/

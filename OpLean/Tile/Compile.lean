@@ -65,6 +65,13 @@ theorem gatesMix_of_semGates {hk : HKernel} {NW : Nat} (h : semGates hk NW = tru
   simp only [semGates, Bool.and_eq_true] at h
   exact ⟨h.1.1, h.1.2, mixRace_of_raceGate h.2⟩
 
+/-- `semGates` from its pieces (phase race gate, with the in-flight check of the lowered kernel
+obtained e.g. from `cfgAsyncCheckG` + chunked `crossCheck` certificates). -/
+theorem semGates_of {hk : HKernel} {NW : Nat} (hK : MixKernelOk hk NW = true)
+    (hD : progDefUseOk (compileKernel (lowerHKernel hk)) = true) (hP : phaseRaceCheck hk NW = true)
+    (hI : (lowerHKernel hk).inflightCheck NW 32 = true) : semGates hk NW = true := by
+  simp [semGates, raceGate, hK, hD, hP, hI]
+
 /-- Certificate gates of the `VerifiedKernel` bundle (besides `checkSyncAuto`). -/
 def CertGates (hk : HKernel) : Prop :=
   checkLayoutSafeBool (lowerHKernel hk).body = true ∧ checkAbiValidBool (lowerHKernel hk) = true ∧
@@ -101,6 +108,18 @@ theorem Prog.compile_inv {p : Prog} {vk : VerifiedKernel} (h : p.compile = some 
         cases h
         exact ⟨hk, he, rfl, gatesMix_of_semGates hG.1, hG.2⟩
       · cases h
+
+/-- `compile` succeeds as soon as elaboration succeeds and every gate passes (used to close the
+gates one by one by kernel evaluation). -/
+theorem Prog.compile_isSome_of {p : Prog} {hk : HKernel} (he : p.elab = some hk)
+    (hS : (checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body).isSome = true)
+    (hG : semGates hk p.waves = true) (hC : CertGates hk) : p.compile.isSome = true := by
+  obtain ⟨pst, hpst⟩ := Option.isSome_iff_exists.1 hS
+  unfold Prog.compile
+  simp only [he]
+  split
+  · rename_i h; rw [h] at hpst; cases hpst
+  · rw [dif_pos ⟨hG, hC⟩]; rfl
 
 /-! ## Structural facts of elaborated kernels -/
 

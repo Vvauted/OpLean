@@ -25,7 +25,7 @@ public import OpLean.Tile.Semantics
   epoch (`Stmt.epochs`: maximal barrier-free straight-line runs; loops, conditionals and
   cross-wave reductions are implicit barriers) no write of one wave overlaps an access of another
   wave (`Rect.Disj`, exact for rectangles with the same symbolic origin).
-* **Resources** `Budget p`: fragment VGPRs (+ 32 reserved) `≤ 256` per lane, shared `≤ 64 KiB`.
+* **Resources** `Budget p`: fragment VGPRs + 32 reserved + WMMA operand / staging VGPRs `8·(1 + opRows + opCols)` `≤ 256` per lane, operand registers addressable, shared `≤ 64 KiB`.
 * **Program well-formedness** `ProgOk p`: wave count, fragment layouts vs wave grid and shapes,
   output views injective (`cs = 1`, `cols ≤ rs`), written through a single view, whose ownership
   covers every non-trivial grid axis.
@@ -164,7 +164,8 @@ def FBuf.vgprs (f : FBuf) : Nat :=
   | .wmma .b _ wc => f.rows / (16 * wc) * (f.cols / 16) * 8
   | .wmma .c wr wc => f.rows / (16 * wr) * (f.cols / (16 * wc)) * 8
   | .blk wr wc => (f.rows / wr * (f.cols / wc) + 31) / 32
-  | .rowv wr _ => f.rows / wr
+  -- C-layout row vector: a lane holds every other row of its wave's rows (`wmmaRowOf`)
+  | .rowv wr _ => (f.rows / wr + 1) / 2
   | .colv _ wc => f.cols / wc
   | .rep => f.rows * f.cols
 
@@ -697,10 +698,29 @@ def ProgOk (p : Prog) : Prop :=
 
 instance (p : Prog) : Decidable (ProgOk p) := by dsimp only [ProgOk, wavesOk]; infer_instance
 
-/-- **Resource budget**: fragment VGPRs (+ 32 reserved for addresses / staging) `≤ 256` per lane,
-shared memory `≤ 64 KiB`. -/
+/-- WMMA sub-tile rows per wave of a fragment (`0` for the other layouts). -/
+def FBuf.subRows (f : FBuf) : Nat :=
+  match f.layout with
+  | .wmma _ wr _ => f.rows / (16 * wr)
+  | _ => 0
+
+/-- WMMA sub-tile columns per wave of a fragment (`0` for the other layouts). -/
+def FBuf.subCols (f : FBuf) : Nat :=
+  match f.layout with
+  | .wmma _ _ wc => f.cols / (16 * wc)
+  | _ => 0
+
+/-- WMMA operand rows / columns of the program's GEMMs (widest fragment). -/
+def Prog.opRows (p : Prog) : Nat := (p.frags.map FBuf.subRows).foldr max 0
+def Prog.opCols (p : Prog) : Nat := (p.frags.map FBuf.subCols).foldr max 0
+
+/-- **Resource budget**: fragment VGPRs + 32 reserved (addresses, loop counters, …) + the staging
+and WMMA operand VGPRs `8·(1 + opRows + opCols)` (one `A` operand per sub-tile row, one `B` operand
+per sub-tile column, HBM staging / epilogue registers) `≤ 256` per lane; operand registers
+addressable (`opRows + opCols ≤ 18`); shared memory `≤ 64 KiB`. -/
 def Budget (p : Prog) : Prop :=
-  (p.frags.map FBuf.vgprs).sum + 32 ≤ 256 ∧ (p.shared.map SBuf.bytes).sum ≤ 65536
+  (p.frags.map FBuf.vgprs).sum + 32 + 8 * (1 + p.opRows + p.opCols) ≤ 256 ∧ p.opRows + p.opCols ≤ 18 ∧
+    (p.shared.map SBuf.bytes).sum ≤ 65536
 
 instance (p : Prog) : Decidable (Budget p) := by dsimp only [Budget]; infer_instance
 
