@@ -151,6 +151,8 @@ theorem run_agree_wg (hk : HKernel) (n : Nat) :
   | tilePackBf16ToSmem => intro hf; simp [wgScalarFragment] at hf
   | tileContract => intro hf; simp [wgScalarFragment] at hf
   | tileScan => intro hf; simp [wgScalarFragment] at hf
+  | loadRows => intro hf; simp [wgScalarFragment] at hf
+  | storeRows => intro hf; simp [wgScalarFragment] at hf
 
 end Agree
 

@@ -7,6 +7,7 @@ module
 
 public import OpLean.Compiler.IR.Scalar
 public import OpLean.Compiler.IR.Frame
+public import OpLean.Compiler.IR.RowLeaf
 
 /-!
 # The compositional lock-step simulation of the IR (`OpLean.Compiler.IR.Lockstep`)
@@ -24,7 +25,10 @@ and ONE simulation theorem by induction over `HStmt`:
   the per-construct case of `lowerHStmtRawAux_refines_bvWgGStmtWP` (whose relation only tracks the
   scalar tile VGPRs), extended to the full relation by the register frame theorem
   `bvWgGStmtWP_frame` (the scalar lowering writes only `v[0..7]`, its destination VGPR and scratch
-  SGPRs `s[36..39]`, `s[76..79]`);
+  SGPRs `s[36..39]`, `s[76..79]`); the float butterfly kinds include `fmax` (`v_max_f32`);
+* `rowLeaf_sim` — the row-tile leaves `loadRows` / `storeRows` (several words per lane, row
+  `wg_id_y`, any row stride incl. `0`), from the machine lemmas of `OpLean.Compiler.IR.RowLeaf`
+  and the relation transport `TMatchesBv.of_frame`;
 * `lowerHStmt_sim` — the structural cases (`seq`, `parGrid`, `condBranch`, `forLoop`,
   `pipelinedLoop`) over the one relation, for arbitrary mixtures of the leaves accepted by the
   decidable well-formedness check `mixWf`.
@@ -131,6 +135,20 @@ def elem4 (tensors : List TensorLayout) (tid : Nat) : Bool :=
   | some t => t.elemBytes == 4
   | none => false
 
+/-- Static conditions of a row-tile leaf over tile registers `r.id, …, r.id + k - 1` of tensor
+`tid`: the registers are scalar tile registers (the physical map `8 + 4 · (id mod 40)`), the
+tensor has an ABI pointer, the workgroup is `NW` waves of 32 lanes, and the ABI provides
+`wg_id_y`. A store additionally needs its words pairwise distinct as 32-bit byte offsets
+(`rowStoreOk`). -/
+def rowLeafOk (hk : HKernel) (NW : Nat) (r : TileReg) (tid k : Nat) : Bool :=
+  decide (r.id + k ≤ 40) && decide (tid < hk.tensors.length) && decide (hk.ctaThreads = NW * 32) &&
+    (buildAbiConfig hk).enableWgIdY && decide (hk.u32Params.length ≤ 16)
+
+/-- Row-tile store: `rowLeafOk` and the `k · 32 NW` words of the tile are distinct 32-bit byte
+offsets (the address width of the `global_store` VGPR offset). -/
+def rowStoreOk (hk : HKernel) (NW : Nat) (r : TileReg) (tid k : Nat) : Bool :=
+  rowLeafOk hk NW r tid k && decide (4 * (k * (NW * 32)) ≤ 2 ^ 32) && decide (4 * (NW * 32) ≤ 2 ^ 32)
+
 /-- Matrix leaves. -/
 def isMatLeaf : HStmt → Bool
   | .tileZero _ | .loadMatrixTile .. | .storeMatrixTile .. | .stageToSmem .. | .loadFromSmem ..
@@ -167,6 +185,8 @@ def mixWf (hk : HKernel) (NW : Nat) (mOk sOk : Bool) : Bool → HStmt → Bool
   | _, .tileReduce dst src kind fl stg =>
       sOk && (HStmt.tileReduce dst src kind fl stg).wfRef (Nat.log2 (NW * 32)) hk.tensors.length
         hk.u32Params.length
+  | _, .loadRows dst tid _ k => rowLeafOk hk NW dst tid k
+  | _, .storeRows src tid _ k => rowStoreOk hk NW src tid k
   | allow, s => mOk && isMatLeaf s &&
       s.wfWgMatRef NW hk.tensors.length hk.u32Params.length hk.smemTiles allow
 
@@ -462,6 +482,80 @@ theorem scalarLeaf_sim (hk : HKernel) (n : Nat) (mOk : Bool)
       · simp only [setSReg, sReg]; exact if_neg hr.2
       · exact ⟨dst.id, hd40, by simp only [V, not_and, Decidable.not_not] at hv; exact hv hr⟩
   | _ => simp [isScalarLeaf] at hS
+
+-- ===========================================================================
+-- 4b. Row-tile leaves
+-- ===========================================================================
+
+/-- **Relation transport** across code that writes only the scratch SGPRs `s[36..39]` and VGPRs
+`< 8` besides the IR-visible effect described by `t'`. -/
+theorem TMatchesBv.of_frame {hk : HKernel} {NW : Nat} {t t' : TState NW}
+    {bv bv' : BvWorkgroupState NW 32} (hm : TMatchesBv hk NW t bv false)
+    (hU : hk.u32Params.length ≤ 16)
+    (hh : bv'.hbm = t'.hbm) (hl : bv'.lds = t'.lds) (hI : TInv t t')
+    (hIt : t'.loopIters = t.loopIters) (hLl : t'.loopLims = t.loopLims)
+    (hS : ∀ w s, (s < 36 ∨ 39 < s) → (bv'.waves w).sgprs s = (bv.waves w).sgprs s)
+    (h0 : ∀ w l, (bv'.waves w).vgprs l 0 = (bv.waves w).vgprs l 0)
+    (hV : ∀ w l r, 8 ≤ r → (bv'.waves w).vgprs l r = t'.regs w l r) :
+    TMatchesBv hk NW t' bv' false where
+  hbm_eq := hh
+  lds_eq := hl
+  wgX_eq := fun w => by rw [hS w 2 (by omega), hm.wgX_eq w, hI.1]
+  wgY_eq := fun hY w => by rw [hS w 3 (by omega), hm.wgY_eq hY w, hI.2.1]
+  ptrs_eq := fun w idx hidx => by
+    rw [hS w _ (by simp [physPtrSaddr]; omega), hS w _ (by simp [physPtrSaddr]; omega),
+      hm.ptrs_eq w idx hidx, hI.2.2.1]
+  u32s_eq := fun w j hj => by rw [hS w _ (by omega), hm.u32s_eq w j hj, hI.2.2.2]
+  loopIters_eq := fun w id hid => by
+    rw [hS w _ (by simp [physLoopIterSgpr]; omega), hm.loopIters_eq w id hid, hIt]
+  loopLims_eq := fun w id hid => by
+    rw [hS w _ (by simp [physLoopLimSgpr]; omega), hm.loopLims_eq w id hid, hLl]
+  lane_eq := fun w l => by rw [h0 w l, hm.lane_eq w l]
+  vregs_eq := hV
+  hoist_ok := fun h => Bool.noConfusion h
+
+/-- Row-tile leaves. -/
+def isRowLeaf : HStmt → Bool
+  | .loadRows .. | .storeRows .. => true
+  | _ => false
+
+/-- **Simulation of the row-tile leaves** (`loadRows` / `storeRows`). -/
+theorem rowLeaf_sim (hk : HKernel) (n : Nat) (mOk sOk : Bool) {s : HStmt}
+    (hS : isRowLeaf s = true) (allow : Bool) (hwf : mixWf hk (n + 2) mOk sOk allow s = true)
+    (t t' : TState (n + 2)) (hrun : s.run hk (n + 2) t = some t')
+    (loopIters : List (Nat × Nat)) (bv : BvWorkgroupState (n + 2) 32)
+    (hm : TMatchesBv hk (n + 2) t bv false) :
+    BvWgGStmtWP (lowerHStmtRawAux hk.arch hk.ctaThreads hk.tensors hk.u32Params hk.smemTiles
+        loopIters s hk.hoistMatrixAddrs) bv
+      (fun bvF => TMatchesBv hk (n + 2) t' bvF false ∧ t'.loopLims = t.loopLims ∧ TInv t t') := by
+  cases s with
+  | loadRows dst tid rs k =>
+      simp only [mixWf, rowLeafOk, Bool.and_eq_true, decide_eq_true_eq] at hwf
+      obtain ⟨⟨⟨⟨hd, htid⟩, hcta⟩, hY⟩, hU⟩ := hwf
+      simp only [HStmt.run, leafStep, wgLeaf, Option.some.injEq] at hrun
+      subst hrun
+      dsimp only [lowerHStmtRawAux]
+      refine .mono (loadRows_wp rs tid dst.id k t.wgY (t.ptrs tid) hk.ctaThreads hcta hd bv t.regs
+        (fun w => hm.wgY_eq hY w) (fun w => hm.ptrs_eq w tid htid) hm.lane_eq hm.vregs_eq) ?_
+      rintro bvF ⟨f1, f2, _, f4, f5, f6⟩
+      refine ⟨TMatchesBv.of_frame hm hU (by rw [f1, hm.hbm_eq]) (by rw [f2, hm.lds_eq])
+        ⟨rfl, rfl, rfl, rfl⟩ rfl rfl f4 f5 (fun w l r hr => ?_), rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
+      rw [f6 w l r hr, hm.hbm_eq]
+  | storeRows src tid rs k =>
+      simp only [mixWf, rowStoreOk, rowLeafOk, Bool.and_eq_true, decide_eq_true_eq] at hwf
+      obtain ⟨⟨⟨⟨⟨⟨hd, htid⟩, hcta⟩, hY⟩, hU⟩, _⟩, h4⟩ := hwf
+      simp only [HStmt.run, leafStep, wgLeaf, Option.some.injEq] at hrun
+      subst hrun
+      dsimp only [lowerHStmtRawAux]
+      refine .mono (storeRows_wp rs tid src.id k t.wgY (t.ptrs tid) hk.ctaThreads hcta
+        (by rw [hcta]; exact h4) hd bv t.regs (fun w => hm.wgY_eq hY w)
+        (fun w => hm.ptrs_eq w tid htid) hm.lane_eq hm.vregs_eq) ?_
+      rintro bvF ⟨f1, f2, _, f4, f5⟩
+      refine ⟨TMatchesBv.of_frame hm hU (by rw [f1, hm.hbm_eq]) (by rw [f2, hm.lds_eq])
+        ⟨rfl, rfl, rfl, rfl⟩ rfl rfl f4 (fun w l => f5 w l 0 (by decide) (by decide))
+        (fun w l r hr => ?_), rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
+      rw [f5 w l r (by omega) (by omega), hm.vregs_eq w l r hr]
+  | _ => simp [isRowLeaf] at hS
 
 end Leaves
 
@@ -1006,6 +1100,26 @@ theorem lowerHStmt_sim (hk : HKernel) (n : Nat) (mOk sOk : Bool)
   | loadTileTail => intro _ _ hwf; simp [mixWf, isMatLeaf] at hwf
   | storeTileTail => intro _ _ hwf; simp [mixWf, isMatLeaf] at hwf
   | tileScan => intro _ _ hwf; simp [mixWf, isMatLeaf] at hwf
+  | loadRows dst tid rs k =>
+      intro allow hl hwf hHo t t' hrun _ loopIters _ bv hm
+      have hHoN : hl = false := by
+        cases hHo' : hk.hoistMatrixAddrs with
+        | none => rw [hHo'] at hHo; exact hHo
+        | some hs => rw [hHo'] at hHo; simp [HStmt.wfHoistSpec] at hHo
+      subst hHoN
+      refine .mono (rowLeaf_sim hk n mOk sOk rfl allow hwf t t' hrun loopIters bv hm) ?_
+      rintro bvF ⟨hmF, hlF, hiF⟩
+      exact ⟨by simpa [HStmt.hasStoreMatrixTile] using hmF, fun _ => hlF, hiF⟩
+  | storeRows src tid rs k =>
+      intro allow hl hwf hHo t t' hrun _ loopIters _ bv hm
+      have hHoN : hl = false := by
+        cases hHo' : hk.hoistMatrixAddrs with
+        | none => rw [hHo'] at hHo; exact hHo
+        | some hs => rw [hHo'] at hHo; simp [HStmt.wfHoistSpec] at hHo
+      subst hHoN
+      refine .mono (rowLeaf_sim hk n mOk sOk rfl allow hwf t t' hrun loopIters bv hm) ?_
+      rintro bvF ⟨hmF, hlF, hiF⟩
+      exact ⟨by simpa [HStmt.hasStoreMatrixTile] using hmF, fun _ => hlF, hiF⟩
 
 end Main
 

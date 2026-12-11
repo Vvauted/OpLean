@@ -50,6 +50,15 @@ public import OpLean.Tile.GateTyped
 public import OpLean.Tile.GateTypedGemm
 public import OpLean.Tile.GridCompile
 public import OpLean.Tile.GridCompileGemm
+public import OpLean.Tile.ElabVec
+public import OpLean.Tile.ElabVecLeaf
+public import OpLean.Tile.ElabVecSim
+public import OpLean.Tile.ElabVecStmt
+public import OpLean.Tile.ElabVecCorrect
+public import OpLean.Tile.CompileVec
+public import OpLean.Tile.CompileExamplesVec
+public import OpLean.Tile.SpecVec
+public import OpLean.Tile.SumComm
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine
@@ -265,6 +274,7 @@ public import OpLean.Compiler.IR.Sugar
 public import OpLean.Examples.IR.IRCatalog
 public import OpLean.Examples.IR.IRPorts
 public import OpLean.Compiler.IR.Frame
+public import OpLean.Compiler.IR.RowLeaf
 public import OpLean.Compiler.IR.Lockstep
 public import OpLean.Compiler.IR.LockstepKernel
 public import OpLean.Compiler.IR.TheoremWg

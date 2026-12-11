@@ -409,6 +409,8 @@ theorem symStep_wg_sound (hk : HKernel) :
   | tilePackBf16ToSmem => intro a a' h; simp [symStep] at h
   | tileContract => intro a a' h; simp [symStep] at h
   | tileScan => intro a a' h; simp [symStep] at h
+  | loadRows => intro a a' h; simp [symStep] at h
+  | storeRows => intro a a' h; simp [symStep] at h
 
 /-- Canonical lane-index form of a symbolic value: a function of the global thread index
 `j = w * W + l`. This is the extracted "what the kernel computes" term. -/
@@ -709,6 +711,8 @@ theorem symStep_wave_sound (hk : HKernel) :
   | tilePackBf16ToSmem => intro a a' h; simp [symStep] at h
   | tileContract => intro a a' h; simp [symStep] at h
   | tileScan => intro a a' h; simp [symStep] at h
+  | loadRows => intro a a' h; simp [symStep] at h
+  | storeRows => intro a a' h; simp [symStep] at h
 
 /-- Canonical lane-index form for single-wave kernels (function of the lane index). -/
 def WE.canonWave : WE → Nat → BitVec 32

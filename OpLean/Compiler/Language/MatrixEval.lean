@@ -372,6 +372,8 @@ theorem wgEval_sound (hk : HKernel) (NW : Nat) :
   | tileMap => intro st st' h; cases h
   | tileReduce => intro st st' h; cases h
   | tileScan => intro st st' h; cases h
+  | loadRows => intro st st' h; cases h
+  | storeRows => intro st st' h; cases h
 
 /-- **Completeness of the multi-wave matrix evaluator** (proved once): every derivation of
 `HWgMatrixExecWP` for a postcondition `Q` forces a successful evaluation ending in a state that
@@ -618,6 +620,8 @@ theorem waveEval_sound (hk : HKernel) :
   | tileMap => intro st st' h; cases h
   | tileReduce => intro st st' h; cases h
   | tileScan => intro st st' h; cases h
+  | loadRows => intro st st' h; cases h
+  | storeRows => intro st st' h; cases h
 
 /-- **Completeness of the single-wave matrix evaluator** (proved once). -/
 theorem waveEval_complete {hk : HKernel} {s : HStmt} {st : HMatrixState}

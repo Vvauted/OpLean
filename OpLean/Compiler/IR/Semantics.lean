@@ -170,8 +170,33 @@ variable [OpLean.Lang.HwFp]
     if hw : idx / 32 < NW then t.tregs ⟨idx / 32, hw⟩ ⟨idx % 32, Nat.mod_lt _ (by omega)⟩ src
     else 0#32
 
-/-- Multi-wave leaf clauses (`NW ≥ 2`): scalar tile clauses of `HWgExec`, matrix clauses of
-`HWgMatrixExecWP` (through `wgEval`). -/
+/-- Address of word `e · cta + t` of the row tile at row `wgY` (row stride `rowStride` words) of
+the tensor at `ptr`: the byte offset is 32-bit arithmetic, exactly as the lowering computes it
+(`v[2] = 4 · (wg_id_y · rowStride + e · cta + t)` mod `2^32`, zero-extended onto the 64-bit
+pointer). -/
+@[inline] def rowAddr (ptr : BitVec 64) (wgY rowStride cta e t : Nat) : BitVec 64 :=
+  ptr + (BitVec.ofNat 32 (4 * (wgY * rowStride + e * cta + t))).zeroExtend 64
+
+/-- Register file after a row load of elements `e, …, e+n-1`: element `e` of lane `(w, l)` (word
+`e · 32 NW + 32 w + l` of the row) into scalar tile register `dst + e`. -/
+def rowLoadRegs {NW : Nat} (hbm : BitVec 64 → BitVec 32) (ptr : BitVec 64) (wgY rowStride dst : Nat) :
+    (Fin NW → Fin 32 → Nat → BitVec 32) → Nat → Nat → (Fin NW → Fin 32 → Nat → BitVec 32)
+  | regs, _, 0 => regs
+  | regs, e, n + 1 => rowLoadRegs hbm ptr wgY rowStride dst
+      (setSReg regs (dst + e) (fun w l => hbm (rowAddr ptr wgY rowStride (NW * 32) e (w.val * 32 + l.val))))
+      (e + 1) n
+
+/-- HBM after a row store of elements `e, …, e+n-1` (each element one lane-ordered workgroup
+write, from scalar tile register `src + e`). -/
+def rowStoreHbm {NW : Nat} (regs : Fin NW → Fin 32 → Nat → BitVec 32) (ptr : BitVec 64)
+    (wgY rowStride src : Nat) : (BitVec 64 → BitVec 32) → Nat → Nat → (BitVec 64 → BitVec 32)
+  | hbm, _, 0 => hbm
+  | hbm, e, n + 1 => rowStoreHbm regs ptr wgY rowStride src
+      (wgWriteLanes hbm (fun w l => rowAddr ptr wgY rowStride (NW * 32) e (w.val * 32 + l.val))
+        (fun w l => regs w l (sReg (src + e)))) (e + 1) n
+
+/-- Multi-wave leaf clauses (`NW ≥ 2`): scalar tile clauses of `HWgExec`, row tiles
+(`loadRows` / `storeRows`), matrix clauses of `HWgMatrixExecWP` (through `wgEval`). -/
 def wgLeaf (hk : HKernel) (NW : Nat) : HStmt → TState NW → Option (TState NW)
   | .loadTile dst tid _ _ .b32, t =>
       some { t with regs := setSReg t.regs dst.id (fun w l =>
@@ -195,6 +220,10 @@ def wgLeaf (hk : HKernel) (NW : Nat) : HStmt → TState NW → Option (TState NW
           else t.lds a
         regs := setSReg t.regs dst.id (fun w l =>
           butterflyTree kind (wgReduceInput t src.id) (max 1 stages) (w.val * 32 + l.val)) }
+  | .loadRows dst tid rowStride elems, t =>
+      some { t with regs := rowLoadRegs t.hbm (t.ptrs tid) t.wgY rowStride dst.id t.regs 0 elems }
+  | .storeRows src tid rowStride elems, t =>
+      some { t with hbm := rowStoreHbm t.regs (t.ptrs tid) t.wgY rowStride src.id t.hbm 0 elems }
   | s, t => (wgEval hk NW s t.toMat).map t.ofMat
 
 /-- Butterfly input of a single-wave scalar reduction. -/
@@ -460,6 +489,8 @@ theorem run_eq_wgEval (hk : HKernel) (n : Nat) :
   | tileMap => intro hf; simp [wgMatFragment] at hf
   | tileReduce => intro hf; simp [wgMatFragment] at hf
   | tileScan => intro hf; simp [wgMatFragment] at hf
+  | loadRows => intro hf; simp [wgMatFragment] at hf
+  | storeRows => intro hf; simp [wgMatFragment] at hf
 
 /-- **Agreement with the single-wave matrix judgment** (proved once). -/
 theorem run_eq_waveEval (hk : HKernel) :
@@ -535,6 +566,8 @@ theorem run_eq_waveEval (hk : HKernel) :
   | tileMap => intro hf; simp [waveMatFragment] at hf
   | tileReduce => intro hf; simp [waveMatFragment] at hf
   | tileScan => intro hf; simp [waveMatFragment] at hf
+  | loadRows => intro hf; simp [waveMatFragment] at hf
+  | storeRows => intro hf; simp [waveMatFragment] at hf
 
 end Agree
 
