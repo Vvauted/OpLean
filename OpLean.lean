@@ -34,6 +34,12 @@ public import OpLean.Tile.Compile
 public import OpLean.Tile.GemmCrossCert
 public import OpLean.Tile.CompileExamples
 public import OpLean.Tile.GateComplete
+public import OpLean.Tile.GateStruct
+public import OpLean.Tile.GateCfg
+public import OpLean.Tile.GateTyped
+public import OpLean.Tile.GateTypedGemm
+public import OpLean.Tile.GridCompile
+public import OpLean.Tile.GridCompileGemm
 public import OpLean.Hardware.UniversalAsync
 public import OpLean.Core.IR
 public import OpLean.Machine.SimtMachine

@@ -90,7 +90,7 @@ theorem IRLaunch.congr_inputs {p : Prog} {lins : List Lin} {L : Launch} {sz : Na
 
 /-! ## Distinct output elements have distinct addresses -/
 
-theorem addr4_inj {p : Prog} {lins : List Lin} {L : Launch} {sz : Nat → Nat}
+theorem addr4_inj_launch {p : Prog} {lins : List Lin} {L : Launch} {sz : Nat → Nat}
     {h : BitVec 64 → BitVec 32} {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32}
     (hI : IRLaunch p lins L sz h ptrs u32s) {b₁ b₂ n₁ n₂ : Nat} {B₁ B₂ : GBuf}
     (h₁ : p.bufs[b₁]? = some B₁) (h₂ : p.bufs[b₂]? = some B₂) (hd₁ : B₁.dt = .f32) (hd₂ : B₂.dt = .f32)
@@ -226,7 +226,7 @@ theorem Prog.compile_grid_sound (p : Prog) (vk : VerifiedKernel) (hc : p.compile
     rw [h₂] at h₂'; cases h₂'
     obtain ⟨⟨B₁, hB₁, -, hd₁⟩, hn₁⟩ := hok₁ b₁ n₁ ho₁
     obtain ⟨⟨B₂, hB₂, -, hd₂⟩, hn₂⟩ := hok₂ b₂ n₂ ho₂
-    obtain ⟨rfl, rfl⟩ := addr4_inj hI hB₂ hB₁ hd₂ hd₁ hn₂ hn₁ he₂
+    obtain ⟨rfl, rfl⟩ := addr4_inj_launch hI hB₂ hB₁ hd₂ hd₁ hn₂ hn₁ he₂
     have hbne : ((wg2D gx g₁).1, (wg2D gx g₁).2.1) ≠ ((wg2D gx g₂).1, (wg2D gx g₂).2.1) := by
       intro heq
       simp only [Prod.mk.injEq] at heq
