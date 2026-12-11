@@ -234,12 +234,16 @@ theorem noVm_emitMatrixStoreAddrSpec (lay : MatrixTileSpec) (ld : Nat) :
   repeat' split
   all_goals simp [noVm]
 
+theorem noVm_emitConst32 (d t c : Nat) : noVm (emitConst32 d t c) = true := by
+  unfold emitConst32
+  split <;> simp [noVm]
+
 theorem noVm_emitMatrixTileAddrSpec (lay : MatrixTileSpec) (ld it sc bias : Nat) (byY : Bool) :
     noVm (emitMatrixTileAddrSpec lay ld it sc bias byY) = true := by
   unfold emitMatrixTileAddrSpec emitScalarMulConst
   dsimp only
   repeat' split
-  all_goals simp [noVm]
+  all_goals simp [noVm, noVm_emitConst32]
 
 theorem noVm_emitMatrixSmemWriteAddrSpec (spec : SmemTileSpec) (w : GWidth) :
     noVm (emitMatrixSmemWriteAddrSpec spec w) = true ∧
