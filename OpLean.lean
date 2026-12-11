@@ -46,6 +46,7 @@ public import OpLean.Tile.CompileExamplesRow
 public import OpLean.Tile.SpecRow
 public import OpLean.Tile.GateStruct
 public import OpLean.Tile.GateCfg
+public import OpLean.Tile.GateCross
 public import OpLean.Tile.GateTyped
 public import OpLean.Tile.GateTypedGemm
 public import OpLean.Tile.GridCompile
@@ -178,6 +179,8 @@ public import OpLean.High.GemmEpilogueAsync
 public import OpLean.Lang.CfgAsyncDefs
 public import OpLean.Lang.CfgAsync
 public import OpLean.High.CfgTrace
+public import OpLean.High.CrossStruct
+public import OpLean.High.AutoSyncCross
 public import OpLean.High.CfgAsyncAuto
 public import OpLean.High.CfgAsyncElided
 public import OpLean.Lang.InflightDefs
@@ -280,6 +283,7 @@ public import OpLean.Compiler.IR.LockstepKernel
 public import OpLean.Compiler.IR.TheoremWg
 public import OpLean.Compiler.IR.PhaseRace
 public import OpLean.Compiler.IR.TheoremMix
+public import OpLean.Compiler.IR.TheoremMixX
 public import OpLean.Examples.IR.MixedKernel
 public import OpLean.Examples.IR.IRCatalogMix
 public import OpLean.Numerics.F32Real
