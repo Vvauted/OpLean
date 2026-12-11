@@ -276,7 +276,7 @@ elab_rules : tactic
             simp only [OpLean.Lang.GLayoutSafe, OpLean.Lang.GWidth.dwords,
                        OpLean.Lang.allValidValuSrcs, OpLean.Lang.isValidValuSrc,
                        OpLean.Lang.isVgprSrc, OpLean.Lang.valuSrcSgprCount,
-                       OpLean.AMDGPU.cdna3LdsBytesMax]))
+                       OpLean.AMDGPU.cdna3LdsBytesMax, OpLean.AMDGPU.gfx1100, OpLean.AMDGPU.gfx942]))
           evalTactic (← `(tactic| repeat' apply And.intro))
           onGoals do
             try evalTactic (← `(tactic| decide))
@@ -299,6 +299,8 @@ elab_rules : tactic
                        OpLean.Lang.GRegSpan.maxSgprEnd,
                        OpLean.Lang.GValuSrc.maxVgprEnd, OpLean.Lang.GValuSrc.maxAgprEnd,
                        OpLean.Lang.GValuSrc.maxSgprEnd, OpLean.AMDGPU.cdna3LdsBytesMax,
+                       OpLean.Lang.GKernel.hw, OpLean.AMDGPU.HwTarget.ofArch,
+                       OpLean.AMDGPU.gfx1100, OpLean.AMDGPU.gfx942,
                        OpLean.AMDGPU.cdna3TotalVecRegsPerSimd, OpLean.AMDGPU.cdna3MaxSgprs,
                        OpLean.AMDGPU.cdna3WavesPerSimd, OpLean.AMDGPU.cdna3VecRegGranule,
                        OpLean.AMDGPU.rdna3MaxSgprs, OpLean.AMDGPU.rdna3MaxVgprs,

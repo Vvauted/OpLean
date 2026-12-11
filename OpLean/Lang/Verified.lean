@@ -50,7 +50,7 @@ structure VerifiedKernel where
   kernel : GKernel
   postSync : AbsScoreboard
   syncProof : GSyncTripleArch kernel.arch emptyAbs kernel.body postSync
-  layoutProof : GLayoutSafe kernel.body
+  layoutProof : GLayoutSafe kernel.hw kernel.body
   abiProof : GAbiValid kernel
   minWaves : ℕ
   realizeProof : GRealizable kernel minWaves

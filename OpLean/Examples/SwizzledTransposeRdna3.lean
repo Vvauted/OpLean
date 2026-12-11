@@ -117,7 +117,7 @@ theorem sync_safe :
 omit [OpLean.Lang.HwFp] in
 /-- Verified resource, alignment, and zero-replay swizzle safety (`gfx1100` Wave32). -/
 theorem layout_safe :
-    GLayoutSafe SwizzledTransposeRdna3.body := by
+    GLayoutSafe gfx1100 SwizzledTransposeRdna3.body := by
   roof_layout using [SwizzledTransposeRdna3.kernel, SwizzledTransposeRdna3.body]
 
 omit [OpLean.Lang.HwFp] in

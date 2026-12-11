@@ -89,7 +89,7 @@ def HKernel.asyncCheck (hk : HKernel) (NW : Nat) : Bool :=
       hk.body.asyncOk hk NW hs [] true &&
       (emitAbiLoadPrologue hk).checkAll (fun ins => !instrTouchesMem ins) (fun _ => true) &&
       !(emitAbiLoadPrologue hk).hasBarrier &&
-      decide (hk.u32Params.length ≤ 16) && decide (1 < NW) && decide (NW ≤ 16) &&
+      decide (hk.u32Params.length ≤ regMapU32Slots) && decide (1 < NW) && decide (NW ≤ 16) &&
       singleStoreTensor hk.body.storeSites && hk.launchLayoutOk
 
 /-- The facts certified by `HKernel.asyncCheck`. -/
@@ -102,7 +102,7 @@ structure HKernel.AsyncFacts (hk : HKernel) (NW : Nat) (hs : MatrixAddrHoistSpec
   async : hk.body.asyncOk hk NW hs [] true = true
   pro : (emitAbiLoadPrologue hk).checkAll (fun ins => !instrTouchesMem ins) (fun _ => true) = true
   proBar : (emitAbiLoadPrologue hk).hasBarrier = false
-  u32Len : hk.u32Params.length ≤ 16
+  u32Len : hk.u32Params.length ≤ regMapU32Slots
   nwGt : 1 < NW
   nwLe : NW ≤ 16
   single : singleStoreTensor hk.body.storeSites = true

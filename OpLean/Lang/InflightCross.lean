@@ -529,9 +529,25 @@ def xFix (prog : Cdna3Program) : Nat → List (List XState) → List (List XStat
   | 0, inv => inv
   | n + 1, inv => let inv' := xIter prog inv; if inv' == inv then inv else xFix prog n inv'
 
+/-- Fuel of the state-set fixpoint: the number of blocks plus two. In a pass over the blocks in
+order a state follows every forward edge and only a backward edge defers it to the next pass, so a
+state reached along a path that crosses `k` backward edges is present after `k + 1` passes
+(Kam–Ullman); a simple path crosses at most one backward edge per block (the compiled programs end
+a block with at most one backward branch), and one more pass confirms the fixed point. States that
+only appear after a loop has been traversed again (queue contents growing around a loop without
+waits) are not covered; for them no fuel suffices. The candidate is untrusted: `xCheck` validates
+it, and an accepted candidate is a fixed point of `xIter` (`xIter_eq_of_xCheck`), so any larger
+fuel returns the same candidate, and running out of fuel only makes `crossCheck` fail
+(incompleteness; `crossOk` then tries `crossCheckK`). The measure uses only the block count: a
+measure that also traverses the instructions (e.g. counting backward branches) doubles the memory of
+the `decide +kernel` evaluation of `crossCheck` on large programs (11 GB on
+`Examples/IR/MixedKernel`, 431 blocks), and a larger budget lengthens the non-converging runs that
+precede `crossCheckK`. -/
+def xFixFuel (prog : Cdna3Program) : Nat := prog.blocks.length + 2
+
 /-- Candidate invariant by (Gauss–Seidel) fixpoint iteration from the entry state. -/
 def xInv (prog : Cdna3Program) : List (List XState) :=
-  xFix prog (prog.blocks.length + 2)
+  xFix prog (xFixFuel prog)
     ((List.replicate prog.blocks.length []).modify 0 (fun _ => [XState.init]))
 
 /-- **The CFG cross-barrier checker.** -/

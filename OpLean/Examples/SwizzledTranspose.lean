@@ -110,7 +110,7 @@ theorem sync_safe :
 
 /-- Static layout & zero-bank-conflict discipline. -/
 theorem layout_safe :
-    GLayoutSafe SwizzledTranspose.body := by
+    GLayoutSafe gfx942 SwizzledTranspose.body := by
   roof_layout using [SwizzledTranspose.kernel, SwizzledTranspose.body]
 
 /-- AMDHSA kernarg & workgroup ABI validity. -/

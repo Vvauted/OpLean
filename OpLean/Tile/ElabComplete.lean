@@ -41,7 +41,8 @@ def opCB (p : Prog) : Nat := ((p.frags.map accGeoOf).map (·.cb)).foldr max 0
 
 /-- IR register budget: fragment VGPRs + staging / operand VGPRs `≤ 224`, operand ids `< 40`. -/
 def IRBudget (p : Prog) : Prop :=
-  (p.frags.map FBuf.vgprs).sum + 8 * (1 + opRA p + opCB p) ≤ 224 ∧ opRA p + opCB p ≤ 18
+  (p.frags.map FBuf.vgprs).sum + 8 * (1 + opRA p + opCB p) ≤ regMapVgprWatermark - regMapAccBase ∧
+    opRA p + opCB p ≤ regMapOperandSlots
 
 instance (p : Prog) : Decidable (IRBudget p) := by unfold IRBudget; infer_instance
 
@@ -124,6 +125,7 @@ theorem opCB_eq (p : Prog) : opCB p = p.opCols := by
 WMMA operand / staging term `8·(1 + opRows + opCols)`). -/
 theorem Budget.irBudget {p : Prog} (h : Budget p) : IRBudget p := by
   obtain ⟨h1, h2, -⟩ := h
+  simp only [OpLean.AMDGPU.gfx1100_vgprs] at h1
   refine ⟨?_, ?_⟩ <;> rw [opRA_eq, opCB_eq] <;> omega
 
 /-- **Completeness of the allocation from the typing alone.** -/

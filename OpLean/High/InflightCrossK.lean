@@ -328,7 +328,7 @@ def xkFix (prog : Cdna3Program) : Nat → List (List XKState) → List (List XKS
 
 /-- Candidate invariant by fixpoint iteration from the entry state. -/
 def xkInv (prog : Cdna3Program) : List (List XKState) :=
-  xkFix prog (prog.blocks.length + 2)
+  xkFix prog (xFixFuel prog)
     ((List.replicate prog.blocks.length []).modify 0 (fun _ => [XKState.init]))
 
 /-- **The path-sensitive cross-barrier checker.** -/

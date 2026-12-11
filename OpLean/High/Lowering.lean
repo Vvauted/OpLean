@@ -68,36 +68,37 @@ def buildAbiConfig (hk : HKernel) : GAbiConfig :=
 /-- Maps logical `TileReg` to disjoint physical VGPR/AGPR spans (`v[8..]` or `a[0..]`),
 reserving `v[0..7]` cleanly for workitem ID, N-D address arithmetic, and LDS butterfly scratch. -/
 def physTileReg (arch : String) (tr : TileReg) : GRegSpan :=
-  let slot := tr.id % 40
+  let slot := tr.id % regMapVecSlots
   if tr.isAccum then
     if arch == "gfx1100" then
-      GRegSpan.v (16 + 8 * (tr.id % 28)) tr.dwords
+      GRegSpan.v (regMapAccBase + 8 * (tr.id % regMapAccSlots)) tr.dwords
     else
       GRegSpan.a (4 * slot) tr.dwords
   else
-    GRegSpan.v (8 + 4 * slot) tr.dwords
+    GRegSpan.v (regMapVecBase + 4 * slot) tr.dwords
 
 def physVec1 (tr : TileReg) : GRegSpan :=
-  GRegSpan.v (8 + 4 * (tr.id % 40)) 1
+  GRegSpan.v (regMapVecBase + 4 * (tr.id % regMapVecSlots)) 1
 
 def physContractAcc (arch : String) (tr : TileReg) : GRegSpan :=
   if arch == "gfx1100" then
-    GRegSpan.v (16 + 8 * (tr.id % 28)) 8
+    GRegSpan.v (regMapAccBase + 8 * (tr.id % regMapAccSlots)) 8
   else
-    GRegSpan.a (4 * (tr.id % 40)) 4
+    GRegSpan.a (4 * (tr.id % regMapVecSlots)) 4
 
 def physContractSrc (tr : TileReg) : GRegSpan :=
-  GRegSpan.v (8 + 4 * (tr.id % 40)) 2
+  GRegSpan.v (regMapVecBase + 4 * (tr.id % regMapVecSlots)) 2
 
-def physLoopIterSgpr (iterId : Nat) : Nat := 40 + 2 * (iterId % 18)
-def physLoopLimSgpr (iterId : Nat) : Nat := 41 + 2 * (iterId % 18)
+def physLoopIterSgpr (iterId : Nat) : Nat := 40 + 2 * (iterId % regMapLoopSlots)
+def physLoopLimSgpr (iterId : Nat) : Nat := 41 + 2 * (iterId % regMapLoopSlots)
 
 /-- Maps condition IDs directly onto loaded `u32Params` SGPRs `s[20..35]` when in bounds. -/
 def physCondSgpr (u32Params : List String) (condId : Nat) : Nat :=
-  if condId < u32Params.length then 20 + condId else 84 + (condId % 16)
+  if condId < u32Params.length then 20 + condId else 84 + (condId % regMapCondSlots)
 
-/-- Global pointer argument SGPR pair (`s[4+2*tid : 5+2*tid]`, guaranteed even-aligned & `≤ 101`). -/
-def physPtrSaddr (tid : Nat) : Nat := 4 + 2 * (tid % 8)
+/-- Global pointer argument SGPR pair (`s[4+2*tid : 5+2*tid]`, guaranteed even-aligned and inside
+the CDNA3 SGPR file). -/
+def physPtrSaddr (tid : Nat) : Nat := 4 + 2 * (tid % regMapPtrSlots)
 
 def lowerMapOp : HMapOp → GValuOp
   | .mov => .mov
@@ -899,7 +900,7 @@ def emitAbiLoadPrologue (hk : HKernel) : GStmt :=
     .sLoad (physPtrSaddr x.2) 2 0 (8 * x.2)
   let u32BaseOff := 8 * hk.tensors.length
   let u32Loads : List GStmt := hk.u32Params.zipIdx.map fun x =>
-    .sLoad (20 + x.2 % 16) 1 0 (u32BaseOff + 4 * x.2)
+    .sLoad (20 + x.2 % regMapU32Slots) 1 0 (u32BaseOff + 4 * x.2)
   let loads := (ptrLoads ++ u32Loads).foldl .seq .skip
   let ldsTileInit : GStmt :=
     if hk.smemTiles.isEmpty || hk.hoistMatrixAddrs.isSome then .skip
@@ -1581,7 +1582,7 @@ theorem lowerHKernel_computeBound_iff (hk : HKernel) (env : String → Nat) (ele
 
 def compileToVerifiedKernel (hk : HKernel) (postSync : AbsScoreboard)
     (hSync : checkSyncAuto (lowerHKernel hk).arch emptyAbs (lowerHKernel hk).body = some postSync)
-    (hLayout : checkLayoutSafeBool (lowerHKernel hk).body = true)
+    (hLayout : checkLayoutSafeBool (lowerHKernel hk).hw (lowerHKernel hk).body = true)
     (hAbi : checkAbiValidBool (lowerHKernel hk) = true)
     (hReal : checkRealizableBool (lowerHKernel hk) hk.minWaves = true)
     (SpecProp : Prop) (specProof : SpecProp)

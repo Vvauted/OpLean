@@ -105,7 +105,7 @@ theorem sync_safe :
 omit [OpLean.Lang.HwFp] in
 /-- Verified resource and swizzle safety for `gfx1100` Wave32. -/
 theorem layout_safe :
-    GLayoutSafe AllReduceRdna3.body := by
+    GLayoutSafe gfx1100 AllReduceRdna3.body := by
   roof_layout using [AllReduceRdna3.kernel, AllReduceRdna3.body]
 
 omit [OpLean.Lang.HwFp] in

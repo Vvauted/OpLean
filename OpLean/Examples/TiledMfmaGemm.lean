@@ -157,7 +157,7 @@ theorem sync_safe :
   roof_sync_pingpong ppInv0, ppInv1
 
 theorem layout_safe :
-    GLayoutSafe TiledMfmaGemm.body := by
+    GLayoutSafe gfx942 TiledMfmaGemm.body := by
   roof_layout using [TiledMfmaGemm.kernel, TiledMfmaGemm.body]
 
 theorem abi_valid :

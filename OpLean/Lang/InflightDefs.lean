@@ -320,7 +320,7 @@ def Cdna3Block.ctrlWf (b : Cdna3Block) : Bool :=
 /-- A register span is encoded injectively by `GRegSpan.toSbRegs` and covers `n` dwords. -/
 def GRegSpan.sbWf (sp : GRegSpan) (n : Nat) : Bool :=
   decide (n ≤ sp.count) && match sp.kind with
-    | .vgpr | .agpr => decide (sp.base + sp.count ≤ 1000)
+    | .vgpr | .agpr => decide (sp.base + sp.count ≤ sbAgprOffset)
     | .sgpr => true
 
 /-- A vector destination of a memory load (never an SGPR: an SGPR destination would be
@@ -343,14 +343,14 @@ operands are encoded raw by `toSbOpFor`, so they must lie below `1000`; `ds_writ
 VGPR/AGPR (`ldsReadRegPending` only protects encodings `< 2000`). -/
 def instrInflightWf (arch : String) : Cdna3Instr → Bool
   | .sLoad count sdst _ _ => decide (count = 1 ∨ count = 2 ∨ count = 4) && decide (sdst < 256)
-  | .globalLoad w vdst vaddr _ _ => vdst.vecWf w.dwords && decide (vaddr < 1000)
-  | .bufferLoad w vdata vaddr _ _ => vdata.vecWf w.dwords && decide (vaddr < 1000)
-  | .dsRead w vdst addr _ => vdst.vecWf w.dwords && decide (addr < 1000)
-  | .dsSwizzle vdst addr _ => vdst.vecWf 1 && decide (addr < 1000)
-  | .globalStore w vsrc vaddr _ _ => vsrc.sbWf w.dwords && decide (vaddr < 1000)
-  | .dsWrite w addr src _ => src.vecWf w.dwords && decide (addr < 1000)
-  | .bufferStore w vdata vaddr _ _ => vdata.sbWf w.dwords && decide (vaddr < 1000)
-  | .bufferLoadLds _ vaddr _ _ _ => arch != "gfx1100" && decide (vaddr < 1000)
+  | .globalLoad w vdst vaddr _ _ => vdst.vecWf w.dwords && decide (vaddr < sbAgprOffset)
+  | .bufferLoad w vdata vaddr _ _ => vdata.vecWf w.dwords && decide (vaddr < sbAgprOffset)
+  | .dsRead w vdst addr _ => vdst.vecWf w.dwords && decide (addr < sbAgprOffset)
+  | .dsSwizzle vdst addr _ => vdst.vecWf 1 && decide (addr < sbAgprOffset)
+  | .globalStore w vsrc vaddr _ _ => vsrc.sbWf w.dwords && decide (vaddr < sbAgprOffset)
+  | .dsWrite w addr src _ => src.vecWf w.dwords && decide (addr < sbAgprOffset)
+  | .bufferStore w vdata vaddr _ _ => vdata.sbWf w.dwords && decide (vaddr < sbAgprOffset)
+  | .bufferLoadLds _ vaddr _ _ _ => arch != "gfx1100" && decide (vaddr < sbAgprOffset)
   | .vWmma _ vdst a b c => vdst.sbWf 8 && a.sbWf 8 && b.sbWf 8 && c.sbWf 8 &&
       a.kind == .vgpr && b.kind == .vgpr
   | .vMfma _ vdst a b c => vdst.sbWf 1 && a.sbWf 1 && b.sbWf 1 && c.sbWf 1

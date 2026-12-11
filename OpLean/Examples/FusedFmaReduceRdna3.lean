@@ -130,7 +130,7 @@ theorem sync_safe :
 omit [OpLean.Lang.HwFp] in
 /-- Verified register, alignment, and conflict-free LDS swizzle safety (`gfx1100`). -/
 theorem layout_safe :
-    GLayoutSafe FusedFmaReduceRdna3.body := by
+    GLayoutSafe gfx1100 FusedFmaReduceRdna3.body := by
   roof_layout using [FusedFmaReduceRdna3.kernel, FusedFmaReduceRdna3.body]
 
 omit [OpLean.Lang.HwFp] in

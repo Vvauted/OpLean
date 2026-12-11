@@ -171,24 +171,24 @@ stores are counted by `vmcnt` (`SbOp.issueVm _ [] true`). `v_wmma` reports the V
 operands are actually read from (`GRegSpan.wmmaSrcSbRegs`). -/
 def toSbOpFor (arch : String) : Cdna3Instr → SbOp
   | .bufferLoad _ vdata vaddr srsrc soffset =>
-      .issueVm (vaddr :: srsrcRegs srsrc ++ [2000 + soffset]) vdata.toSbRegs false
+      .issueVm (vaddr :: srsrcRegs srsrc ++ [sbSgprOffset + soffset]) vdata.toSbRegs false
   | .bufferLoadLds _ vaddr srsrc soffset _ =>
-      .issueVmLds (vaddr :: srsrcRegs srsrc ++ [2000 + soffset])
+      .issueVmLds (vaddr :: srsrcRegs srsrc ++ [sbSgprOffset + soffset])
   | .bufferStore _ vdata vaddr srsrc soffset =>
       if arch == "gfx1100" then
-        .issueVs (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset])
+        .issueVs (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [sbSgprOffset + soffset])
       else
-        .issueVm (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [2000 + soffset]) [] true
+        .issueVm (vdata.toSbRegs ++ [vaddr] ++ srsrcRegs srsrc ++ [sbSgprOffset + soffset]) [] true
   | .globalLoad _ vdst vaddr saddr _ =>
-      .issueVm [vaddr, 2000 + saddr, 2000 + saddr + 1] vdst.toSbRegs false
+      .issueVm [vaddr, sbSgprOffset + saddr, sbSgprOffset + saddr + 1] vdst.toSbRegs false
   | .globalStore _ vsrc vaddr saddr _ =>
       if arch == "gfx1100" then
-        .issueVs (vsrc.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1])
+        .issueVs (vsrc.toSbRegs ++ [vaddr, sbSgprOffset + saddr, sbSgprOffset + saddr + 1])
       else
-        .issueVm (vsrc.toSbRegs ++ [vaddr, 2000 + saddr, 2000 + saddr + 1]) [] true
+        .issueVm (vsrc.toSbRegs ++ [vaddr, sbSgprOffset + saddr, sbSgprOffset + saddr + 1]) [] true
   | .sLoad count sdst sbase _ =>
-      .issueLgkm [2000 + sbase, 2000 + sbase + 1]
-        ((List.range count).map (fun i => 2000 + sdst + i)) false false
+      .issueLgkm [sbSgprOffset + sbase, sbSgprOffset + sbase + 1]
+        ((List.range count).map (fun i => sbSgprOffset + sdst + i)) false false
   | .dsRead _ vdst addr _ =>
       .issueLgkm [addr] vdst.toSbRegs true false
   | .dsWrite _ addr src _ =>
@@ -203,16 +203,16 @@ def toSbOpFor (arch : String) : Cdna3Instr → SbOp
       .valuOrMfma (srcs.flatMap GRegSpan.toSbRegs) dst.toSbRegs
   | .vAluOp _ dst srcs =>
       .valuOrMfma (srcs.flatMap GValuSrc.toSbRegs) dst.toSbRegs
-  | .sMovB32 dst src0 => .valuOrMfma [2000 + src0] [2000 + dst]
-  | .sMovkI32 dst _ => .valuOrMfma [] [2000 + dst]
-  | .sAddU32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
-  | .sAddImm1U32 dst src0 => .valuOrMfma [2000 + src0] [2000 + dst]
-  | .sAddImmU32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
-  | .sSubU32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
-  | .sMulI32 dst src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] [2000 + dst]
-  | .sLshlB32 dst src0 _ => .valuOrMfma [2000 + src0] [2000 + dst]
-  | .sCmpLtU32 src0 src1 => .valuOrMfma [2000 + src0, 2000 + src1] []
-  | .sCmpLgZeroU32 src0 => .valuOrMfma [2000 + src0] []
+  | .sMovB32 dst src0 => .valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst]
+  | .sMovkI32 dst _ => .valuOrMfma [] [sbSgprOffset + dst]
+  | .sAddU32 dst src0 src1 => .valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [sbSgprOffset + dst]
+  | .sAddImm1U32 dst src0 => .valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst]
+  | .sAddImmU32 dst src0 _ => .valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst]
+  | .sSubU32 dst src0 src1 => .valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [sbSgprOffset + dst]
+  | .sMulI32 dst src0 src1 => .valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] [sbSgprOffset + dst]
+  | .sLshlB32 dst src0 _ => .valuOrMfma [sbSgprOffset + src0] [sbSgprOffset + dst]
+  | .sCmpLtU32 src0 src1 => .valuOrMfma [sbSgprOffset + src0, sbSgprOffset + src1] []
+  | .sCmpLgZeroU32 src0 => .valuOrMfma [sbSgprOffset + src0] []
   | .sCbranchScc1 _ | .sCbranchScc0 _ | .sBranch _ | .sEndpgm | .sNop
   | .sWaitcntDepctr _ | .vNop => .valuOrMfma [] []
   | .sWaitcnt vm lgkm => .waitcnt vm lgkm

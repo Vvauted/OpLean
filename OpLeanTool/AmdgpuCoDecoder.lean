@@ -14,8 +14,7 @@ namespace OpLeanTool
 
 open OpLean.AMDGPU
 
-def sbAgprOffset : Nat := 1000
-def sbSgprOffset : Nat := 2000
+-- `sbAgprOffset` / `sbSgprOffset`: the scoreboard register-class offsets of `OpLean.AMDGPU.HwTarget`.
 
 def emAmdgpu : Nat := 224
 def sttFunc : Nat := 2

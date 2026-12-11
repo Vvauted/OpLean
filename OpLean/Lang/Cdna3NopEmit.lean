@@ -67,7 +67,7 @@ def cdna3RegSpanMask (off base n : Nat) : Nat := ((1 <<< n) - 1) <<< (off + base
 /-- Registers a memory / DS / MFMA data operand names in hardware: the `acc` bit selects the AGPR
 file iff `r.kind = .agpr` (otherwise `v[base]`); at least `hw` registers (the hardware width). -/
 def cdna3VecMask (r : GRegSpan) (hw : Nat) : Nat :=
-  cdna3RegSpanMask (if r.kind == .agpr then 1000 else 0) r.base (max r.count hw)
+  cdna3RegSpanMask (if r.kind == .agpr then sbAgprOffset else 0) r.base (max r.count hw)
 
 /-- VGPR/AGPR part of a VALU source: `encodeSrc512Spec` encodes both `vgpr` and `agpr` spans as
 `v[base]`; an `agpr` span additionally counts `a[base]` (conservative). -/
@@ -75,18 +75,18 @@ def cdna3ValuSrcVecMask (r : GRegSpan) : Nat :=
   match r.kind with
   | .sgpr => 0
   | .vgpr => cdna3RegSpanMask 0 r.base (max r.count 1)
-  | .agpr => cdna3RegSpanMask 0 r.base (max r.count 1) ||| cdna3RegSpanMask 1000 r.base (max r.count 1)
+  | .agpr => cdna3RegSpanMask 0 r.base (max r.count 1) ||| cdna3RegSpanMask sbAgprOffset r.base (max r.count 1)
 
 /-- SGPR part of a VALU source. -/
 def cdna3ValuSrcSgMask (r : GRegSpan) : Nat :=
   match r.kind with
-  | .sgpr => cdna3RegSpanMask 2000 r.base (max r.count 1)
+  | .sgpr => cdna3RegSpanMask sbSgprOffset r.base (max r.count 1)
   | _ => 0
 
 /-- VALU destination: the `vdst` field is always a VGPR; an `agpr` span also counts `a[base]`. -/
 def cdna3ValuDstMask (r : GRegSpan) : Nat :=
   cdna3RegSpanMask 0 r.base (max r.count 1) |||
-    (if r.kind == .agpr then cdna3RegSpanMask 1000 r.base (max r.count 1) else 0)
+    (if r.kind == .agpr then cdna3RegSpanMask sbAgprOffset r.base (max r.count 1) else 0)
 
 def cdna3GValuSrcVecMask : GValuSrc → Nat
   | .reg r => cdna3ValuSrcVecMask r
@@ -121,21 +121,21 @@ def Cdna3Instr.cdna3NopModelled : Cdna3Instr → Bool
 /-- The CDNA3 hazard-model view of an emitted instruction (see the module doc). -/
 def Cdna3Instr.cdna3NopOp : Cdna3Instr → Cdna3NopKind
   | .bufferLoad w vdata vaddr srsrc soffset =>
-      .vmem (cdna3RegSpanMask 2000 srsrc 4 ||| cdna3RegSpanMask 2000 soffset 1)
+      .vmem (cdna3RegSpanMask sbSgprOffset srsrc 4 ||| cdna3RegSpanMask sbSgprOffset soffset 1)
         (cdna3RegSpanMask 0 vaddr 1) (cdna3VecMask vdata w.dwords) 0 0 false
   | .bufferLoadLds _ vaddr srsrc soffset _ =>
-      .vmem (cdna3RegSpanMask 2000 srsrc 4 ||| cdna3RegSpanMask 2000 soffset 1)
+      .vmem (cdna3RegSpanMask sbSgprOffset srsrc 4 ||| cdna3RegSpanMask sbSgprOffset soffset 1)
         (cdna3RegSpanMask 0 vaddr 1) 0 0 0 true
   | .bufferStore w vdata vaddr srsrc soffset =>
       let d := cdna3VecMask vdata w.dwords
-      .vmem (cdna3RegSpanMask 2000 srsrc 4 ||| cdna3RegSpanMask 2000 soffset 1)
+      .vmem (cdna3RegSpanMask sbSgprOffset srsrc 4 ||| cdna3RegSpanMask sbSgprOffset soffset 1)
         (d ||| cdna3RegSpanMask 0 vaddr 1) 0 (match w with | .b128 => d | _ => 0) 2 false
   | .globalLoad w vdst vaddr saddr _ =>
-      .vmem (cdna3RegSpanMask 2000 saddr 2) (cdna3RegSpanMask 0 vaddr 1)
+      .vmem (cdna3RegSpanMask sbSgprOffset saddr 2) (cdna3RegSpanMask 0 vaddr 1)
         (cdna3VecMask vdst w.dwords) 0 0 false
   | .globalStore w vsrc vaddr saddr _ =>
       let d := cdna3VecMask vsrc w.dwords
-      .vmem (cdna3RegSpanMask 2000 saddr 2) (d ||| cdna3RegSpanMask 0 vaddr 1) 0
+      .vmem (cdna3RegSpanMask sbSgprOffset saddr 2) (d ||| cdna3RegSpanMask 0 vaddr 1) 0
         (match w with | .b128 => d | _ => 0) 2 false
   | .sLoad .. => .smem
   | .dsRead w vdst addr _ =>
@@ -325,17 +325,33 @@ def nopPairPass {α : Type} (succsOf : α → List Nat) (tf : NopPair → α →
       let r := nopPairPass succsOf tf J oldOuts bs (i + 1) (succsOf b) sout
       (sin :: r.1, sout :: r.2)
 
+/-- Forward passes from the out-states `outs` until they are stable or the fuel runs out. -/
 def nopPairIter {α : Type} (succsOf : α → List Nat) (tf : NopPair → α → NopPair)
     (bs : List α) (J : List (Nat × Nat)) : Nat → List NopPair → List NopPair
   | 0, outs => outs
-  | n + 1, outs => nopPairIter succsOf tf bs J n (nopPairPass succsOf tf J outs bs 0 [] ([], [])).2
+  | n + 1, outs =>
+      let outs' := (nopPairPass succsOf tf J outs bs 0 [] ([], [])).2
+      if outs' == outs then outs else nopPairIter succsOf tf bs J n outs'
 
-/-- Inferred block in-states: four forward passes, then the in-states of a final pass. -/
+/-- Length of the CDNA3 wait-state wheel: the largest wait-state requirement (18, an XDL MFMA
+with 16 passes) plus one. A hazard fact lives at most this many wait states. -/
+def nopWheelHorizon : Nat := 19
+
+/-- Fuel of the fixed-point iteration over `n` blocks: `nopWheelHorizon · (n + 1)` passes. Every
+fact of a wheel expires within `nopWheelHorizon` wait states, so a fact that is still new after a
+pass was regenerated inside the loop it travels around; the budget allows one regeneration per
+block and wheel slot. The inferred states are untrusted: `cdna3NopCheckCfgWith` re-validates them
+(its soundness does not depend on them), so running out of fuel can only make the check fail
+(incompleteness). The budget is at least the former four passes. -/
+def nopPairFuel (n : Nat) : Nat := nopWheelHorizon * (n + 1)
+
+/-- Inferred block in-states: forward passes until the out-states are stable (at most
+`nopPairFuel` passes), then the in-states of a final pass. -/
 def nopPairAnalyze {α : Type} (succsOf : α → List Nat) (tf : NopPair → α → NopPair)
     (bs : List α) : List NopPair :=
   let J := nopJumpEdges (bs.map succsOf)
-  (nopPairPass succsOf tf J (nopPairIter succsOf tf bs J 4 (bs.map fun _ => ([], []))) bs 0 []
-    ([], [])).1
+  (nopPairPass succsOf tf J (nopPairIter succsOf tf bs J (nopPairFuel bs.length) (bs.map fun _ => ([], [])))
+    bs 0 [] ([], [])).1
 
 def cdna3NopRunPair (w : NopPair) (ops : List Cdna3NopKind) : NopPair :=
   (nopTrim (nopRunBlock w.1 ops), nopTrim (nopRunBlockL w.2 ops))

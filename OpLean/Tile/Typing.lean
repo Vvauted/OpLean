@@ -6,6 +6,7 @@ Released under Apache 2.0 license.
 module
 
 public import OpLean.Tile.Semantics
+public import OpLean.AMDGPU.HwTarget
 
 /-!
 # Tile language: type system (`OpLean.Tile.Typing`)
@@ -716,11 +717,13 @@ def Prog.opCols (p : Prog) : Nat := (p.frags.map FBuf.subCols).foldr max 0
 
 /-- **Resource budget**: fragment VGPRs + 32 reserved (addresses, loop counters, …) + the staging
 and WMMA operand VGPRs `8·(1 + opRows + opCols)` (one `A` operand per sub-tile row, one `B` operand
-per sub-tile column, HBM staging / epilogue registers) `≤ 256` per lane; operand registers
-addressable (`opRows + opCols ≤ 18`); shared memory `≤ 64 KiB`. -/
+per sub-tile column, HBM staging / epilogue registers) `≤ gfx1100.vgprs` per lane; operand registers
+addressable (`opRows + opCols ≤ regMapOperandSlots`); shared memory `≤ gfx1100.ldsBytes`. The `32` reserved
+VGPRs and the operand slots are implementation limits of the fixed register map (`RegMapLimits`). -/
 def Budget (p : Prog) : Prop :=
-  (p.frags.map FBuf.vgprs).sum + 32 + 8 * (1 + p.opRows + p.opCols) ≤ 256 ∧ p.opRows + p.opCols ≤ 18 ∧
-    (p.shared.map SBuf.bytes).sum ≤ 65536
+  (p.frags.map FBuf.vgprs).sum + regMapReservedVgprs + 8 * (1 + p.opRows + p.opCols) ≤ OpLean.AMDGPU.gfx1100.vgprs ∧
+    p.opRows + p.opCols ≤ regMapOperandSlots ∧
+    (p.shared.map SBuf.bytes).sum ≤ OpLean.AMDGPU.gfx1100.ldsBytes
 
 instance (p : Prog) : Decidable (Budget p) := by dsimp only [Budget]; infer_instance
 

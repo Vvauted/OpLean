@@ -860,7 +860,7 @@ omit [OpLean.Lang.HwFp] in
 /-- The registers a `ds_write` reads at perform are VGPR/AGPR encodings (below `2000`). -/
 theorem readRegs_lt_of_readsRegsAtPerform {arch : String} {ins : Cdna3Instr}
     (h : readsRegsAtPerform ins = true) (hwf : instrInflightWf arch ins = true) :
-    ∀ n ∈ instrReadRegs arch ins, n < 2000 := by
+    ∀ n ∈ instrReadRegs arch ins, n < sbSgprOffset := by
   cases ins <;> simp only [readsRegsAtPerform, reduceCtorEq] at h
   case dsWrite w addr src off =>
     obtain ⟨kind, base, cnt⟩ := src

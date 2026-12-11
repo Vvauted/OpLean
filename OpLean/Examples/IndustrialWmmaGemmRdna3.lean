@@ -540,7 +540,7 @@ private lemma stmtCost_envFree (env : String → Nat) :
 omit [OpLean.Lang.HwFp] in
 /-- Verified resource, alignment, swizzle, and operand-encoding safety for `gfx1100` Wave32 WMMA. -/
 theorem layout_safe :
-    GLayoutSafe IndustrialWmmaGemmRdna3.body := by
+    GLayoutSafe gfx1100 IndustrialWmmaGemmRdna3.body := by
   roof_layout using [IndustrialWmmaGemmRdna3.kernel, IndustrialWmmaGemmRdna3.body]
 
 omit [OpLean.Lang.HwFp] in

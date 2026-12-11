@@ -43,7 +43,7 @@ variable [OpLean.Lang.HwFp]
 
 /-- Base VGPR index on `"gfx1100"` (`v[16 + 8*(id%28)]` for accumulators, `v[8 + 4*(id%40)]` for vectors). -/
 @[inline] def tileRegBase (tr : TileReg) : Nat :=
-  if tr.isAccum then 16 + 8 * (tr.id % 28) else 8 + 4 * (tr.id % 40)
+  if tr.isAccum then regMapAccBase + 8 * (tr.id % regMapAccSlots) else regMapVecBase + 4 * (tr.id % regMapVecSlots)
 
 omit [OpLean.Lang.HwFp] in
 lemma tileRegBase_eq_phys (tr : TileReg) :
@@ -446,8 +446,8 @@ structure HMatrixMatchesBv (hk : HKernel) (ptrs : Nat → BitVec 64)
   ptrs_eq : ∀ idx, idx < hk.tensors.length →
     bvAddr64 (bv.sgprs (physPtrSaddr idx)) (bv.sgprs (physPtrSaddr idx + 1)) = ptrs idx
   u32s_eq : ∀ j, j < hk.u32Params.length → bv.sgprs (20 + j) = u32s j
-  loopIters_eq : ∀ id, id < 18 → bv.sgprs (physLoopIterSgpr id) = hst.loopIters id
-  loopLims_eq : ∀ id, id < 18 → bv.sgprs (physLoopLimSgpr id) = hst.loopLims id
+  loopIters_eq : ∀ id, id < regMapLoopSlots → bv.sgprs (physLoopIterSgpr id) = hst.loopIters id
+  loopLims_eq : ∀ id, id < regMapLoopSlots → bv.sgprs (physLoopLimSgpr id) = hst.loopLims id
   lane_eq : ∀ l : Fin 32, bv.vgprs l 0 = BitVec.ofNat 32 l.val
   vregs_eq : ∀ l : Fin 32, ∀ r : Nat, 8 ≤ r → bv.vgprs l r = hst.vregs l r
   ptrs_st : hst.ptrs = ptrs
@@ -462,33 +462,33 @@ def HStmt.wfMatRef (ptrLen u32Len : Nat) (smems : List SmemTileSpec)
   | .parGrid _ dims waves body =>
       waves == 1 && dims.length ≥ 2 && body.wfMatRef ptrLen u32Len smems allowPipelined
   | .tileZero dst =>
-      if dst.isAccum then dst.id < 28 else dst.id < 40
+      if dst.isAccum then dst.id < regMapAccSlots else dst.id < regMapVecSlots
   | .loadMatrixTile dst tid ldParamId iterId iterScale iterBias _ _ _ width layout =>
-      !dst.isAccum && dst.id < 40 && dst.dwords == 4 &&
+      !dst.isAccum && dst.id < regMapVecSlots && dst.dwords == 4 &&
       width == .b128 && tid < ptrLen && ldParamId < u32Len &&
-      iterId < 18 && iterBias < 2048 &&
+      iterId < regMapLoopSlots && iterBias < 2048 &&
       (iterScale == 0 || (iterScale ≤ 64 && iterBias < 65536)) &&
       layout == {}
   | .stageToSmem smemId src _ width =>
       let spec := lookupSmemTile smems smemId
-      !src.isAccum && src.id < 40 && src.dwords ≥ 4 &&
+      !src.isAccum && src.id < regMapVecSlots && src.dwords ≥ 4 &&
       width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
       spec.waveSlices ≤ 1 && spec.usesMatrixFragLayout width
   | .loadFromSmem dst smemId _ width waveSel =>
       let spec := lookupSmemTile smems smemId
-      !dst.isAccum && dst.id < 40 && dst.dwords == 8 &&
+      !dst.isAccum && dst.id < regMapVecSlots && dst.dwords == 8 &&
       width == .b128 && spec.rows == 16 && spec.cols == 16 && spec.elemBytes == 2 &&
       spec.waveSlices ≤ 1 && waveSel == .single && spec.usesMatrixFragLayout width
   | .tileContract accDst srcA srcB accSrc kind =>
       match kind with
       | .wmmaBf16 16 16 16 _ =>
-          accDst.isAccum && accDst.id < 28 &&
-          accSrc.isAccum && accSrc.id < 28 &&
-          !srcA.isAccum && srcA.id < 40 &&
-          !srcB.isAccum && srcB.id < 40
+          accDst.isAccum && accDst.id < regMapAccSlots &&
+          accSrc.isAccum && accSrc.id < regMapAccSlots &&
+          !srcA.isAccum && srcA.id < regMapVecSlots &&
+          !srcB.isAccum && srcB.id < regMapVecSlots
       | _ => false
   | .storeMatrixTile srcAcc tid ldParamId _ _ _ layout =>
-      srcAcc.isAccum && srcAcc.id < 28 && tid < ptrLen && ldParamId < u32Len &&
+      srcAcc.isAccum && srcAcc.id < regMapAccSlots && tid < ptrLen && ldParamId < u32Len &&
       layout == { elemBytes := 4 }
   | .pipelinedLoop _ iterId halfTrips prolog s0 s1 epilog =>
       let tripsOk :=
@@ -496,7 +496,7 @@ def HStmt.wfMatRef (ptrLen u32Len : Nat) (smems : List SmemTileSpec)
         | .const n => decide (n < 32768)
         | .param nm => u32Len > 0 && !nm.isEmpty
         | _ => false
-      allowPipelined && iterId < 18 && tripsOk &&
+      allowPipelined && iterId < regMapLoopSlots && tripsOk &&
       prolog.wfMatRef ptrLen u32Len smems false &&
       s0.wfMatRef ptrLen u32Len smems false &&
       s1.wfMatRef ptrLen u32Len smems false &&
@@ -508,8 +508,8 @@ def HKernel.wfForMatrixRefinement (hk : HKernel) : Bool :=
   hk.arch == "gfx1100" &&
   hk.ctaThreads == 32 &&
   hk.blockDim == (32, 1, 1) &&
-  hk.tensors.length ≤ 8 &&
-  hk.u32Params.length ≤ 16 &&
+  hk.tensors.length ≤ regMapPtrSlots &&
+  hk.u32Params.length ≤ regMapU32Slots &&
   (buildAbiConfig hk).enableWgIdX &&
   (buildAbiConfig hk).enableWgIdY &&
   (match hk.body with
@@ -749,17 +749,17 @@ where
 
 private lemma emitLoopInit_bvWP (u32Params : List String) (u32s : Nat → BitVec 32)
     (iterId : Nat) (trips : GDimExpr) (st₀ : BvWaveState 32)
-    (hIter : iterId < 18)
+    (hIter : iterId < regMapLoopSlots)
     (hU32s : ∀ j, j < u32Params.length → st₀.sgprs (20 + j) = u32s j)
-    (hU32Len : u32Params.length ≤ 16) (hTr : ∀ n, trips = .const n → n < 32768) :
+    (hU32Len : u32Params.length ≤ regMapU32Slots) (hTr : ∀ n, trips = .const n → n < 32768) :
     BvGStmtWP (emitLoopInit (physLoopIterSgpr iterId) (physLoopLimSgpr iterId) trips u32Params) st₀
       (fun stF =>
         stF.hbm = st₀.hbm ∧ stF.lds = st₀.lds ∧ stF.kernarg = st₀.kernarg ∧
         stF.vgprs = st₀.vgprs ∧
         (∀ s, s < 40 → stF.sgprs s = st₀.sgprs s) ∧
-        (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) =
+        (∀ id, id < regMapLoopSlots → stF.sgprs (physLoopIterSgpr id) =
           if id = iterId then 0#32 else st₀.sgprs (physLoopIterSgpr id)) ∧
-        (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+        (∀ id, id < regMapLoopSlots → stF.sgprs (physLoopLimSgpr id) =
           if id = iterId then evalPipelinedLoopLim u32Params u32s trips
           else st₀.sgprs (physLoopLimSgpr id))) := by
   have hi40 : 40 ≤ physLoopIterSgpr iterId := by simp [physLoopIterSgpr]
@@ -894,20 +894,20 @@ private lemma emitLoopInit_bvWP (u32Params : List String) (u32s : Nat → BitVec
           rw [if_neg heq, bvSetIdx_of_ne _ _ hne1, bvSetIdx_of_ne _ _ hne2]
 
 private lemma collectPipelinedLoopInit_bvWP_exact (u32Params : List String) (u32s : Nat → BitVec 32)
-    (ptrLen : Nat) (smems : List SmemTileSpec) (hU32Len : u32Params.length ≤ 16) :
+    (ptrLen : Nat) (smems : List SmemTileSpec) (hU32Len : u32Params.length ≤ regMapU32Slots) :
     ∀ (s : HStmt) (allow : Bool),
       s.wfMatRef ptrLen u32Params.length smems allow = true →
       ∀ (st₀ : BvWaveState 32) (lims₀ : Nat → BitVec 32),
         (∀ j, j < u32Params.length → st₀.sgprs (20 + j) = u32s j) →
-        (∀ id, id < 18 → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
-        (∀ id, id < 18 → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
+        (∀ id, id < regMapLoopSlots → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
+        (∀ id, id < regMapLoopSlots → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
         BvGStmtWP (collectPipelinedLoopInit u32Params s) st₀
           (fun stF =>
             stF.hbm = st₀.hbm ∧ stF.lds = st₀.lds ∧ stF.kernarg = st₀.kernarg ∧
             stF.vgprs = st₀.vgprs ∧
             (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
-            (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
-            (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+            (∀ id, id < regMapLoopSlots → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
+            (∀ id, id < regMapLoopSlots → stF.sgprs (physLoopLimSgpr id) =
               collectPipelinedLoopLims u32Params u32s s lims₀ id))
   | .skip, _, _, st₀, _, _, hI0, hL0 =>
       .skip st₀ ⟨rfl, rfl, rfl, rfl, fun _ _ => rfl, hI0, hL0⟩
@@ -1066,9 +1066,9 @@ lemma abi_init_matrix_prologue (hk : HKernel)
   intro st₂ ⟨hb2, hl2, _, hs2, hv0_2, hv8_2⟩
   have hU32_2 : ∀ j, j < hk.u32Params.length → st₂.sgprs (20 + j) = u32s j := fun j hj => by
     rw [hs2]; exact huRes.2.2.2.2.2 j hj
-  have hI0_2 : ∀ id, id < 18 → st₂.sgprs (physLoopIterSgpr id) = 0#32 := fun id _ => by
+  have hI0_2 : ∀ id, id < regMapLoopSlots → st₂.sgprs (physLoopIterSgpr id) = 0#32 := fun id _ => by
     rw [hs2]; exact hStU_ge40 _ (by simp [physLoopIterSgpr])
-  have hL0_2 : ∀ id, id < 18 → st₂.sgprs (physLoopLimSgpr id) = (fun _ => 0#32) id := fun id _ => by
+  have hL0_2 : ∀ id, id < regMapLoopSlots → st₂.sgprs (physLoopLimSgpr id) = (fun _ => 0#32) id := fun id _ => by
     rw [hs2]; exact hStU_ge40 _ (by simp [physLoopLimSgpr]; omega)
   refine .seq _ _
     (collectPipelinedLoopInit_bvWP_exact hk.u32Params u32s hk.tensors.length hk.smemTiles hU32Len
@@ -1152,9 +1152,9 @@ lemma bv_shl_eq_mul_pow (x : BitVec 32) {k : Nat} (hk : k < 32) :
     Nat.mod_eq_of_lt hp, Nat.mul_mod_mod]
 
 private lemma emitMatrixTileAddr_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
-    (u32s : Nat → BitVec 32) (hU32Len : hk.u32Params.length ≤ 16)
+    (u32s : Nat → BitVec 32) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (ldParamId iterId iterScale iterBias : Nat)
-    (isRowByWgY : Bool) (hLd : ldParamId < hk.u32Params.length) (hIter : iterId < 18)
+    (isRowByWgY : Bool) (hLd : ldParamId < hk.u32Params.length) (hIter : iterId < regMapLoopSlots)
     (hBias : iterBias < 2048) (hScale : iterScale = 0 ∨ (iterScale ≤ 64 ∧ iterBias < 65536))
     (hst : HMatrixState) (bv₀ : BvWaveState 32)
     (hMatch : HMatrixMatchesBv hk ptrs u32s hst bv₀)
@@ -1767,7 +1767,7 @@ lemma hWriteSpan_congr (vregs : Fin 32 → Nat → BitVec 32) (base count : Nat)
       rw [hWriteSpan_in _ l hd, hWriteSpan_in _ l hd, h l d hd]
 
 private lemma emitStoreMatrixElemsAux_loop_bvWP (hk : HKernel) (ptrs : Nat → BitVec 64)
-    (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ 8)
+    (u32s : Nat → BitVec 32) (hPtrLen : hk.tensors.length ≤ regMapPtrSlots)
     (accBase tid ld perStoreElems perStoreTx : Nat) (hTid : tid < hk.tensors.length)
     (hAccBase : 8 ≤ accBase) :
     ∀ (n i : Nat) (_ : i + n ≤ 8) (hst : HMatrixState) (bv₀ : BvWaveState 32)
@@ -2218,10 +2218,10 @@ lemma lowerHStmtRawAux_matrix_refines_bvGStmtWP (hk : HKernel)
       | wmmaBf16 m n k mn =>
           simp only [HStmt.wfMatRef] at hsWf
           rcases (show m = 16 ∧ n = 16 ∧ k = 16 ∧
-              accDst.isAccum = true ∧ accDst.id < 28 ∧
-              accSrc.isAccum = true ∧ accSrc.id < 28 ∧
-              srcA.isAccum = false ∧ srcA.id < 40 ∧
-              srcB.isAccum = false ∧ srcB.id < 40 by
+              accDst.isAccum = true ∧ accDst.id < regMapAccSlots ∧
+              accSrc.isAccum = true ∧ accSrc.id < regMapAccSlots ∧
+              srcA.isAccum = false ∧ srcA.id < regMapVecSlots ∧
+              srcB.isAccum = false ∧ srcB.id < regMapVecSlots by
             split at hsWf <;> simp_all) with
             ⟨rfl, rfl, rfl, hAD, hADlt, hAS, hASlt, hA, hAlt, hB, hBlt⟩
           dsimp only [lowerHStmtRawAux]

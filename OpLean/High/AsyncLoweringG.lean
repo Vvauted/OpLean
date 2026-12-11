@@ -73,7 +73,7 @@ private theorem MInv.setSccG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec
 omit [OpLean.Lang.HwFp] in
 private theorem MInv.bumpG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {ptrs : Nat → BitVec 64} {u32s : Nat → BitVec 32} {wgX wgY : Nat}
-    {live : Bool} {st : BvWorkgroupState NW 32} (hU : hk.u32Params.length ≤ 16) {it : Nat}
+    {live : Bool} {st : BvWorkgroupState NW 32} (hU : hk.u32Params.length ≤ regMapU32Slots) {it : Nat}
     (hit : 36 ≤ it) (h : MInv hk NW hs ptrs u32s wgX wgY live st) :
     MInv hk NW hs ptrs u32s wgX wgY live (bumpAllWavesIter st it) where
   wgX_eq w := by
@@ -101,7 +101,7 @@ private theorem MInv.bumpG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
 
 private theorem pingPongLoop_tracedG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
-    (hU : hk.u32Params.length ≤ 16) {live : Bool} {tag : String}
+    (hU : hk.u32Params.length ≤ regMapU32Slots) {live : Bool} {tag : String}
     {iS lS : Nat} {ht : GDimExpr} {g0 g1 gE : GStmt} {s0 s1 e : HStmt} (hctr : 36 ≤ iS)
     (h0 : ∀ (st : BvWorkgroupState NW 32) (tr : MProg 32),
       MInv hk NW hs env.ptrs env.u32s env.wgX env.wgY live st → GTrace g0 st tr →
@@ -154,7 +154,7 @@ private theorem pingPongLoop_tracedG {hk : HKernel} {NW : Nat} {hs : MatrixAddrH
 
 private theorem forRange_tracedG {hk : HKernel} {NW : Nat} {hs : MatrixAddrHoistSpec}
     {sites : List (Nat × Nat × MatrixTileSpec)} {env : HMatUnrollEnv NW sites}
-    (hU : hk.u32Params.length ≤ 16) {live : Bool} {tag : String}
+    (hU : hk.u32Params.length ≤ regMapU32Slots) {live : Bool} {tag : String}
     {iS lS : Nat} {trips : GDimExpr} {gB : GStmt} {b : HStmt} (hctr : 36 ≤ iS)
     (hB : ∀ (st : BvWorkgroupState NW 32) (tr : MProg 32),
       MInv hk NW hs env.ptrs env.u32s env.wgX env.wgY live st → GTrace gB st tr →
@@ -334,7 +334,7 @@ def HKernel.asyncCheckG (hk : HKernel) (NW : Nat) : Bool :=
   hk.body.asyncOkG hk NW hs [] live &&
   (emitAbiLoadPrologue hk).checkAll (fun ins => !instrTouchesMem ins) (fun _ => true) &&
   !(emitAbiLoadPrologue hk).hasBarrier &&
-  decide (hk.u32Params.length ≤ 16) && decide (1 < NW) && decide (NW ≤ 16) &&
+  decide (hk.u32Params.length ≤ regMapU32Slots) && decide (1 < NW) && decide (NW ≤ 16) &&
   singleStoreTensor hk.body.storeSites && hk.launchLayoutOk
 
 /-- `HKernel.asyncCheckG` plus CFG control purity. -/

@@ -33,17 +33,17 @@ set_option linter.unusedSectionVars false
 variable [OpLean.Lang.HwFp]
 
 theorem collectPipelinedLoopInit_execRO_mix (hk : HKernel) (NW : Nat) (mOk sOk : Bool)
-    (u32s : Nat → BitVec 32) (hU32Len : hk.u32Params.length ≤ 16) :
+    (u32s : Nat → BitVec 32) (hU32Len : hk.u32Params.length ≤ regMapU32Slots) :
     ∀ (s : HStmt) (allow : Bool), mixWf hk NW mOk sOk allow s = true →
       ∀ (st₀ : BvWaveState 32) (lims₀ : Nat → BitVec 32),
         (∀ j, j < hk.u32Params.length → st₀.sgprs (20 + j) = u32s j) →
-        (∀ id, id < 18 → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
-        (∀ id, id < 18 → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
+        (∀ id, id < regMapLoopSlots → st₀.sgprs (physLoopIterSgpr id) = 0#32) →
+        (∀ id, id < regMapLoopSlots → st₀.sgprs (physLoopLimSgpr id) = lims₀ id) →
         let stF := execStraightRO (collectPipelinedLoopInit hk.u32Params s) st₀
         stF.vgprs = st₀.vgprs ∧
         (∀ reg, reg < 40 → stF.sgprs reg = st₀.sgprs reg) ∧
-        (∀ id, id < 18 → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
-        (∀ id, id < 18 → stF.sgprs (physLoopLimSgpr id) =
+        (∀ id, id < regMapLoopSlots → stF.sgprs (physLoopIterSgpr id) = 0#32) ∧
+        (∀ id, id < regMapLoopSlots → stF.sgprs (physLoopLimSgpr id) =
           collectPipelinedLoopLims hk.u32Params u32s s lims₀ id) := by
   intro s
   induction s with
@@ -113,7 +113,7 @@ section Prologue
 `abi_init_wgMatrix_prologue` to mixed bodies; `wgY` only when the ABI enables it). -/
 theorem abi_init_mix_prologue {NW : Nat} (hk : HKernel) (mOk sOk : Bool)
     (hwfB : mixWf hk NW mOk sOk true hk.body = true)
-    (hPtrLen : hk.tensors.length ≤ 8) (hU32Len : hk.u32Params.length ≤ 16)
+    (hPtrLen : hk.tensors.length ≤ regMapPtrSlots) (hU32Len : hk.u32Params.length ≤ regMapU32Slots)
     (hHoK : hk.hoistMatrixAddrs.isSome = true → matKernelOk hk NW = true)
     (ptrs : Nat → BitVec 64) (u32s : Nat → BitVec 32) (kernarg : Nat → BitVec 32)
     (hka : HKernelKernargMatches hk ptrs u32s kernarg)
@@ -376,7 +376,7 @@ def sOkOf (hk : HKernel) (NW : Nat) : Bool := scalarKernelOk hk NW && hasScalarL
 
 /-- Kernel-level static conditions of the lock-step theorem (all decidable). -/
 def MixKernelOk (hk : HKernel) (NW : Nat) : Bool :=
-  decide (hk.tensors.length ≤ 8) && decide (hk.u32Params.length ≤ 16) &&
+  decide (hk.tensors.length ≤ regMapPtrSlots) && decide (hk.u32Params.length ≤ regMapU32Slots) &&
     (!hk.hoistMatrixAddrs.isSome || matKernelOk hk NW) &&
     mixWf hk NW (matKernelOk hk NW) (sOkOf hk NW) true hk.body &&
     (match hk.hoistMatrixAddrs with

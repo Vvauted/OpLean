@@ -5,6 +5,8 @@ Released under Apache 2.0 license.
 
 module
 
+public import OpLean.AMDGPU.HwTarget
+
 /-!
 # Zero-Mathlib Core AMDGPU CDNA3 Scoreboard, Occupancy, and CFG Invariant Definitions
 
@@ -71,7 +73,7 @@ def lgkmLdsWritePending (st : ScoreboardState) : Bool :=
 /-- Generalized WAR check: true iff any in-flight `lgkmQueue` op (`ds_write` / `ds_store`)
 is asynchronously reading a register in `regs` that a later instruction proposes to overwrite. -/
 def ldsReadRegPending (regs : List Nat) (st : ScoreboardState) : Bool :=
-  regs.any (fun r => decide (r < 2000) && st.lgkmQueue.any (fun op => op.ldsReadRegs.any (· == r)))
+  regs.any (fun r => decide (r < sbSgprOffset) && st.lgkmQueue.any (fun op => op.ldsReadRegs.any (· == r)))
 
 def hbmStorePending (st : ScoreboardState) : Bool :=
   st.vsQueue.any (fun op => op.writesHbm) || st.vmQueue.any (fun op => op.writesHbm)
@@ -128,7 +130,7 @@ def stepSafe (st : ScoreboardState) (op : SbOp) : Bool :=
   stepRegSafe st op && stepLdsSafe st op
 
 @[inline] def pendingHasSmem (p : PendingOp) : Bool :=
-  p.writtenRegs.any (· ≥ 2000)
+  p.writtenRegs.any (· ≥ sbSgprOffset)
 
 @[inline] def queueHasSmem (q : List PendingOp) : Bool :=
   q.any pendingHasSmem
@@ -185,12 +187,16 @@ def checkScoreboardReg (prog : List SbOp) : Bool :=
 
 /-! ## CDNA3 Wave64 Architecture Parameters & Occupancy -/
 
-def cdna3WaveSize : Nat := 64
-def cdna3LdsBytesMax : Nat := 65536
+/-- `gfx942.waveSize`. -/
+def cdna3WaveSize : Nat := gfx942.waveSize
+/-- `gfx942.ldsBytes`. -/
+def cdna3LdsBytesMax : Nat := gfx942.ldsBytes
 /-- CDNA4 (`gfx950` / MI350X) expands per-CU LDS capacity from 64 KB to 160 KB (`163,840` bytes). -/
-def cdna4LdsBytesMax : Nat := 163840
-def cdna3MaxSgprs : Nat := 102
-def cdna3TotalVecRegsPerSimd : Nat := 512
+def cdna4LdsBytesMax : Nat := gfx950.ldsBytes
+/-- `gfx942.sgprs`. -/
+def cdna3MaxSgprs : Nat := gfx942.sgprs
+/-- `gfx942.vecRegsPerSimd`. -/
+def cdna3TotalVecRegsPerSimd : Nat := gfx942.vecRegsPerSimd
 
 /-- CDNA3 allocates combined VGPR + AGPR registers per wave in 8-register granules. -/
 def cdna3VecRegGranule (n : Nat) : Nat :=
@@ -287,7 +293,7 @@ def absWaitQueue (k : Nat) (aq : AbsQueue) : AbsQueue :=
   if k ≤ aq.front.length then ⟨aq.front.take k, emptyAbsSlot⟩ else aq
 
 @[inline] def absSlotHasSmem (s : AbsPendingOp) : Bool :=
-  s.writtenRegs.any (· ≥ 2000)
+  s.writtenRegs.any (· ≥ sbSgprOffset)
 
 @[inline] def absQueueHasSmem (aq : AbsQueue) : Bool :=
   aq.front.any absSlotHasSmem || absSlotHasSmem aq.overflow
@@ -327,7 +333,7 @@ def absLdsWritePending (a : AbsScoreboard) : Bool :=
   absLdsPending a.lgkm || absLdsPending a.vm
 
 def absLdsReadRegPending (regs : List Nat) (a : AbsScoreboard) : Bool :=
-  let vregs := regs.filter (· < 2000)
+  let vregs := regs.filter (· < sbSgprOffset)
   if vregs.isEmpty then false
   else if a.lgkm.front.isEmpty && a.lgkm.overflow.ldsReadRegs.isEmpty then false
   else vregs.any (fun r => a.lgkm.front.any (slotHasLdsReadReg r) || slotHasLdsReadReg r a.lgkm.overflow)
