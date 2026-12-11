@@ -23,6 +23,8 @@ allocation check `allocOk gfx1100 .legacy` on the body of every catalogue `HKern
 kernel, and the elaborated Tile examples), checked by kernel evaluation.
 -/
 
+public section
+
 namespace OpLean.Examples.IR
 
 open OpLean.Lang OpLean.AMDGPU OpLean.High OpLean.High.Auto OpLean.High.Suite OpLean.High.Examples
